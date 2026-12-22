@@ -57,7 +57,7 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
                             acceleration, speed, tilt_deg, roll_limit,
                             stop=lambda: None, budget=20., *,
                             corner_allowance=None, candidate_validator=None,
-                            branch_start=None, log=lambda _:None):
+                            branch_start=None, log=lambda _:None, strict_bore=False):
     """Try progressively more expressive, pose-prioritized whole-stroke fits.
 
     The initial successful fast optimizer remains unchanged. Adaptive fits
@@ -91,6 +91,9 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
             or any(allowance[i]>0. and target.row_index in constraints
                    for i,target in enumerate(targets))):
         raise PlanRejected("Invalid hole-only corner allowance")
+    if strict_bore and (np.any(allowance) or any(t.row_index in constraints for t in targets)
+                        or candidate_validator is None):
+        raise PlanRejected("Strict bore requires exact geometry and numerical validation")
     stages=[("initial",base,False,1.,zero,0.),("refined",refined,True,4.,zero,0.),
             ("pose-priority",dense,True,12.,zero,0.)]
     if np.any(allowance>0):
@@ -112,7 +115,8 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
             log(f"Optimization {label}: {count} spline control points; pose weight {priority:g}")
             q,corrected,distance=_optimize_once(model,targets,poses,seed,constraints,
                 velocity,acceleration,speed,tilt_deg,roll_limit,stop,trial_deadline,
-                count,adaptive,priority,radius,ramp_fraction)
+                count,adaptive,priority,radius,ramp_fraction,
+                **({"strict_bore":True} if strict_bore else {}))
             if candidate_validator is not None:
                 # A geometry-valid but timing-rejected candidate is a useful
                 # initializer for the coupled natural-cubic optimization.
@@ -125,7 +129,7 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
             log(f"Optimization {errors[-1]}")
     # Explicit hole provenance is conveyed by the caller's allowance (even if
     # every radius is zero). Never grant this fallback to a surface stroke.
-    if (corner_allowance is not None and candidate_validator is not None
+    if (not strict_bore and corner_allowance is not None and candidate_validator is not None
             and not any(t.row_index in constraints for t in targets)):
         def fit(initial, trial_speed, trial_acceleration, seconds):
             return _optimize_once(model,targets,poses,initial,constraints,
@@ -344,9 +348,41 @@ def sparse_pose_jacobian(basis, rows, derivatives):
     return out
 
 
+def project_strict_bore_knots(model, poses, q, stop=lambda:None, budget=4.):
+    """Repair soft-fit residuals with local axial IK; no tolerance relaxation.
+
+    The subsequent full timing, geometry and live scene checks remain mandatory.
+    """
+    q=np.asarray(q,float).copy()
+    poses=np.asarray(poses,float)
+    rotation=Rotation.from_quat(poses[:,3:]).as_matrix()
+    deadline=time.monotonic()+budget
+    for i, joints in enumerate(q):
+        stop()
+        p,r,_,_=model.fk(joints)
+        if (np.linalg.norm(p-poses[i,:3])<=1e-5
+                and np.linalg.norm(r[:,2]-rotation[i,:,2])<=1e-4):
+            continue
+        if time.monotonic()>=deadline:
+            raise PlanRejected("Exact bore projection budget exhausted")
+        item=model.solve(poses[i,:3],rotation[i],joints,regularization=1e-6)
+        if item is None:
+            raise PlanRejected(f"Exact bore projection failed at knot {i+1}")
+        candidate=np.asarray(item[0],float)
+        if (candidate.shape!=(7,) or not np.isfinite(candidate).all()
+                or np.any(candidate<model.lower) or np.any(candidate>model.upper)):
+            raise PlanRejected(f"Exact bore projection outside joint bounds at knot {i+1}")
+        p,r,_,_=model.fk(candidate)
+        if (np.linalg.norm(p-poses[i,:3])>1e-5
+                or np.linalg.norm(r[:,2]-rotation[i,:,2])>1e-4):
+            raise PlanRejected(f"Exact bore projection violates original pose at knot {i+1}")
+        q[i]=candidate
+    return q
+
+
 def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
                    speed,tilt_deg,roll_limit,stop,deadline,count,adaptive,
-                   priority,allowance,ramp_fraction=0.):
+                   priority,allowance,ramp_fraction=0., *, strict_bore=False):
     poses=np.asarray(poses,float)
     seed=np.asarray(seed,float)
     n=len(targets)
@@ -493,6 +529,8 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
         # numerical solver converged. It still faces all hard checks below.
         flat=cache["x"]
     q=B@flat.reshape(count,7)
+    if strict_bore:
+        q=project_strict_bore_knots(model,poses,q,stop)
     corrected=[]
     for i,(target,joints) in enumerate(zip(targets,q)):
         p,r,_,_=model.fk(joints)

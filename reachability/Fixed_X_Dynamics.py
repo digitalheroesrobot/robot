@@ -256,6 +256,13 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             node.get_logger().info(f"[FIXED X {tag}] Forward dynamic/scene preflight rejected: {exc}")
             return result,method,original_error
         node.get_logger().info(f"[FIXED X DYNAMICS] Fast path at {speed*1000:.1f} mm/s: {exc}; optimizing")
+    seeds=alternate_seed=None
+    strict_bore=False
+    bore_detail="Strict bore recovery not reached"
+    recovery_trace=[]
+    def bore_log(msg):
+        recovery_trace.append(str(msg))
+        node.get_logger().info(f"[FIXED X BORE] {msg}")
     try:
         model,v,a,j=limits
         constraints=node.alternative_constraints
@@ -340,6 +347,8 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
         strict_bore=bool(targets) and all(
             t.row_index in getattr(node,"fixed_x_internal_rows",set())
             and t.row_index not in constraints for t in targets)
+        bore_detail=("Strict bore recovery enabled" if strict_bore else
+                     "Strict bore recovery not eligible (requires all rows marked internal and no surface replacement constraints)")
         if strict_bore:
             from Painting_Dynamics import recover_strict_bore
             accepted={}
@@ -368,16 +377,17 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                 recover_strict_bore(model,targets,reference,
                     [seeds]+([alternate_seed] if alternate_seed is not None else []),
                     v,a,speed,node.args.orientation_limit_deg,bore_preflight,node.check_stop,
-                    log=lambda msg:node.get_logger().info(f"[FIXED X BORE] {msg}"))
+                    log=bore_log)
                 candidate=accepted["candidate"]
                 return candidate,candidate[3],None
             except (PlanRejected,TimeoutError) as exc:
-                node.get_logger().info(f"[FIXED X BORE] {exc}; using existing optimizer")
+                bore_detail=f"Strict bore recovery rejected: {exc}"
+                bore_log(f"{exc}; using existing optimizer")
         chosen={}
         def numerical_preflight(q,poses,distance,radius):
             def geometry_check(candidate):
                 validate_paint_geometry(candidate,model,poses,list(validation_samples(candidate)),
-                    maximum_speed=speed*1.05 if internal else None, sample_validator=hole_sample_validator(reference,radius) if hole else None)
+                    maximum_speed=speed*1.05 if internal else None, sample_validator=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None)
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
                               minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(poses)<=3,spray_off_leads=True,
@@ -385,13 +395,14 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
-                maximum_speed=speed*1.05 if internal else None, sample_validator=hole_sample_validator(reference,radius) if hole else None)
+                maximum_speed=speed*1.05 if internal else None, sample_validator=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None)
             chosen["radius"]=radius.copy()
         from Reachability_Search import left_positions
         def optimize(seed):
             return optimize_configurations(model,targets,reference,seed,
                 constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
-                node.check_stop,corner_allowance=allowance,candidate_validator=numerical_preflight,
+                node.check_stop,corner_allowance=None if strict_bore else allowance,candidate_validator=numerical_preflight,
+                **({"strict_bore":True} if strict_bore else {}),
                 branch_start=np.asarray(left_positions(start)),
                 log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
         try:
@@ -404,7 +415,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                 q,poses,distance=optimize(alternate_seed)
             except PlanRejected as second:
                 raise PlanRejected(f"{first}; continuity-seeded optimization: {second}") from second
-        hole_check=hole_sample_validator(reference,chosen["radius"]) if hole else None
+        hole_check=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else chosen["radius"]) if hole or strict_bore else None
         if hole and np.any(chosen["radius"]>0.):
             deviation=np.linalg.norm(poses[:,:3]-reference[:,:3],axis=1)
             node.get_logger().info(f"[FIXED X DYNAMICS] Explicit HOLE corner adjustment: "
@@ -437,7 +448,17 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             f"effective acceleration rad/s² [{', '.join(f'{x:.6g}' for x in a)}]; "
             f"effective velocity rad/s [{', '.join(f'{x:.6g}' for x in v)}]; "
             f"effective jerk rad/s³ [{', '.join(f'{x:.6g}' for x in j)}]")
-        return result,method,f"{original_error}; optimization not certified: {exc}; {effective}"
+        diagnostic=""
+        if getattr(node.args,"report_csv",None):
+            try:
+                from AT2_Diagnostics import save_failure
+                path=save_failure(node,targets,section,limits,seeds,alternate_seed,
+                    speed,method,original_error,bore_detail,str(exc),recovery_trace)
+                diagnostic=f"; AT2 diagnostic archive: {path}"
+                node.get_logger().info(f"[AT2 DIAGNOSTIC] {path} (private numerical data; no execution file)")
+            except Exception as diagnostic_error:
+                node.get_logger().info(f"[AT2 DIAGNOSTIC] Could not save archive: {diagnostic_error}")
+        return result,method,f"{original_error}; {bore_detail}; optimization not certified: {exc}; {effective}{diagnostic}"
 
 def _adaptive_enabled(node):
     return getattr(node.args, "fixed_x_min_paint_speed_mm_s", None) is not None
