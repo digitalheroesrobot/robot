@@ -114,8 +114,8 @@ def main():
 
     def on_trajectory_process_state(state, message):
         window.set_trajectory_process_state(state, message)
-        if state == "FAILED":
-            QMessageBox.critical(window, "TRAJECTORY EXECUTION FAILED", message)
+        if state in ("FAILED", "STOP_FAILED", "RESET_FAILED"):
+            QMessageBox.critical(window, "ROBOT OPERATION REQUIRES ATTENTION", message)
 
     def on_home_process_state(state, message):
         window.set_reset_process_state(state, message)
