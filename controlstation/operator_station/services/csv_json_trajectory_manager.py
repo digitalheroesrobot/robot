@@ -31,10 +31,33 @@ class CsvJsonTrajectoryManager(QObject):
     def is_running(self):
         return self._process is not None and self._process.poll() is None
 
-    def start(self):
+    def start(self, selected_product):
+        if not isinstance(selected_product, dict):
+            self.state_changed.emit(
+                "FAILED", "No product is selected. Select a product before START."
+            )
+            return False
+
+        trajectories = selected_product.get("trajectories", {})
+        csv_file = trajectories.get(1, trajectories.get("1"))
+        if not csv_file:
+            self.state_changed.emit(
+                "FAILED",
+                f"Selected product '{selected_product.get('name', 'UNKNOWN')}' "
+                "does not contain a Robot 1 CSV trajectory.",
+            )
+            return False
+
+        csv_path = Path(csv_file).expanduser()
+        if not csv_path.is_file():
+            self.state_changed.emit(
+                "FAILED", f"Robot 1 CSV trajectory not found: {csv_path}"
+            )
+            return False
+
         return self._launch(
-            self.SCRIPT, [], self.LOG_FILE, self.state_changed,
-            "CSV/JSON trajectory controller",
+            self.SCRIPT, ["--csv", str(csv_path)], self.LOG_FILE,
+            self.state_changed, "Robot 1 CSV/JSON trajectory controller",
         )
 
     def return_home(self):
