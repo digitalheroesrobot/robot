@@ -54,6 +54,13 @@ def main():
         #DialogTitle { color:#55E6D2; font-size:24px; font-weight:700; }
         #Muted { color:#8199A5; }
         QLineEdit, QListWidget { color:#E5F7FA; background:#0B1C26; border:1px solid #24404C; padding:10px; font-size:17px; }
+        QMessageBox { color:#D8E2EA; background:#0B1118; border:1px solid #286071; }
+        QMessageBox QLabel { color:#D8E2EA; background:transparent; }
+        QMessageBox QPushButton {
+            color:#55E6D2; background:#0B1C26; border:1px solid #286071;
+            border-radius:4px; padding:8px 24px; min-width:90px; font-weight:700;
+        }
+        QMessageBox QPushButton:hover { background:#153541; }
         QPushButton:disabled { color:#77818B; background:#171D23; border:1px solid #39434D; }
     """)
     window = OperatorHMI()
@@ -61,22 +68,14 @@ def main():
     # Keep the visualization ROS context isolated from the Qt and robot-status threads.
     visualization = TrajectoryVisualizationManager(window)
     def show_visualization_error(message):
-        # Keep QMessageBox and its standard error icon; only remove the icon/text gap.
         dialog = QMessageBox(window)
         dialog.setOption(QMessageBox.Option.DontUseNativeDialog, True)
         dialog.setIcon(QMessageBox.Icon.Critical)
         dialog.setWindowTitle("VISUALIZATION ERROR")
         dialog.setText(str(message))
         dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
-        dialog.setStyleSheet("""
-            QMessageBox { background:#0B1118; border:1px solid #286071; }
-            QLabel { color:#D8E2EA; background:transparent; }
-            QPushButton {
-                color:#55E6D2; background:#0B1C26; border:1px solid #286071;
-                border-radius:4px; padding:8px 24px; min-width:90px; font-weight:700;
-            }
-            QPushButton:hover { background:#153541; }
-        """)
+
+        # Remove the horizontal gap between the standard error icon and message.
         layout = dialog.layout()
         if layout is not None:
             layout.setHorizontalSpacing(0)
