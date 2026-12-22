@@ -498,6 +498,7 @@ class MainWindow(QMainWindow):
         self._trajectory_runtime_ready = False
         self._workspace_runtime_ready = False
         self._runtime_retry_busy = False
+        self._standard_pending_worker = None
         self._trajectory_runtime_reason = "Waiting for MoveIt readiness check."
         self._workspace_runtime_reason = "Waiting for MoveIt readiness check."
         self._simulation_loading = False
@@ -6324,7 +6325,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self,"Conveyor-native waypoints",str(exc))
 
-    def _generate_standard_waypoints(self, *, runtime_verified=False):
+    def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
@@ -6337,11 +6338,6 @@ class MainWindow(QMainWindow):
                 or getattr(self.viewer, "_interactive_spray_stroke_input_poses", [])
                 or getattr(self.viewer, "_interactive_spray_recording", False)):
             QMessageBox.warning(self, "Standard waypoints", "Finish any pending manual groups first.")
-            return
-        # Never rely on the periodically cached READY flag for a new request.
-        # The monitor verifies/reuses or starts its dedicated runtime off-thread.
-        if not runtime_verified or self._runtime_retry_busy or not self._workspace_runtime_ready:
-            self.runtime_recovery_requested.emit("standard_waypoints")
             return
         try:
             from ui.standard_waypoints_dialog import StandardWaypointDialog, StandardProgressDialog
@@ -6384,25 +6380,59 @@ class MainWindow(QMainWindow):
             self._standard_progress_log=""
             self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
             self._standard_progress_dialog.show()
-            self._worker=OperationWorker(generate_and_screen,vertices*factor,faces,labels,allowed,
+            worker=OperationWorker(generate_and_screen,vertices*factor,faces,labels,allowed,
                 selected,profile,float(self.robot_settings["waypoint_spacing_mm"]),
                 product,robots,self.project_root.parent/"reachability",self._standard_cancel_event,
                 progress_callback=lambda line:self._worker.progress.emit(line),methods=methods,
                 geometry_tilt_deg=fixed_x_tilt_limit(self.robot_settings),
                 surface_groups=surface_groups,world_x_search=workspace_motion_settings(self.world_robot_settings))
-            self._worker.progress.connect(self._standard_progress_dialog.update_progress)
-            self._worker.succeeded.connect(self._standard_waypoints_completed)
-            self._worker.failed.connect(self._standard_waypoints_failed)
-            self._worker.finished.connect(self._on_worker_thread_finished)
-            self._worker.start()
+            worker.progress.connect(self._standard_progress_dialog.update_progress)
+            worker.succeeded.connect(self._standard_waypoints_completed)
+            worker.failed.connect(self._standard_waypoints_failed)
+            worker.finished.connect(self._on_worker_thread_finished)
+            # Selection stays immediate. Show the normal cancellable progress
+            # dialog while the runtime monitor verifies readiness, then start
+            # this exact selected job (without reopening the selection dialog).
+            self._standard_pending_worker=worker
+            self._standard_progress_dialog.stage.setText("Verifying Robot 1 MoveIt readiness…")
+            self._standard_progress_dialog.update_progress("[MOVEIT] Verifying or recovering planning runtime before geometry generation.")
+            self.runtime_recovery_requested.emit("standard_waypoints")
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
+
+    def _standard_runtime_finished(self, result):
+        """Continue the selected job only after a fresh workspace verification."""
+        worker=self._standard_pending_worker
+        if worker is None:
+            return  # Cancelled or already handled.
+        self._standard_pending_worker=None
+        event=self._standard_cancel_event
+        if event is None or event.is_set():
+            worker.deleteLater()
+            self._standard_waypoints_failed("MoveIt verification cancelled.")
+            return
+        if result.get("workspace_ready") is not True:
+            reason=result.get("workspace_reason","MoveIt readiness not verified.")
+            self._standard_progress_dialog.update_progress("[MOVEIT] BLOCKED: "+reason)
+            worker.deleteLater()
+            self._standard_waypoints_failed(reason)
+            return
+        self._standard_progress_dialog.update_progress("[MOVEIT] READY: "+result["workspace_reason"])
+        self._worker=worker
+        worker.start()
 
     def _cancel_standard_waypoints(self):
         event=getattr(self,"_standard_cancel_event",None)
         if event is not None:
             event.set()
         self.stop_standard_waypoints_button.setEnabled(False)
+        if self._standard_pending_worker is not None:
+            # The shared startup monitor may finish its health check later,
+            # but cancellation must never start the queued geometry worker.
+            worker=self._standard_pending_worker
+            self._standard_pending_worker=None
+            worker.deleteLater()
+            self._standard_waypoints_failed("MoveIt verification cancelled.")
 
     def _finish_standard_progress(self):
         dialog=getattr(self,"_standard_progress_dialog",None)
@@ -6412,6 +6442,10 @@ class MainWindow(QMainWindow):
             self._standard_progress_dialog=None
 
     def _standard_waypoints_failed(self,message):
+        pending=self._standard_pending_worker
+        self._standard_pending_worker=None
+        if pending is not None:
+            pending.deleteLater()
         self._finish_standard_progress()
         event=getattr(self,"_standard_cancel_event",None)
         self.stop_standard_waypoints_button.hide()

@@ -84,7 +84,11 @@ class RuntimeReadinessMonitor(QObject):
 
     def request_analysis(self, mode):
         """Queue one requested analysis; resume automatically only if verified."""
-        if self.stopping or self.window._operation_running:
+        # Standard Waypoints owns a modal progress dialog and has marked its
+        # operation busy, but its selected worker has not started yet.
+        pending_standard=(mode=="standard_waypoints" and
+                          self.window._standard_pending_worker is not None)
+        if self.stopping or (self.window._operation_running and not pending_standard):
             return
         self.pending_analysis=mode
         self.window.status_bar.showMessage("Preparing MoveIt — analysis will start when ready.")
@@ -96,7 +100,9 @@ class RuntimeReadinessMonitor(QObject):
         self._begin_recovery(target)
 
     def _begin_recovery(self, target):
-        if self.stopping or self.retry_worker is not None or self.window._operation_running:
+        pending_standard=(self.pending_analysis=="standard_waypoints" and
+                          self.window._standard_pending_worker is not None)
+        if self.stopping or self.retry_worker is not None or (self.window._operation_running and not pending_standard):
             return
         self.auto_recovery_attempted=True
         self.retry_worker=RuntimeRetryWorker(self.runtime,target,self)
@@ -120,14 +126,14 @@ class RuntimeReadinessMonitor(QObject):
             self.window.set_runtime_retry_busy(False)
             mode=self.pending_analysis
             self.pending_analysis=None
-            if mode is not None:
-                target="workspace" if mode in ("workspace", "standard_waypoints") else "trajectory"
+            if mode=="standard_waypoints":
+                self.window._standard_runtime_finished(result)
+            elif mode is not None:
+                target="workspace" if mode=="workspace" else "trajectory"
                 if result[target+"_ready"] and not self.window._operation_running:
                     # Each handler rechecks stage, robot, geometry and unit.
                     if mode=="workspace":
                         self.window._analyse_painting_workspace()
-                    elif mode=="standard_waypoints":
-                        self.window._generate_standard_waypoints(runtime_verified=True)
                     elif mode=="fixed_x_export":
                         self.window._analyse_fixed_x_trajectory(export_after=True)
                     elif mode=="fixed_x":
