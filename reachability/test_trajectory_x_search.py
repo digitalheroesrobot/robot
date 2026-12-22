@@ -134,6 +134,45 @@ class SearchTest(unittest.TestCase):
         self.assertEqual([g["selected_x_m"] for g in r["groups"]],[.5,.6])
         self.assertTrue(self.scene.restored)
 
+    def test_production_confirmed_at2_never_starts_parallel_workers(self):
+        from core.confirmed_world_x import FIELD
+        for row in self.records:
+            row[FIELD]=.5 if row["group_id"]==1 else .8
+        calls=[]; logs=[]
+        class Primary(Scene):
+            def __init__(primary,*args):
+                super().__init__(*args)
+                primary.runtime_mode="hardware_free"
+                self.scene=primary
+        def analyse(rows,*args,**kw):
+            x=kw["product_world_x_m"]; g=rows[0]["group_id"]
+            calls.append((g,x))
+            self.assertNotIn("at3_complete_only",kw)
+            self.assertEqual(len(self.scene.placed),len(calls))
+            expected=self.product.copy(); expected[0,3]=x
+            np.testing.assert_allclose(self.robot@self.scene.placed[-1],expected,atol=1e-12)
+            answer=result(len(rows),x,g==1)
+            for source, item in zip(rows,answer["results"]):
+                item.update(product_position_source_units=source["nozzle_point_product"],
+                            product_quaternion_xyzw=[0.,0.,0.,1.],group_id=g)
+            return answer
+        kwargs=dict(robot_product_transform=self.base,product_world_x_m=.59,
+                    world_x_robot_direction=self.axis,search_context=self.context,
+                    robot_name="robot1",fixed_x_filter=True,confirmed_only=True,
+                    retain_jobs=True,progress_callback=logs.append)
+        # Exercise the production dispatch, even if legacy environment flags exist.
+        with patch("core.trajectory_reachability.analyze_interactive_trajectory",analyse), \
+             patch("core.trajectory_x_search.SceneSession",Primary), \
+             patch("core.at3_parallel.Pool",side_effect=AssertionError("Unexpected isolated worker")), \
+             patch.dict("os.environ",{"OPENARMX_AT2_WORKERS":"4","OPENARMX_AT2_BENCHMARK":"1"}):
+            report=search(self.records,np.eye(4),"mm",ROOT/"reachability",**kwargs)
+        self.assertEqual(calls,[(1,.5),(2,.8)])
+        self.assertEqual([g["selected_x_m"] for g in report["groups"]],[.5,None])
+        self.assertIn("validated_job",report["groups"][0])
+        self.assertNotIn("validated_job",report["groups"][1])
+        self.assertTrue(self.scene.restored)
+        self.assertTrue(any("[AT2] Sequential validation" in line for line in logs))
+
     def test_inconsistent_confirmed_x_blocks_before_analysis(self):
         from core.confirmed_world_x import FIELD
         self.records[0][FIELD]=.5

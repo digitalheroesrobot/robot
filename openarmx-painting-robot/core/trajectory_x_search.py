@@ -169,7 +169,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
            robot_product_transform, product_world_x_m, world_x_robot_direction,
            search_context, progress_callback=None, stop_event=None, scene_factory=None,
            analyse=None, confirmed_only=False, retain_jobs=False, **kwargs):
-    """Try original AT2 at current X, then isolated workers for saved Xs.
+    """Validate confirmed groups sequentially; AT3 may search saved Xs with isolated workers.
 
     Independent group diagnostics only. No edits, no execution sidecar, and no
     claim of a moving-conveyor schedule or inter-group transfer across X.
@@ -205,30 +205,10 @@ def search(records, product_transform, source_unit, reachability_dir, *,
         parallel_attempted=False
         log(f"[AT3] Planning runtime verified: {getattr(scene,'runtime_mode','test')}")
         groups=ordered_groups(records)
-        parallel_reports={}
-        benchmark=False
-        benchmark_start=None
-        parallel_wall=None
-        # Only confirmed-X AT2 uses independent full-group workers. AT3's
-        # candidate search and its primary validation contract stay unchanged.
-        if confirmed_only and production and isinstance(scene,SceneSession):
-            from core.at2_parallel import parallel_confirmed_groups
-            try:
-                parallel_started=time.perf_counter()
-                parallel_reports=parallel_confirmed_groups(groups,scene,reachability_dir,vertices,faces,
-                    base,axis,current,product_transform,source_unit,kwargs,retain_jobs,log,stopped)
-                parallel_wall=time.perf_counter()-parallel_started
-                if os.environ.get("OPENARMX_AT2_BENCHMARK")=="1" and len(parallel_reports)==len(groups) and not stopped():
-                    benchmark=True
-                    benchmark_start=time.perf_counter()
-                    log("[AT2 BENCHMARK] Re-running all original groups sequentially for an identical-input comparison.")
-            except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
-                log(f"[AT2 PARALLEL] Unavailable: {exc}; sequential AT2 fallback.")
+        if confirmed_only:
+            log(f"[AT2] Sequential validation: {len(groups)} groups at their confirmed World X.")
         for key,rows in groups.items():
             if stopped(): break
-            if key in parallel_reports and not benchmark:
-                reports.append(parallel_reports[key])
-                continue
             from core.confirmed_world_x import confirmed_x
             start_x=confirmed_x(rows,current)
             if confirmed_only:
@@ -326,19 +306,6 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                             log("[AT3 PARALLEL] Worker count below 2; sequential analysis.")
             log(f"[AT3 TIMING] {label}: {len(report['attempts'])}/{len(candidates)} full analysis attempts; "
                 f"{sum(a['elapsed_s'] for a in report['attempts']):.3f}s in scene/AT2")
-        if parallel_reports and not stopped():
-            expected=getattr(parallel_reports,"context",None)
-            if expected is not None:
-                from core.at3_parallel import same_context
-                if not same_context(scene.parallel_context(),expected):
-                    raise RuntimeError("Primary MoveIt context changed after independent AT2 validation; no results accepted.")
-            if benchmark:
-                serial_wall=time.perf_counter()-benchmark_start
-                sequential_coverage=[(g["selected_x_m"],g["attempts"][0]["pass_count"]) for g in reports]
-                parallel_coverage=[(parallel_reports[k]["selected_x_m"],parallel_reports[k]["attempts"][0]["pass_count"]) for k in groups]
-                log(f"[AT2 BENCHMARK] sequential={serial_wall:.3f}s; parallel={parallel_wall:.3f}s; "
-                    f"speedup={serial_wall/max(1e-9,parallel_wall):.3f}x; "
-                    f"same group coverage={sequential_coverage==parallel_coverage}; sequential results retained.")
     log(f"[AT3 TIMING] Search including scene restoration: {time.perf_counter()-search_started:.3f}s")
     return {"trajectory_x_search":True,"stopped":stopped(),"groups":reports,
             "product_world_x_m":current}
