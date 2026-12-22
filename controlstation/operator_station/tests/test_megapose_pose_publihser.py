@@ -110,8 +110,7 @@ def main():
 
     while RUNNING:
         now = time.monotonic()
-        elapsed = max(0.0, now - next_publish)
-        x += args.speed * elapsed
+        x += args.speed / args.rate
         if x >= args.end_x:
             object_id += 1
             x = args.start_x
