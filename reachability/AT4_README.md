@@ -6,6 +6,12 @@
 4. In the simulation page select **ANALYSE TRAJECTORY 4**. An idle, dedicated hardware-free or verified fake-hardware Robot 1 MoveIt runtime is required, as with AT3. No robot/conveyor action commands are issued.
 5. Read the timed group/transfer report and save the single analysis CSV if the entire schedule passes.
 
+Alternatively, export the validated confirmed-X stationary groups using the existing CSV
+export button. After saving their CSV and joint-plan pairs, the app offers the same AT4
+validation. Approve it to add `robot1_conveyor_compensated.csv` to the new stationary
+export directory only when the full moving schedule passes. Declining, cancelling,
+or failing AT4 leaves the stationary files intact and produces no moving CSV.
+
 AT4 uses each confirmed X as a reference for pose tracking; the actual product position is
 `X(t) = X_initial + conveyor_speed * t`. The product orientation and Y/Z stay fixed.
 Groups are considered in ascending confirmed-X order, with strokes within each group retained.

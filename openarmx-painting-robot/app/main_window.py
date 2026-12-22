@@ -674,12 +674,18 @@ class MainWindow(QMainWindow):
             path=export_group_jobs(directory,state["report"],self.coordinate_unit,
                                    float(self.robot_settings["painting_speed_mm_s"]))
             QMessageBox.information(self,"Stationary group export",
-                f"Saved separate CSV and joint-plan files in {path}. No combined conveyor plan. "
-                "Live controller preflight remains required for every job.")
-            return True
+                f"Saved separate stationary CSV and joint-plan files in {path}. "
+                "Live controller preflight remains required for every job. "
+                "You can now also validate and export a combined conveyor-compensated CSV.")
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.critical(self,"Confirmed World X export",str(exc))
             return False
+        try:
+            self._analyse_trajectory_4(export_directory=path)
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+            QMessageBox.warning(self,"Conveyor-compensated export",
+                f"Stationary files were saved. No additional moving CSV: {exc}")
+        return True
 
     def _export_analysis_route_csv(self, *, offer_revalidation=True):
         """Export the current route even when analysis is unavailable or incomplete."""
@@ -5168,7 +5174,7 @@ class MainWindow(QMainWindow):
             return
         return self._analyse_interactive_trajectory(fixed_x=True,search_x=True)
 
-    def _analyse_trajectory_4(self):
+    def _analyse_trajectory_4(self, *, export_directory=None):
         from core.trajectory_4 import run_at4
         from core.trajectory_reachability import _unit_scale_to_meters
         from core.conveyor_group_report import unsupported_moving_route
@@ -5210,7 +5216,10 @@ class MainWindow(QMainWindow):
                 f"Plan using configured conveyor {settings['conveyor']*1000:.3f} mm/s and "
                 f"painting maximum {settings['paint_speed']*1000:.3f} mm/s. "
                 "The idle, verified simulation scene will be temporarily updated for each collision sample. "
-                "No hardware or conveyor commands. Output is a timed analysis CSV, not a controller-ready plan. Continue?",
+                "No hardware or conveyor commands. Output is a timed analysis CSV, not a controller-ready plan. "
+                + (f"If every stroke passes, save robot1_conveyor_compensated.csv in {export_directory}. "
+                   if export_directory is not None else "")
+                + "Continue?",
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
             return
         snapshot=self._confirmed_x_snapshot()
@@ -5229,7 +5238,7 @@ class MainWindow(QMainWindow):
         self._reachability_log_view=QPlainTextEdit()
         self._reachability_log_view.setReadOnly(True); layout.addWidget(self._reachability_log_view)
         dialog.show()
-        self._at4_context=(mesh,snapshot,motion)
+        self._at4_context=(mesh,snapshot,motion,export_directory)
         self._worker=OperationWorker(run_at4,groups,vertices,faces,base,settings,
             self.project_root.parent/"reachability",stop_event=self._reachability_stop_event,
             progress_callback=lambda message:self._worker.progress.emit(message))
@@ -5246,7 +5255,7 @@ class MainWindow(QMainWindow):
     def _on_at4_complete(self,result):
         from core.trajectory_4 import save_at4_csv
         from ui.world_robot_settings import workspace_motion_settings
-        mesh,snapshot,motion=self._at4_context
+        mesh,snapshot,motion,export_directory=self._at4_context
         try:
             if self._reachability_stop_event is not None and self._reachability_stop_event.is_set():
                 raise ValueError("AT4 cancelled; no export.")
@@ -5260,6 +5269,15 @@ class MainWindow(QMainWindow):
                 lines.append(f"{label}: {p['start_s']:.3f}–{p['end_s']:.3f}s; "
                     f"X {p['start_x_m']:.6f}–{p['end_x_m']:.6f}m; target {p['target_mm_s']:.1f} mm/s")
             self._append_reachability_log("\n".join(lines))
+            if export_directory is not None:
+                path=Path(export_directory)/"robot1_conveyor_compensated.csv"
+                save_at4_csv(path,result["csv"])
+                self._finish_operation_ui(True)
+                QMessageBox.information(self,"Conveyor-compensated export",
+                    f"Saved {path}. All source strokes passed sampled moving-conveyor preflight. "
+                    "Stationary CSV and joint-plan files are unchanged. "
+                    "This additional CSV is not controller-ready.")
+                return
             self._finish_operation_ui(True)
             if QMessageBox.question(self,"Analyse Trajectory 4 — complete",
                     "\n".join(lines)+"\n\nExport the combined timed analysis CSV?",
