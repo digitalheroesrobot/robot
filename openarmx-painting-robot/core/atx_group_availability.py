@@ -78,3 +78,27 @@ def group_availability(result):
             fully_available_x_m=_runs(grid,[i for i,r in enumerate(rows) if r["passed"]==total]),
             complete_positions=sum(r["state"]=="complete" for r in rows))
     return output
+
+
+def catalogue_filename(result):
+    """Robot/group and longest highest-availability sampled X band.
+
+    Full catalogue is saved regardless of the representative filename. Multiple
+    groups each get their own band; a missing band is named unavailable.
+    """
+    groups=group_availability(result)
+    grid=np.asarray(result["world_x_m"],float)
+    def x_text(value):
+        return f"{float(value):.9f}".rstrip("0").rstrip(".") or "0"
+    parts=[]
+    for gid,info in groups.items():
+        runs=info["fully_available_x_m"]
+        if not runs and info["best_pass_count"]:
+            runs=_runs(grid,[i for i,row in enumerate(info["rows"])
+                             if row["passed"]==info["best_pass_count"]])
+        if runs:
+            lo,hi=max(runs,key=lambda w:(round(w[1]-w[0],9),-w[0]))
+            parts.append(f"group{gid}_{x_text(lo)}_{x_text(hi)}")
+        else:
+            parts.append(f"group{gid}_unavailable")
+    return "robot1_"+("__".join(parts) or "no_groups")+".json"

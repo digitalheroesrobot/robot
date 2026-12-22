@@ -190,3 +190,12 @@ Offline regression:
 ```bash
 OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_partial.py
 ```
+
+The reusable ATX JSON default filename is
+`robot1_group1_0.405_0.5.json` for Group 1 with a longest full-availability
+sampled band of 0.405–0.500 m. If no full band exists, the longest contiguous
+band at the highest positive sampled pass count is used. Multiple groups
+are named separately, e.g. `robot1_group1_0.405_0.5__group2_0.82_0.9.json`.
+A group with no positive sample is named `unavailable`. The filename is only
+a representative band; the JSON still contains the entire catalogue with
+all sampled X stations and all disjoint bands.

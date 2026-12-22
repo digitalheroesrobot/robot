@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
 from core.standard_waypoints import preview_world_points
 from ui.standard_waypoints_dialog import _apply_camera
 from ui.atx_group_graph import ATXGroupGraph
+from core.atx_group_availability import catalogue_filename
 
 
 class ATXPoseReport(QDialog):
@@ -95,7 +96,7 @@ class ATXPoseReport(QDialog):
         self.plot.render()
 
     def export_json(self):
-        path,_=QFileDialog.getSaveFileName(self,"Export independent pose catalogue","robot1_atx_pose_catalogue.json","JSON (*.json)")
+        path,_=QFileDialog.getSaveFileName(self,"Export independent pose catalogue",catalogue_filename(self.result),"JSON (*.json)")
         if not path: return
         try:
             if not path.lower().endswith(".json"):path+=".json"
