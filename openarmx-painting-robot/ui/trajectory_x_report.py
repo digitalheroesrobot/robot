@@ -4,6 +4,7 @@ import json
 import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
     QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget)
 from core.standard_waypoints import preview_world_points
@@ -13,14 +14,15 @@ from core.atx_group_availability import catalogue_filename,surfaces_without_spar
 
 
 class ATXPoseReport(QDialog):
-    def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None):
+    def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None,availability=None):
         super().__init__(parent)
         self.result=result
         self.selected_routes=[]
         self.finish_requested=False
         self.routes=(prepared or {}).get("groups",[])
         self.failed_groups=(prepared or {}).get("failed_groups",[])
-        self.route_plot=None
+        self.route_plot=None; self.plot=None
+        self._station_drawn=None; self._route_drawn=None; self._closing=False
         self.vertices=vertices; self.faces=faces; self.product=product; self.camera=camera
         self.setWindowTitle("Robot 1 — Analyse Trajectory X (independent poses)")
         self.resize(1100,780)
@@ -55,15 +57,15 @@ class ATXPoseReport(QDialog):
             self.station.addItem(f"X={x:.5f} m · {desc}",i)
         layout.addWidget(self.station)
         self.tabs=QTabWidget(self); layout.addWidget(self.tabs,1)
-        self.graph=ATXGroupGraph(result,self)
+        self.graph=ATXGroupGraph(result,self,availability=availability)
         self.tabs.addTab(self.graph,"Group availability vs X")
         view=QWidget(self); view_layout=QVBoxLayout(view)
         self.info=QLabel(); view_layout.addWidget(self.info)
-        self.plot=QtInteractor(view); view_layout.addWidget(self.plot.interactor,1)
+        self.station_view=view; self.station_layout=view_layout
         self.tabs.addTab(view,"3D waypoints")
         self.graph.station_selected.connect(self.station.setCurrentIndex)
         self.graph.show_3d.connect(lambda:self.tabs.setCurrentIndex(1))
-        self.tabs.currentChanged.connect(lambda index:self.draw() if index==1 else None)
+        self.tabs.currentChanged.connect(self._draw_visible_tab)
         if prepared is not None:
             summary=QLabel(f"{len(self.routes)} available group(s) · {len(self.failed_groups)} unavailable. "
                 "Save sparse controls, then Finish Spray Path interpolates and checks the route. "
@@ -79,7 +81,7 @@ class ATXPoseReport(QDialog):
                 self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f} m")
             route_layout.addWidget(self.route_choice)
             self.route_info=QLabel(); self.route_info.setWordWrap(True); route_layout.addWidget(self.route_info)
-            self.route_plot=QtInteractor(route_view); route_layout.addWidget(self.route_plot.interactor,1)
+            self.route_view=route_view; self.route_layout=route_layout
             self.tabs.addTab(route_view,"Available sparse groups")
             self.route_choice.currentIndexChanged.connect(self.draw_route)
         controls=QHBoxLayout()
@@ -96,9 +98,15 @@ class ATXPoseReport(QDialog):
         self.station.currentIndexChanged.connect(self.draw)
         if best is not None: self.station.setCurrentIndex(grid.index(best))
         self.draw()
-        if self.routes:
-            self.tabs.setCurrentIndex(2)
-            self.draw_route()
+        # Open the report immediately on its availability graph. Create VTK
+        # renderers only when a visible 3D preview is requested.
+        self.tabs.setCurrentIndex(0)
+
+    def _draw_visible_tab(self,index):
+        if index==1:
+            QTimer.singleShot(0,self.draw)
+        elif index==2:
+            QTimer.singleShot(0,self.draw_route)
 
     def confirm_partial(self,routes):
         partial=[r["group"] for r in routes if r.get("uncovered_pose_ids") or r.get("uncovered_surface_ids")]
@@ -123,7 +131,15 @@ class ATXPoseReport(QDialog):
             self.accept()
 
     def draw_route(self,*_):
-        route=self.routes[self.route_choice.currentIndex()]
+        if self._closing or self.tabs.currentIndex()!=2 or not self.routes:
+            return
+        index=self.route_choice.currentIndex()
+        if index==self._route_drawn:
+            return
+        route=self.routes[index]
+        if self.route_plot is None:
+            self.route_plot=QtInteractor(self.route_view,auto_update=False)
+            self.route_layout.addWidget(self.route_plot.interactor,1)
         self.route_info.setText(f"{len(route['covered_pose_ids'])}/{route['total']} sparse poses · "
             f"X {route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
             "Sparse controls only; speed and length calculated on Finish Spray Path.\n"+
@@ -140,24 +156,30 @@ class ATXPoseReport(QDialog):
         self.route_plot.clear()
         xyz=preview_world_points(self.vertices,matrix)
         self.route_plot.add_mesh(pv.PolyData(xyz,np.c_[np.full(len(self.faces),3),self.faces].ravel()),
-                                 color="#8796a5",opacity=.65)
+                                 color="#8796a5",opacity=.65,render=False)
         pts=preview_world_points([p["nozzle_mm"] for p in route["poses"]],matrix)
-        self.route_plot.add_points(pts,color="#ffdf65",point_size=10,render_points_as_spheres=True)
+        self.route_plot.add_points(pts,color="#ffdf65",point_size=10,render_points_as_spheres=True,render=False)
         camera=dict(self.camera)
         delta=np.array([1000*(matrix[0,3]-self.product[0,3]),0,0])
         for k in ("position","focal"):camera[k]=(np.asarray(camera[k])+delta).tolist()
-        _apply_camera(self.route_plot,camera);self.route_plot.render()
+        _apply_camera(self.route_plot,camera)
+        self._route_drawn=index
 
     def done(self,result):
-        self.plot.close()
+        self._closing=True
+        if self.plot is not None:self.plot.close()
         if self.route_plot is not None:self.route_plot.close()
         super().done(result)
 
     def draw(self,*_):
+        if self._closing: return
         i=self.station.currentData()
         if i is None: return
         self.graph.set_station(i)
-        if self.tabs.currentIndex()!=1: return
+        if self.tabs.currentIndex()!=1 or i==self._station_drawn: return
+        if self.plot is None:
+            self.plot=QtInteractor(self.station_view,auto_update=False)
+            self.station_layout.addWidget(self.plot.interactor,1)
         x=self.result["world_x_m"][i]
         s=self.stations.get(i,{})
         passed={r["pose_index"] for r in s.get("solutions",[])}
@@ -169,17 +191,17 @@ class ATXPoseReport(QDialog):
         self.plot.clear()
         points=preview_world_points(self.vertices,matrix)
         mesh=pv.PolyData(points,np.c_[np.full(len(self.faces),3),self.faces].ravel())
-        self.plot.add_mesh(mesh,color="#8796a5",opacity=.65)
+        self.plot.add_mesh(mesh,color="#8796a5",opacity=.65,render=False)
         nozzle=preview_world_points([p["nozzle_mm"] for p in self.result["poses"]],matrix)
         for ids,color in ((passed,"#26d97b"),(attempted-passed,"#efad45"),
                           (set(range(len(nozzle)))-attempted,"#9ca3af")):
             if ids:
-                self.plot.add_points(nozzle[sorted(ids)],color=color,point_size=10,render_points_as_spheres=True)
+                self.plot.add_points(nozzle[sorted(ids)],color=color,point_size=10,render_points_as_spheres=True,render=False)
         camera=dict(self.camera)
         delta=np.array([1000*(x-self.product[0,3]),0,0])
         for k in ("position","focal"): camera[k]=(np.asarray(camera[k])+delta).tolist()
         _apply_camera(self.plot,camera)
-        self.plot.render()
+        self._station_drawn=i
 
     def export_json(self):
         path,_=QFileDialog.getSaveFileName(self,"Export independent pose catalogue",catalogue_filename(self.result),"JSON (*.json)")

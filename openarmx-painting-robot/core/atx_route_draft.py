@@ -125,7 +125,7 @@ def group_speed(rows,minimum,maximum):
     return float(tagged[0])
 
 
-def select_sampled_groups(catalogue):
+def select_sampled_groups(catalogue, *, availability=None):
     """Select the greatest common set of passed controls over adjacent X samples.
 
     Pure catalogue arithmetic: no new IK, CAD generation, interpolation or
@@ -136,7 +136,7 @@ def select_sampled_groups(catalogue):
     poses=catalogue["poses"]
     stations={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
     ready=[]; failed=[]
-    for gid,info in group_availability(catalogue).items():
+    for gid,info in (group_availability(catalogue) if availability is None else availability).items():
         rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
         sets=[stations.get(i,set())&rows for i in range(len(grid))]
         best=None; seen=set()

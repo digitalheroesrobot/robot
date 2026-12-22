@@ -312,14 +312,18 @@ class OperationWorker(QThread):
         self.operation = operation
         self.args = args
         self.kwargs = kwargs
+        self.capture_result = False
 
     def run(self):
         try:
             result = self.operation(*self.args, **self.kwargs)
+            if self.capture_result:
+                self.result = result
             self.succeeded.emit(result)
         except Exception as exc:
+            self.error = str(exc)
             traceback.print_exc()
-            self.failed.emit(str(exc))
+            self.failed.emit(self.error)
 
 
 class PatchDistributionChart(QWidget):
@@ -650,12 +654,12 @@ class MainWindow(QMainWindow):
             return base + tuple(sorted(workspace_motion_settings(self.world_robot_settings).items()))
         return base
 
-    def _confirmed_x_snapshot(self):
+    def _confirmed_x_snapshot(self, *, route_digest=None):
         from core.confirmed_world_x import FIELD,BATCH
         from core.conveyor_group_report import route_signature
         records=self.viewer._interactive_spray_records
         motion=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
-        return (route_signature(records),
+        return (route_signature(records) if route_digest is None else route_digest,
             tuple((r.get(FIELD),r.get(BATCH),r.get("_standard_world_x_candidate_archive_id"),
                    r.get("surface_group_id"),r.get("_atx_target_speed_mm_s"),
                    r.get("_atx_end_x_m"),r.get("_atx_window_s"),r.get("_atx_painting_time_s")) for r in records),
@@ -4353,6 +4357,7 @@ class MainWindow(QMainWindow):
         self._refresh_workflow_ui()
 
     def _finish_operation_ui(self, success):
+        self._flush_reachability_log()
         self._operation_running = False
         self._trajectory_3_running=False
         if hasattr(self, "stop_analyse_trajectory_button"):
@@ -5314,6 +5319,7 @@ class MainWindow(QMainWindow):
         dialog=QDialog(self); dialog.setWindowTitle("Robot 1 — AT4 moving conveyor live log")
         dialog.resize(900,560); layout=QVBoxLayout(dialog)
         self._reachability_log_dialog=dialog
+        self._flush_reachability_log()
         self._reachability_log_view=QPlainTextEdit()
         self._reachability_log_view.setReadOnly(True); layout.addWidget(self._reachability_log_view)
         dialog.show()
@@ -5324,6 +5330,7 @@ class MainWindow(QMainWindow):
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(self._on_at4_complete)
         self._worker.failed.connect(self._on_at4_failed)
+        self._worker.finished.connect(self._on_worker_thread_finished)
         self._worker.start()
 
     def _on_at4_failed(self,message):
@@ -5373,7 +5380,28 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._on_at4_failed(str(exc))
 
-    def _analyse_interactive_trajectory(self, *, fixed_x=False, export_after=False, search_x=False):
+    def _resume_fixed_x_preparation(self):
+        worker = self.sender()
+        if worker is not self._worker:
+            return
+        mesh, unit, digest, export_after = self._at2_preparation_context
+        self._worker = None
+        self._finish_operation_ui(not hasattr(worker, "error"))
+        if hasattr(worker, "error"):
+            QMessageBox.warning(self, "Analyse trajectory 2", worker.error)
+            return
+        try:
+            if (self.current_mesh is not mesh or self.coordinate_unit != unit
+                    or self.selected_robot != "robot1"
+                    or self._confirmed_x_snapshot() != (worker.result[3], *digest[1:])):
+                raise ValueError("Route, product or settings changed during preparation; run AT2 again.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Analyse trajectory 2", str(exc))
+            return
+        self._analyse_interactive_trajectory(fixed_x=True, export_after=export_after,
+                                             _prepared=worker.result)
+
+    def _analyse_interactive_trajectory(self, *, fixed_x=False, export_after=False, search_x=False, _prepared=None):
         """Run left-arm reachability using the active Robot Settings coordinate frame."""
         if (
             self._operation_running
@@ -5382,9 +5410,8 @@ class MainWindow(QMainWindow):
         ):
             return
 
-        records = copy.deepcopy(
-            getattr(self.viewer, "_interactive_spray_records", []) or []
-        )
+        source = getattr(self.viewer, "_interactive_spray_records", []) or []
+        records = _prepared[0] if _prepared is not None else source
         from core.standard_drafts import has_standard_drafts
         if has_standard_drafts(records) or any("_atx_sparse_control_id" in r for r in records):
             QMessageBox.warning(self,"Analyse trajectory","Finish Spray Path before analysing standard control waypoints.")
@@ -5407,6 +5434,28 @@ class MainWindow(QMainWindow):
             self.runtime_recovery_requested.emit("fixed_x_export" if fixed_x and export_after else
                                                  "fixed_x" if fixed_x else "trajectory")
             return
+
+        if fixed_x and not search_x and _prepared is None:
+            # Own an independent snapshot before letting the event loop run.
+            # Numerical route review then runs outside the GUI thread.
+            from core.ui_analysis_preparation import prepare_fixed_x_records
+            try:
+                digest = self._confirmed_x_snapshot(route_digest="")
+                snapshot = copy.deepcopy(source)
+                mesh, unit = self.current_mesh, self.coordinate_unit
+            except Exception as exc:
+                QMessageBox.warning(self, "Analyse trajectory 2", str(exc))
+                return
+            self._start_operation_ui("AT2 — PREPARING WAYPOINTS")
+            worker = OperationWorker(prepare_fixed_x_records, snapshot, unit)
+            worker.capture_result = True
+            self._at2_preparation_context = (mesh, unit, digest, export_after)
+            worker.finished.connect(self._resume_fixed_x_preparation)
+            self._worker = worker
+            worker.start()
+            return
+        if _prepared is None:
+            records = copy.deepcopy(records)
 
         try:
             product_transform = self.viewer.get_product_transform().copy()
@@ -5473,9 +5522,13 @@ class MainWindow(QMainWindow):
             # Legacy explicit OFF rows remain blocked.
             from core.conveyor_group_report import fixed_x_repeat_groups
             try:
-                fixed_x_repeat_groups(records)
-                if any(not bool(r.get("spray_on", int(r.get("stroke_id",0)) >= 0)) for r in records):
-                    raise ValueError("Use implicit spray-off transfers, not explicit OFF rows.")
+                if _prepared is None:
+                    repeat_groups = fixed_x_repeat_groups(records)
+                    if any(not bool(r.get("spray_on", int(r.get("stroke_id",0)) >= 0)) for r in records):
+                        raise ValueError("Use implicit spray-off transfers, not explicit OFF rows.")
+                    needs_repeats = any(count > 1 for count, _ in repeat_groups)
+                else:
+                    needs_repeats = _prepared[2]
             except ValueError as exc:
                 QMessageBox.warning(self, "Analyse trajectory 2", str(exc))
                 return
@@ -5485,7 +5538,7 @@ class MainWindow(QMainWindow):
             # or failure cannot modify the active route.
             from core.trajectory_reachability import fixed_x_hole_review
             try:
-                review = fixed_x_hole_review(records, self.coordinate_unit)
+                review = _prepared[1] if _prepared is not None else fixed_x_hole_review(records, self.coordinate_unit)
             except ValueError as exc:
                 QMessageBox.warning(self, "Analyse trajectory 2", str(exc))
                 return
@@ -5552,7 +5605,7 @@ class MainWindow(QMainWindow):
         if fixed_x:
             from core.trajectory_repeats import materialize_repeats
             try:
-                records, repeated = materialize_repeats(records)
+                records, repeated = materialize_repeats(records) if needs_repeats else (records, {})
                 if repeated:
                     editor_records, _ = materialize_repeats(self.viewer._interactive_spray_records)
             except (ValueError, TypeError, KeyError) as exc:
@@ -5573,7 +5626,7 @@ class MainWindow(QMainWindow):
         self._confirmed_x_export_state=None
         self._confirmed_x_grouped_running=grouped_x
         self._confirmed_x_search_running=search_x
-        self._confirmed_x_run_snapshot=self._confirmed_x_snapshot() if grouped_x else None
+        self._confirmed_x_run_snapshot=None
         self._reachability_fixed_x_tilt_setting = configured_tilt
         self._fixed_x_export_state = None
         self._fixed_x_export_requested = fixed_x
@@ -5588,6 +5641,8 @@ class MainWindow(QMainWindow):
             self._reachability_route_signature = route_signature(
                 self.viewer._interactive_spray_records if fixed_x else records)
             self._reachability_mesh_snapshot = self.current_mesh
+            if grouped_x:
+                self._confirmed_x_run_snapshot=self._confirmed_x_snapshot(route_digest=self._reachability_route_signature)
         self._reachability_motion_snapshot = self._conveyor_motion_settings_snapshot()
 
         self._reachability_input_snapshot = [
@@ -5632,6 +5687,7 @@ class MainWindow(QMainWindow):
         )
         log_heading.setStyleSheet("color: #00E5FF; font-weight: 800;")
         log_layout.addWidget(log_heading)
+        self._flush_reachability_log()
         self._reachability_log_view = QPlainTextEdit()
         self._reachability_log_view.setReadOnly(True)
         self._reachability_log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -6249,8 +6305,25 @@ class MainWindow(QMainWindow):
 
     def _append_reachability_log(self, message):
         view = getattr(self, "_reachability_log_view", None)
-        if view is not None:
-            view.appendPlainText(str(message))
+        if view is None:
+            return
+        pending = getattr(self, "_reachability_log_pending", [])
+        if not pending:
+            QTimer.singleShot(40, self._flush_reachability_log)
+            self._reachability_log_pending = pending
+        pending.append((view, str(message)))
+
+    def _flush_reachability_log(self):
+        pending = getattr(self, "_reachability_log_pending", [])
+        self._reachability_log_pending = []
+        if not pending:
+            return
+        # One layout and scrollbar update per batch, never drop messages.
+        chunks = {}
+        for view, line in pending:
+            chunks.setdefault(view, []).append(line)
+        for view, lines in chunks.items():
+            view.appendPlainText("\n".join(lines))
             scrollbar = view.verticalScrollBar()
             scrollbar.setValue(scrollbar.maximum())
 
@@ -6487,7 +6560,10 @@ class MainWindow(QMainWindow):
             self._conveyor_native_progress.show()
             if pose_x:
                 from core.trajectory_x_pose import generate_and_scan
-                worker=OperationWorker(generate_and_scan,vertices,faces,labels,allowed,selected,profile,
+                from core.ui_analysis_preparation import prepare_atx_report
+                context=(vertices,faces,labels,allowed,profile,
+                    float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
+                worker=OperationWorker(prepare_atx_report,generate_and_scan,context,vertices,faces,labels,allowed,selected,profile,
                     float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                     self._conveyor_native_stop,directory=self.project_root.parent/"reachability",
                     surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
@@ -6625,19 +6701,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self,"Conveyor-native waypoints","Product or robot changed; run again.")
             return
         try:
-            if result.get("status")=="ATX_POSE_FEASIBILITY_ONLY":
-                from core.atx_route_draft import select_sampled_groups
+            if isinstance(result, tuple):
+                result,selection,availability,signature=result
                 from ui.trajectory_x_report import ATXPoseReport
-                selection=select_sampled_groups(result)
-                from core.atx_catalogue import context_signature
-                labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-                allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
-                signature=context_signature(vertices,faces,labels,allowed,profile,
-                    float(robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(robot_settings))
                 self._atx_handoff=dict(routes=selection["groups"],failures=selection["failed_groups"],
                     mesh=mesh,product=product.copy(),world_settings=copy.deepcopy(world_settings),
                     robot_settings=copy.deepcopy(robot_settings),signature=signature)
-                dialog=ATXPoseReport(vertices,faces,product,camera,result,self,prepared=selection)
+                dialog=ATXPoseReport(vertices,faces,product,camera,result,self,prepared=selection,
+                                     availability=availability)
                 dialog.exec()
                 if dialog.selected_routes:
                     self._commit_atx_handoff(dialog.selected_routes,finish=dialog.finish_requested,confirmed=True)
@@ -6695,7 +6766,10 @@ class MainWindow(QMainWindow):
             self._conveyor_native_progress.setWindowTitle("Load ATX result — Robot 1")
             self._conveyor_native_progress.stage.setText("Checking saved catalogue and CAD compatibility (no IK)…")
             self._conveyor_native_progress.show()
-            worker=OperationWorker(load_catalogue,path,vertices,faces,labels,allowed,profile,
+            from core.ui_analysis_preparation import prepare_atx_report
+            context=(vertices,faces,labels,allowed,profile,
+                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
+            worker=OperationWorker(prepare_atx_report,load_catalogue,context,path,vertices,faces,labels,allowed,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,self._conveyor_native_stop,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),
                 progress_callback=lambda line:self._worker.progress.emit(line))
@@ -8378,7 +8452,8 @@ class MainWindow(QMainWindow):
     # ========================================================
 
     def _on_worker_thread_finished(self):
-        self._worker = None
+        if self.sender() is self._worker:
+            self._worker = None
 
 
     # ========================================================

@@ -109,9 +109,9 @@ class ATXGroupGraph(QWidget):
     station_selected=Signal(int)
     show_3d=Signal()
 
-    def __init__(self,result,parent=None):
+    def __init__(self,result,parent=None,*,availability=None):
         super().__init__(parent)
-        self.data=group_availability(result)
+        self.data=group_availability(result) if availability is None else availability
         layout=QVBoxLayout(self)
         self.overview=QTableWidget(len(self.data),4)
         self.overview.setHorizontalHeaderLabels(["Group","Best confirmed","Best sampled X (m)","All generated poses passed at X (m)"])
