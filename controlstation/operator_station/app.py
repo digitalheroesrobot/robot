@@ -35,12 +35,12 @@ def main():
         #RightSection { background:#07121A; border:1px solid #24404C; }
         #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
         #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
-        #LampHousing { background:#151E27; border:2px solid #526371; border-radius:15px; }
-        #LampHousingGreen { background:#102A20; border:2px solid #00D957; border-radius:15px; }
-        #LampHousingRed { background:#30151B; border:2px solid #F51F38; border-radius:15px; }
-        #LampUnknown { background:#687782; border:4px solid #26333D; border-radius:27px; }
-        #LampGreen { background:#00D957; border:4px solid #A1FFC1; border-radius:27px; }
-        #LampRed { background:#F51F38; border:4px solid #FFADB6; border-radius:27px; }
+        #LampHousing { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #263541, stop:0.45 #18232D, stop:1 #101820); border:2px solid #526371; border-radius:15px; }
+        #LampHousingGreen { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #244638, stop:0.45 #173326, stop:1 #10251C); border:2px solid #00D957; border-radius:15px; }
+        #LampHousingRed { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4A292F, stop:0.45 #351C22, stop:1 #241319); border:2px solid #F51F38; border-radius:15px; }
+        #LampUnknown { background:qradialgradient(cx:0.42, cy:0.38, radius:0.9, fx:0.42, fy:0.38, stop:0 #8999A3, stop:0.7 #687782, stop:1 #56636C); border:4px solid #AAB6BE; border-radius:27px; }
+        #LampGreen { background:qradialgradient(cx:0.42, cy:0.38, radius:0.9, fx:0.42, fy:0.38, stop:0 #43FF8C, stop:0.62 #00D957, stop:1 #00A944); border:4px solid #A1FFC1; border-radius:27px; }
+        #LampRed { background:qradialgradient(cx:0.42, cy:0.38, radius:0.9, fx:0.42, fy:0.38, stop:0 #FF6677, stop:0.62 #F51F38, stop:1 #B90D27); border:4px solid #FFADB6; border-radius:27px; }
         #RobotLabel { color:#F0F6FA; font-size:13px; font-weight:900; letter-spacing:1.2px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
         #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
