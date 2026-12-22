@@ -95,11 +95,11 @@ def main():
 
     def show_fake_megapose_pose(pose):
         window.megapose_view.setText(
-            "FAKE MEGAPOSE INPUT\\n"
-            f"OBJECT ID: {pose['object_id']}\\n"
-            f"POSITION: X {pose['x']:.3f}  Y {pose['y']:.3f}  Z {pose['z']:.3f} m\\n"
-            f"RPY: {pose['roll']:.1f}  {pose['pitch']:.1f}  {pose['yaw']:.1f} deg\\n"
-            f"VELOCITY X: {pose['velocity'][0]:.3f} m/s\\n"
+            "FAKE MEGAPOSE INPUT\n"
+            f"OBJECT ID: {pose['object_id']}\n"
+            f"POSITION: X {pose['x']:.3f}  Y {pose['y']:.3f}  Z {pose['z']:.3f} m\n"
+            f"RPY: {pose['roll']:.1f}  {pose['pitch']:.1f}  {pose['yaw']:.1f} deg\n"
+            f"VELOCITY X: {pose['velocity'][0]:.3f} m/s\n"
             f"SEQUENCE: {pose['sequence']}"
         )
 
