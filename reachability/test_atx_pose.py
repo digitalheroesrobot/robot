@@ -133,16 +133,74 @@ class TestATX(unittest.TestCase):
                 return Future(request%2==0)
         client=Client()
         def spin(node,future,timeout_sec):
-            self.assertEqual(timeout_sec,15.)
+            self.assertGreaterEqual(timeout_sec,0.)
+            self.assertLessEqual(timeout_sec,15.)
             future.ready=True;client.active-=1
         with patch.dict(sys.modules,{"rclpy":NS(spin_until_future_complete=spin)}):
             values=collision_requests(None,None,client,lambda q:q,list(range(70)),lambda:None)
         self.assertEqual(values,[i%2==0 for i in range(70)])
         self.assertEqual(client.sent,list(range(70)))
-        self.assertEqual(client.max_active,32);self.assertEqual(client.active,0)
+        self.assertEqual(client.max_active,4);self.assertEqual(client.active,0)
         with patch.dict(sys.modules,{"rclpy":NS(spin_until_future_complete=lambda *a,**k:None)}):
             with self.assertRaisesRegex(RuntimeError,"Service timeout"):
                 collision_requests(None,None,Client(),lambda q:q,[0],lambda:None)
+
+    def test_collision_slow_reply_drains_and_switches_to_serial(self):
+        from ATX_Pose_Feasibility import collision_requests
+        from types import SimpleNamespace as NS
+        class Future:
+            def __init__(self,q):self.q=q;self.calls=0;self.ready=False
+            def done(self):return self.ready
+            def result(self):return NS(valid=self.q%2==0)
+        class Client:
+            srv_name="/check_state_validity"
+            def __init__(self):self.requests=[]
+            def wait_for_service(self,timeout_sec):return True
+            def call_async(self,q):
+                f=Future(q);self.requests.append(f);return f
+        client=Client();scene=Scene();logs=[]
+        def spin(node,f,timeout_sec):
+            f.calls+=1
+            f.ready=f.q!=0 or f.calls>=2
+        with patch.dict(sys.modules,{"rclpy":NS(spin_until_future_complete=spin)}):
+            values=collision_requests(None,scene,client,lambda q:q,list(range(10)),lambda:None,progress=logs.append)
+        self.assertEqual(values,[i%2==0 for i in range(10)])
+        self.assertEqual([f.q for f in client.requests],list(range(10)))
+        self.assertEqual(scene._atx_collision_window,1)
+        self.assertTrue(all(f.done() for f in client.requests))
+        self.assertTrue(any("slow reply" in log for log in logs))
+
+    def test_missing_reply_retries_only_after_drain(self):
+        from ATX_Pose_Feasibility import collision_requests
+        from types import SimpleNamespace as NS
+        class Client:
+            srv_name="/check_state_validity"
+            def __init__(self):self.calls=[]
+            def wait_for_service(self,timeout_sec):return True
+            def call_async(self,q):
+                self.calls.append(q)
+                answer=None if self.calls.count(q)==1 and q==1 else NS(valid=True)
+                return NS(done=lambda:True,result=lambda:answer)
+        client=Client();scene=Scene()
+        with patch.dict(sys.modules,{"rclpy":NS(spin_until_future_complete=lambda *a,**k:None)}):
+            self.assertEqual(collision_requests(None,scene,client,lambda q:q,[0,1,2],lambda:None),[True]*3)
+        self.assertEqual(client.calls,[0,1,2,1])
+        self.assertEqual(scene._atx_collision_window,1)
+
+    def test_persistent_timeout_preserves_only_verified_station(self):
+        from ATX_Pose_Feasibility import CollisionServiceInterrupted
+        class TimedOut(Scene):
+            def valid_many(self,qs):
+                if self.verified:raise CollisionServiceInterrupted("Service timeout")
+                return [True]*len(qs)
+        scene=TimedOut()
+        result=scan(SimModel(),[pose(0.)],np.eye(4),np.eye(4),0.,.1,.05,scene,
+            workers=1,backend=ComputeBackend("cpu",log=lambda _:None),envelope=False,progress=lambda _:None)
+        self.assertFalse(result["complete"])
+        self.assertIn("Service timeout",result["interruption_reason"])
+        self.assertEqual(len(scene.verified),1)
+        self.assertEqual(sum(len(x["solutions"]) for x in result["stations"]),1)
+        self.assertEqual(result["sampled_intervals"],[[[scene.verified[0],scene.verified[0]]]])
 
     def test_fast_scene_keeps_original_runtime_and_fingerprint_checks(self):
         from ATX_Pose_Feasibility import _fast_scene_class

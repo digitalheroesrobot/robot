@@ -113,21 +113,71 @@ def _fast_scene_class():
     return FastATXScene
 
 
-def collision_requests(node,session,client,make_request,joints,stop):
-    """Submit bounded read-only requests at one fixed, verified X station."""
+class CollisionServiceInterrupted(RuntimeError):
+    """No verified reply. Stop this scan without interpreting it as collision."""
+
+
+def collision_requests(node,session,client,make_request,joints,stop,*,progress=print):
+    """Bound ROS backlog and drain each window before retrying or moving X.
+
+    GPU/CPU IK batching stays unchanged. A late reply is accepted only while
+    the same station is held and verified; no duplicate outstanding requests.
+    """
     import rclpy
     out=[]
-    for offset in range(0,len(joints),32):
+    offset=0
+    width=getattr(session,"_atx_collision_window",4)
+    def wait_ready():
+        for attempt in range(2):
+            stop()
+            if client.wait_for_service(timeout_sec=6.):return
+            progress(f"[ATX COLLISION] {client.srv_name} unavailable (attempt {attempt+1}/2)")
+        raise CollisionServiceInterrupted(f"Service unavailable: {client.srv_name}")
+    while offset<len(joints):
         stop()
-        if not client.wait_for_service(timeout_sec=6.):
-            raise RuntimeError(f"Service unavailable: {client.srv_name}")
-        futures=[client.call_async(make_request(q)) for q in joints[offset:offset+32]]
-        # Drain all in-flight read-only calls before the next scene mutation.
+        wait_ready()
+        batch=joints[offset:offset+width]
+        futures=[client.call_async(make_request(q)) for q in batch]
+        # One bounded deadline per window, not per request. Leave placement
+        # unchanged while draining outstanding read-only requests.
+        deadline=time.monotonic()+15.
         for future in futures:
-            rclpy.spin_until_future_complete(node,future,timeout_sec=15.)
-            if not future.done() or future.result() is None:
-                raise RuntimeError(f"Service timeout: {client.srv_name}")
-            out.append(bool(future.result().valid))
+            if not future.done():
+                rclpy.spin_until_future_complete(node,future,timeout_sec=max(0.,deadline-time.monotonic()))
+        if any(not f.done() for f in futures):
+            progress(f"[ATX COLLISION] slow reply at fixed X; draining {sum(not f.done() for f in futures)} outstanding requests; switching to single-request checks")
+            width=1
+            if session is not None:session._atx_collision_window=1
+            deadline=time.monotonic()+15.
+            for future in futures:
+                if not future.done():
+                    rclpy.spin_until_future_complete(node,future,timeout_sec=max(0.,deadline-time.monotonic()))
+            if any(not f.done() for f in futures):
+                raise CollisionServiceInterrupted(f"Service timeout: {client.srv_name}; outstanding replies did not drain")
+            if session is not None:session.verify()
+        # All previous calls have finished. A missing/errored reply can be
+        # retried once at the same station, with one request in flight.
+        for q,future in zip(batch,futures):
+            try:response=future.result()
+            except Exception:response=None
+            if response is None:
+                stop()
+                width=1
+                if session is not None:
+                    session._atx_collision_window=1
+                    session.verify()
+                progress(f"[ATX COLLISION] missing reply; retrying one request at unchanged X")
+                wait_ready()
+                retry=client.call_async(make_request(q))
+                rclpy.spin_until_future_complete(node,retry,timeout_sec=15.)
+                if not retry.done():
+                    raise CollisionServiceInterrupted(f"Service timeout: {client.srv_name}; single-request retry did not drain")
+                try:response=retry.result()
+                except Exception:response=None
+                if response is None:
+                    raise CollisionServiceInterrupted(f"Service returned no result: {client.srv_name}")
+            out.append(bool(response.valid))
+        offset+=len(batch)
         stop()
     return out
 
@@ -222,6 +272,8 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     hints = {}
     pool = ProcessPoolExecutor(max_workers=workers,mp_context=multiprocessing.get_context("spawn"),
                                initializer=_init,initargs=(model,)) if workers>1 else None
+    interrupted=None
+    prior_entry=None
     try:
         for idx,probe in station_order():
             stop()
@@ -229,6 +281,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 break
             x = float(grid[idx])
             ids = np.flatnonzero(mask(x))
+            prior_entry=copy.deepcopy(records.get(idx))
             entry = records.setdefault(idx,dict(index=idx,x_m=x,reach_bound_count=len(ids),
                 checked_ids=[],solutions=[],unresolved_ids=[]))
             if probe and len(ids)>16:
@@ -302,8 +355,20 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             progress(f"[ATX] {'Coarse probe' if probe else 'Detailed scan'} X={x:.6f} m: "
                      f"{len(entry['solutions'])}/{len(entry['checked_ids'])} checked poses passed; "
                      f"{len(records)}/{len(grid)} stations screened; {time.monotonic()-start:.1f}s")
+    except CollisionServiceInterrupted as exc:
+        # No placement change after an unconfirmed collision batch. Preserve
+        # previously verified stations only, including an earlier probe of this
+        # station, never partially admitted results from this visit.
+        if prior_entry is None:records.pop(idx,None)
+        else:records[idx]=prior_entry
+        interrupted=str(exc)
+        progress(f"[ATX COLLISION] {interrupted}; scan stopped with verified partial results only. Unchecked poses remain unknown.")
     finally:
         if pool: pool.shutdown(wait=True,cancel_futures=True)
+    # Rebuild intervals from retained, verified entries (including rollback).
+    passed=[[] for _ in poses]
+    for i,entry in records.items():
+        for solution in entry["solutions"]:passed[solution["pose_index"]].append(i)
     stations=sorted(records.values(),key=lambda s:s["index"])
     best=max(stations,key=lambda s:len(s["solutions"]),default=None)
     complete=(len(stations)==len(grid) and all(len(s["checked_ids"])==s["reach_bound_count"] for s in stations))
@@ -316,7 +381,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         poses=poses,world_x_m=grid.tolist(),reach_bound_counts=scores,stations=stations,
         reach_bound_x_m=[[float(a-1e-8),float(b+1e-8)] if ok else None
                          for a,b,ok in zip(lower,upper,eligible)],
-        complete=complete,best_x_m=best["x_m"] if best and best["solutions"] else None,
+        complete=complete and interrupted is None,**({"interruption_reason":interrupted} if interrupted else {}),best_x_m=best["x_m"] if best and best["solutions"] else None,
         best_pass_count=len(best["solutions"]) if best else 0,
         sampled_intervals=[intervals(grid,p) for p in passed],
         backend=backend.name,gpu_batches=backend.gpu_calls,workers=workers,
@@ -361,7 +426,7 @@ def main():
             return bool(session.call(client,make_request(q)).valid)
         session.valid=valid
         if engine=="v2":
-            session.valid_many=lambda qs:collision_requests(node,session,client,make_request,qs,stop)
+            session.valid_many=lambda qs:collision_requests(node,session,client,make_request,qs,stop,progress=lambda s:print(s,flush=True))
         result=scan(model,request["poses"],product,robot,request["lo"],request["hi"],request["step"],
                     session,workers=request["workers"],stop=stop,progress=lambda s:print(s,flush=True),
                     budget_s=request.get("budget_s",240.),engine=engine)
