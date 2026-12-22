@@ -1,5 +1,6 @@
 """Simulation-only moving-product scheduling, separate from stationary AT2/AT3."""
 import csv
+from collections import Counter, OrderedDict
 import math
 import os
 import tempfile
@@ -121,36 +122,81 @@ class RelativeSpline:
         return np.r_[self.spline(t,order),1. if order==1 else t if order==0 else 0.]
 
 
-def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik):
-    # Retimed stationary geometry is a reference only. Solve every moving knot,
-    # then certify the new polynomial and original source corridor independently.
+def _continuation_ik(model, position, rotation, stationary, predicted, previous, stop, ik, log):
+    """Try local AT2-derived seeds first; optional CUDA proposals never certify IK."""
+    seeds=[predicted, stationary]
+    if previous is not None:
+        seeds.extend([previous, (predicted+stationary)/2])
+    tested=[]
+    for seed in seeds:
+        stop()
+        seed=np.clip(seed,model.lower,model.upper)
+        if any(np.array_equal(seed,other) for other in tested): continue
+        tested.append(seed)
+        try:
+            return ik(model,position,rotation,seed)
+        except PlanRejected:
+            pass
+    if ik is full_pose_ik and hasattr(model,"chain") and hasattr(model,"seeds"):
+        from Compute_Backend import get_backend, axial_gpu_seeds
+        backend=get_backend()
+        if backend.cp is not None:
+            log("[AT4 IK] GPU recovery proposals; exact CPU pose verification required")
+            proposals=axial_gpu_seeds(model,position,rotation,list(model.seeds(predicted,16)),backend,stop)
+            for seed in sorted(proposals,key=lambda q:np.linalg.norm(q-predicted)):
+                stop()
+                try:
+                    return ik(model,position,rotation,seed)
+                except PlanRejected:
+                    pass
+    raise PlanRejected("Moving pose IK failed after AT2 seed continuation")
+
+
+def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik, log=lambda _:None):
+    # AT2 solved joints and the original retimed C2 stroke are the reference.
     ts=np.asarray(ref["times"])
+    def certify(spline):
+        check_bounds(spline,model,limits)
+        plan=dict(ref,spline=spline,positions=spline(ts))
+        samples=[(float(t),np.r_[spline(t),t]) for t in sample_times(plan,np.linalg.norm(velocity))]
+        def source_validator(i,alpha,q,p,r):
+            check(i,alpha,q[:-1],p,r)
+        relative=dict(plan,spline=RelativeSpline(spline))
+        validate_paint_geometry(relative,RelativeModel(model,offset,velocity),poses,samples,
+            sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"))
+        return plan
     if np.linalg.norm(velocity)==0 and np.linalg.norm(offset)<1e-12:
-        spline=ref["spline"]
-    else:
-        q=[]; previous=None; old=None
-        for t in ts:
+        return certify(ref["spline"])
+    # The reference is identical across all proposed X positions. Cache
+    # exact CPU FK once; moving IK and dense validation are still independent.
+    stationary=ref["spline"](ts)
+    if "_at4_reference_fk" not in ref:
+        fk=[]
+        for q in stationary:
             stop()
-            stationary=ref["spline"](t)
-            p,r,_,_=model.fk(stationary)
-            seed=stationary if previous is None else previous+stationary-old
-            previous=ik(model,p+offset+velocity*t,r,seed)
-            q.append(previous); old=stationary
-        # Fit the small conveyor correction, not the entire retimed stroke.
-        # This preserves the original C2 ramp law and avoids re-fitting
-        # closely spaced stationary timing knots with a noisy cubic.
-        correction=CubicSpline(ts,np.asarray(q)-ref["spline"](ts),axis=0)
-        spline=BPoly.from_derivatives(ts,np.stack([
-            ref["spline"](ts,k)+correction(ts,k) for k in range(3)],axis=1))
-    check_bounds(spline,model,limits)
-    plan=dict(ref,spline=spline,positions=spline(ts))
-    samples=[(float(t),np.r_[spline(t),t]) for t in sample_times(plan,np.linalg.norm(velocity))]
-    def source_validator(i,alpha,q,p,r):
-        check(i,alpha,q[:-1],p,r)
-    relative=dict(plan,spline=RelativeSpline(spline))
-    validate_paint_geometry(relative,RelativeModel(model,offset,velocity),poses,samples,
-        sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"))
-    return plan
+            fk.append(model.fk(q)[:2])
+        ref["_at4_reference_fk"]=fk
+    reference_fk=ref["_at4_reference_fk"]
+    errors=[]
+    for reverse in (False,True):
+        previous=None; old=None; q=np.empty_like(stationary)
+        try:
+            for i in (range(len(ts)-1,-1,-1) if reverse else range(len(ts))):
+                stop()
+                joint=stationary[i]; p,r=reference_fk[i]
+                seed=joint if previous is None else previous+joint-old
+                previous=_continuation_ik(model,p+offset+velocity*ts[i],r,joint,seed,
+                                          previous,stop,ik,log)
+                q[i]=previous; old=joint
+            # Fit the correction rather than re-fitting the original C2 path.
+            correction=CubicSpline(ts,q-stationary,axis=0)
+            spline=BPoly.from_derivatives(ts,np.stack([
+                ref["spline"](ts,k)+correction(ts,k) for k in range(3)],axis=1))
+            return certify(spline)
+        except PlanRejected as exc:
+            errors.append(str(exc))
+            if not reverse: log(f"[AT4 IK] Forward continuation rejected: {exc}; trying reverse")
+    raise PlanRejected("Both AT2-joint continuation directions rejected: "+"; ".join(errors))
 
 
 def transfer(model,limits,q0,v0,a0,q1,v1,a1,duration):
@@ -226,38 +272,82 @@ def prepare(groups, model, limits, settings, stop):
     return prepared
 
 
-def schedule(prepared, model, limits, initial, settings, collision, stop=lambda:None,
-             log=lambda _:None, ik=full_pose_ik):
-    """Bounded forward search, with backtracking across stroke/transfer times.
+def _grid_candidates(lo, hi, step, anchors, budget):
+    """Bounded multiresolution search, aligned to the configured scan step."""
+    if hi<lo-1e-9: return []
+    values=[]
+    def add(v):
+        if lo-1e-9<=v<=hi+1e-9:
+            v=float(np.clip(v,lo,hi))
+            if not any(abs(v-w)<1e-9 for w in values): values.append(v)
+    for v in anchors: add(v)
+    add(lo); add(hi)
+    # Visit increasingly fine offsets on both sides of each preferred time.
+    n=max(0,int(math.floor((hi-lo)/step)))
+    stride=1
+    while stride*2<=max(1,n): stride*=2
+    while stride>=1 and len(values)<budget:
+        # Never allocate a vast grid if the resolution is very small.
+        count=n//stride+1
+        for j in range(min(count,budget*2)):
+            if len(values)>=budget: break
+            add(lo+j*stride*step)
+        stride//=2
+    return values[:budget]
 
-    First complete feasible schedule from fastest reference speeds and earliest starts; not a proof
-    of global optimality. No group or original waypoint may be dropped.
-    """
+
+def _settings_values(settings):
     conveyor=float(settings["conveyor"]); current=float(settings["current_x"])
-    low,high=settings["x_min"],settings["x_max"]
-    axis=np.asarray(settings["axis"],float); velocity=axis*conveyor
-    if not (np.isfinite([conveyor,current,low,high]).all() and conveyor>=0 and low<high
-            and axis.shape==(3,) and np.isclose(np.linalg.norm(axis),1.)):
+    low,high=float(settings["x_min"]),float(settings["x_max"])
+    resolution=float(settings["resolution"])
+    axis=np.asarray(settings["axis"],float)
+    if not (np.isfinite([conveyor,current,low,high,resolution]).all() and
+            conveyor>=0 and low<high and resolution>0 and axis.shape==(3,)
+            and np.isfinite(axis).all() and np.isclose(np.linalg.norm(axis),1.)):
         raise PlanRejected("Invalid conveyor settings")
+    return conveyor,current,low,high,resolution,axis
+
+
+def _minimum_remaining(prepared):
+    """Necessary remaining time only; no pose, collision or dynamics shortcut."""
+    suffix=[0.]*(len(prepared)+1)
+    for i in range(len(prepared)-1,-1,-1):
+        suffix[i]=suffix[i+1]+.25+min(ref["duration"] for _,ref in prepared[i]["variants"])
+    return suffix
+
+
+def schedule(prepared, model, limits, initial, settings, collision, stop=lambda:None,
+             log=lambda _:None, ik=full_pose_ik, *, max_attempts=60, stats=None,
+             paint_cache=None):
+    """Bounded forward scheduling at one candidate initial X. All checks remain mandatory."""
+    conveyor,current,low,high,resolution,axis=_settings_values(settings)
+    velocity=axis*conveyor
     zeros=np.zeros_like(initial)
-    attempts=0
-    max_attempts=60
+    stats={} if stats is None else stats
+    stats.update(attempts=0,deepest=0,rejections=Counter())
+    paint_cache=OrderedDict() if paint_cache is None else paint_cache
+    suffix=_minimum_remaining(prepared)
+    def reject(stage,exc):
+        text=str(exc)
+        stats["rejections"][stage]+=1
+        log(f"[AT4] rejected ({stage}): {text}")
+        stats["last_reason"]=text
     def checked(plan,start):
         for t in sample_times(plan,conveyor):
             stop()
             if not collision(float(start+t),plan["spline"](t)):
                 raise PlanRejected(f"Moving scene rejected state at {start+t:.4f}s")
     def search(index,t,q,v,a,phases):
-        nonlocal attempts
         stop()
+        stats["deepest"]=max(stats["deepest"],index)
         if index==len(prepared):
-            # Finish with spray off and a complete, dynamically bounded stop.
-            for d in (.25,.5,1.,2.,4.):
+            for d in (.25,.5,1.,2.,4.,8.):
+                stop()
                 try:
                     final=transfer(model,limits,q,v,a,q,zeros,zeros,d)
                     checked(final,t)
                     return phases+[(t,final,None)]
-                except PlanRejected: continue
+                except PlanRejected as exc: reject("final stop",exc)
             return None
         item=prepared[index]; x=item["x"]
         for speed,ref in item["variants"]:
@@ -267,33 +357,49 @@ def schedule(prepared, model, limits, initial, settings, collision, stop=lambda:
                 if not low<=current<=high: raise PlanRejected("Stationary product is outside configured work area")
                 if abs(current-x)>1e-8:
                     raise PlanRejected("Zero conveyor speed cannot reach a different confirmed X")
-                starts=[t+d for d in (.25,.5,1.,2.,4.,8.)]
+                starts=[t+d for d in (.25,.5,.75,1.,1.5,2.,3.,4.,6.,8.,12.,16.)]
             else:
                 earliest=max(t+.25,(low-current)/conveyor)
-                latest=(high-current)/conveyor-duration
-                if earliest>latest: continue
+                latest=(high-current)/conveyor-duration-suffix[index+1]
+                if earliest>latest+1e-9:
+                    reject("remaining time",PlanRejected(f"Group {item['group']} has no start window: {earliest:.3f}–{latest:.3f}s"))
+                    continue
                 preferred=(x-current)/conveyor
                 center=preferred-duration/2
-                # Use configured scan resolution for nearby proposals, as well as
-                # the confirmed position and window endpoints.
-                step=max(.05,settings["resolution"]/conveyor)
-                candidates=[earliest,t+.5,t+1.,t+2.,t+4.,preferred,preferred-step,preferred+step,center,center-step,center+step,latest]
-                starts=sorted(set(round(float(s),9) for s in candidates if earliest-1e-9<=s<=latest+1e-9))
+                step=max(1e-6,resolution/conveyor)
+                anchors=[center,earliest,preferred,center-step,center+step,
+                         t+.5,t+1.,t+2.,t+4.,preferred-step,preferred+step,
+                         center-2*step,center+2*step,t+.75,t+1.5,t+3.,t+6.,t+8.,latest]
+                starts=_grid_candidates(earliest,latest,step,anchors,40)
             for start in starts:
                 stop()
                 if (start-t)*max(100.,conveyor/.001)>30000: continue
-                if attempts>=max_attempts: return None
-                attempts+=1
-                log(f"[AT4] group {item['group']} stroke {item['stroke']} target {speed*1000:.1f} mm/s start {start:.3f}s X={current+conveyor*start:.6f}m")
+                if stats["attempts"]>=max_attempts: return None
+                stats["attempts"]+=1
+                actual_x=current+conveyor*start
+                log(f"[AT4] group {item['group']} stroke {item['stroke']} target {speed*1000:.1f} mm/s start {start:.3f}s X={actual_x:.6f}m")
+                # The same absolute X and reference timing define identical
+                # moving paint geometry. Never cache dynamic scene validation.
+                key=(index,id(ref),float(actual_x))
                 try:
-                    paint=paint_candidate(ref,item["poses"],item["check"],model,limits,
-                        axis*(current+conveyor*start-x),velocity,stop,ik)
-                    s=paint["spline"]
-                    lead=transfer(model,limits,q,v,a,s(0.),s(0.,1),s(0.,2),start-t)
-                    checked(lead,t); checked(paint,start)
+                    if key in paint_cache:
+                        paint=paint_cache[key]; paint_cache.move_to_end(key)
+                    else:
+                        paint=paint_candidate(ref,item["poses"],item["check"],model,limits,
+                            axis*(actual_x-x),velocity,stop,ik,log)
+                        paint_cache[key]=paint
+                        if len(paint_cache)>12: paint_cache.popitem(last=False)
                 except PlanRejected as exc:
-                    log(f"[AT4] rejected: {exc}")
-                    continue
+                    reject("painting IK/geometry/dynamics",exc); continue
+                s=paint["spline"]
+                try:
+                    lead=transfer(model,limits,q,v,a,s(0.),s(0.,1),s(0.,2),start-t)
+                    checked(lead,t)
+                except PlanRejected as exc:
+                    reject("transfer",exc); continue
+                try: checked(paint,start)
+                except PlanRejected as exc:
+                    reject("painting collision",exc); continue
                 end=start+duration
                 result=search(index+1,end,s(duration),s(duration,1),s(duration,2),
                               phases+[(t,lead,None),(start,paint,candidate)])
@@ -302,8 +408,100 @@ def schedule(prepared, model, limits, initial, settings, collision, stop=lambda:
     if not prepared: raise PlanRejected("No complete source strokes")
     result=search(0,0.,np.asarray(initial),zeros,zeros,[])
     if result is None:
-        raise PlanRejected(f"No complete moving schedule found in {attempts} bounded attempts; not proof of infeasibility")
+        raise PlanRejected(f"No complete moving schedule found in {stats['attempts']} bounded attempts; "
+                           f"deepest {stats['deepest']}/{len(prepared)} strokes; "
+                           f"rejections {dict(stats['rejections'])}; not proof of infeasibility")
     return result
+
+
+def initial_x_candidates(prepared,settings):
+    """Candidate placements in either direction; never reverse conveyor execution."""
+    conveyor,current,low,high,resolution,_=_settings_values(settings)
+    if not prepared: raise PlanRejected("No complete source strokes")
+    if conveyor==0:
+        # Preserve exact stationary semantics; no simulated reposition at zero.
+        return [current]
+    latest=high-conveyor*_minimum_remaining(prepared)[0]
+    if latest<low-1e-9: return []
+    horizon=min(ref["duration"] for _,ref in prepared[0]["variants"])
+    preferred=prepared[0]["x"]-conveyor*(horizon/2+1.)
+    center=float(np.clip(current,low,latest))
+    # Alternating upstream/downstream probes, full-window endpoints and
+    # configured-resolution refinements. Prioritize upstream lead-in room.
+    anchors=[preferred,center,center-resolution,center+resolution,
+             center-2*resolution,center+2*resolution,low,latest,
+             center-conveyor,center+conveyor]
+    return _grid_candidates(low,latest,resolution,anchors,24)
+
+
+def schedule_initial_x(prepared,model,limits,initial,settings,collision_at_x,
+                       stop=lambda:None,log=lambda _:None,ik=full_pose_ik):
+    """Compare feasible initial placements using a bounded, shared search budget.
+
+    Return phases plus the exact selected settings. Scene checks use absolute
+    World X, independent of the hypothetical schedule's time origin.
+    """
+    conveyor,current,low,high,_,_=_settings_values(settings)
+    candidates=initial_x_candidates(prepared,settings)
+    log(f"[AT4 X SEARCH] configured X={current:.6f}m; {len(candidates)} initial placements; "
+        f"window {low:.6f}..{high:.6f}m; forward speed={conveyor*1000:.3f} mm/s")
+    if not candidates:
+        raise PlanRejected("No initial X leaves enough configured work area for all source strokes")
+    if conveyor==0 and any(abs(current-item["x"])>1e-8 for item in prepared):
+        raise PlanRejected("Zero conveyor speed cannot reach a different confirmed X")
+    total=0; deepest=0; counts=Counter(); best=None; best_score=None; tested=[]
+    cache=OrderedDict()
+    # Spread the shared work budget across placements; retain enough attempts
+    # for long routes to try at least one proposal per source stroke.
+    budget=max(240,12*len(prepared))
+    per_candidate=max(30,min(60,4*len(prepared)),len(prepared))
+    feasible=0
+    for x in candidates:
+        stop()
+        if total>=budget: break
+        local=dict(settings,current_x=float(x))
+        stats={}
+        tested.append(x)
+        log(f"[AT4 X SEARCH] testing initial X={x:.6f}m ({x-current:+.6f}m from configured)")
+        # Every lead starts at this exact state. Reject a colliding initial
+        # placement once instead of repeating expensive IK for all its times.
+        if not collision_at_x(float(x),np.asarray(initial)):
+            counts["initial collision"]+=1
+            log(f"[AT4 X SEARCH] initial X={x:.6f}m rejected: initial robot state collision")
+            continue
+        try:
+            phases=schedule(prepared,model,limits,initial,local,
+                lambda t,q:collision_at_x(x+conveyor*t,q),stop,log,ik,
+                max_attempts=min(per_candidate,budget-total),stats=stats,paint_cache=cache)
+        except PlanRejected as exc:
+            log(f"[AT4 X SEARCH] initial X={x:.6f}m rejected: {exc}")
+        else:
+            feasible+=1
+            end=phases[-1][0]+phases[-1][1]["duration"]
+            end_x=x+conveyor*end
+            # More downstream room after the entire job, then less elapsed time.
+            score=(end_x,end)
+            log(f"[AT4 X SEARCH] full PASS X={x:.6f}m; end X={end_x:.6f}m; "
+                f"remaining travel={high-end_x:.6f}m; duration={end:.3f}s")
+            if best_score is None or score<best_score:
+                best=(phases,local); best_score=score
+        total+=stats.get("attempts",0)
+        deepest=max(deepest,stats.get("deepest",0))
+        counts.update(stats.get("rejections",{}))
+        # Once both available directions have been probed, compare at least
+        # two full passes when possible. No claim of a global optimum.
+        up=any(v<current-1e-9 for v in tested) or not any(v<current-1e-9 for v in candidates)
+        down=any(v>current+1e-9 for v in tested) or not any(v>current+1e-9 for v in candidates)
+        if best is not None and up and down and (feasible>=2 or conveyor==0): break
+    stop()
+    if best is None:
+        raise PlanRejected(f"No complete moving schedule across {len(tested)} initial X placements, "
+            f"{total} bounded timing attempts; deepest {deepest}/{len(prepared)} strokes; "
+            f"rejections {dict(counts)}; not proof of infeasibility")
+    log(f"[AT4 X SEARCH] selected initial X={best[1]['current_x']:.6f}m; "
+        f"{feasible} feasible schedules, {len(tested)} placements, {total} timing attempts "
+        "(best tested remaining travel; bounded search)")
+    return best
 
 
 def export_csv(path, phases, model, settings):

@@ -12,10 +12,22 @@ validation. Approve it to add `robot1_conveyor_compensated.csv` to the new stati
 export directory only when the full moving schedule passes. Declining, cancelling,
 or failing AT4 leaves the stationary files intact and produces no moving CSV.
 
-AT4 uses each confirmed X as a reference for pose tracking; the actual product position is
-`X(t) = X_initial + conveyor_speed * t`. The product orientation and Y/Z stay fixed.
+AT4 uses each confirmed X and the solved AT2 joint path as a reference for pose tracking.
+It searches initial product placements upstream and downstream of the configured X (within the
+configured work area), then schedules forward-only conveyor movement:
+`X(t) = X_selected_initial + conveyor_speed * t`. Product orientation and Y/Z remain fixed.
+Set the selected initial placement before the job starts; this is not a command to reverse
+or reposition a moving product. At zero speed the configured placement is retained.
+
 Groups are considered in ascending confirmed-X order, with strokes within each group retained.
-A bounded forward search tests start times and transfers, backtracking on rejected candidates.
+A bounded multiresolution search uses the configured X resolution, reserves the necessary
+remaining stroke/transfer time, and backtracks over painting timings and spray-off transfers.
+It compares fully passing initial placements by downstream travel remaining after the job,
+then elapsed time. This is the best tested result, not a global optimum or exhaustive grid.
+The log reports each initial X, rejected stage, deepest complete stroke count and selected X.
+AT2 joints seed forward and reverse IK continuation; optional CuPy batched axial seed recovery
+proposes additional seeds only if local CPU candidates fail. Exact full-pose CPU IK and all
+existing dense geometry, timing, and scene validations still certify the resulting trajectory.
 The existing painting retimer and ordered TCP/surface validators run in the product-relative frame.
 Every moving joint polynomial is checked against live position/velocity/acceleration/jerk
 limits, and every dense sample is checked against the authoritative MoveIt scene with the

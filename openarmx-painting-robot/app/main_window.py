@@ -5215,6 +5215,8 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self,"Analyse Trajectory 4",
                 f"Plan using configured conveyor {settings['conveyor']*1000:.3f} mm/s and "
                 f"painting maximum {settings['paint_speed']*1000:.3f} mm/s. "
+                "AT4 may select a different initial product World X upstream or downstream within the configured area; "
+                "the CSV starts at that selected placement and the conveyor always moves forward. "
                 "The idle, verified simulation scene will be temporarily updated for each collision sample. "
                 "No hardware or conveyor commands. Output is a timed analysis CSV, not a controller-ready plan. "
                 + (f"If every stroke passes, save robot1_conveyor_compensated.csv in {export_directory}. "
@@ -5264,6 +5266,9 @@ class MainWindow(QMainWindow):
                 raise ValueError("Route, pose or settings changed during AT4; no export.")
             lines=["Complete sampled simulation preflight. All source strokes included.",
                    "Not controller-ready; no live execution certification."]
+            if result["phases"]:
+                lines.append(f"Required initial product World X: {result['phases'][0]['start_x_m']:.6f} m "
+                             "(set this placement before starting; conveyor remains forward-only).")
             for p in result["phases"]:
                 label=f"Group {p['group']} stroke {p['stroke']}" if p["phase"]=="PAINT" else "Spray OFF transfer"
                 lines.append(f"{label}: {p['start_s']:.3f}–{p['end_s']:.3f}s; "

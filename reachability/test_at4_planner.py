@@ -2,11 +2,13 @@
 import csv
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
 from AT4_Planner import (PlanRejected, Cancelled, prepare, schedule, export_csv,
-                         sample_times, transfer, full_pose_ik)
+                         sample_times, transfer, full_pose_ik, initial_x_candidates,
+                         schedule_initial_x, _continuation_ik)
 from Painting_Timing import retime_paint
 
 
@@ -68,6 +70,85 @@ class AT4Tests(unittest.TestCase):
             self.assertGreater(len(checks),len(rows))
             Path(str(path)+".plan.json").touch()
             with self.assertRaises(ValueError): export_csv(path,result,self.model,self.settings)
+
+    def test_initial_x_search_both_directions_and_more_time(self):
+        self.settings.update(x_min=.45,x_max=1.2)
+        items=self.inputs()
+        candidates=initial_x_candidates(items,self.settings)
+        self.assertTrue(any(x<.59 for x in candidates))
+        self.assertTrue(any(x>.59 for x in candidates))
+        self.assertIn(.45,candidates)
+        logs=[]; checks=[]
+        phases,chosen=schedule_initial_x(items,self.model,self.limits,self.initial,
+            self.settings,lambda x,q:checks.append(x) or True,log=logs.append,ik=exact_ik)
+        self.assertEqual([item["group"] for _,_,item in phases if item],[1,2])
+        self.assertTrue(any("from configured" in line and "-" in line.split("(")[-1] for line in logs))
+        self.assertTrue(any("from configured" in line and "+" in line.split("(")[-1] for line in logs))
+        self.assertTrue(checks)
+        self.assertEqual(self.settings["current_x"],.59)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"moving.csv"
+            export_csv(path,phases,self.model,chosen)
+            with path.open() as f: rows=list(csv.DictReader(f))
+            t=np.array([float(r["at4_time_s"]) for r in rows])
+            x=np.array([float(r["product_world_x_m"]) for r in rows])
+            self.assertAlmostEqual(x[0],chosen["current_x"],places=8)
+            np.testing.assert_allclose(x,chosen["current_x"]+.03*t,atol=1e-8)
+            self.assertTrue(np.all(np.diff(x)>0))
+
+    def test_bidirectional_initial_candidates_can_recover_failed_configured_x(self):
+        self.settings.update(x_min=.45,x_max=1.2)
+        # Simulated collision at the configured initial placement and downstream.
+        # A valid upstream initial placement must be found without reversing motion.
+        items=self.inputs()
+        calls=[]
+        def collision(x,q):
+            calls.append(x)
+            return not (abs(x-.59)<1e-9 and np.allclose(q,self.initial,atol=1e-12))
+        phases,selected=schedule_initial_x(items,self.model,self.limits,self.initial,
+            self.settings,collision,ik=exact_ik)
+        self.assertNotAlmostEqual(selected["current_x"],.59,places=9)
+        self.assertEqual(len([i for _,_,i in phases if i]),2)
+
+    def test_continuation_retries_at2_seed_without_relaxing_ik(self):
+        stationary=np.zeros(7); predicted=np.ones(7)*.1
+        calls=[]
+        def solve(model,p,r,seed):
+            calls.append(seed.copy())
+            if np.allclose(seed,predicted): raise PlanRejected("seed failed")
+            return exact_ik(model,p,r,seed)
+        q=_continuation_ik(self.model,np.array([.2,.1,.3]),np.eye(3),
+            stationary,predicted,None,lambda:None,solve,lambda _:None)
+        self.assertEqual(len(calls),2)
+        np.testing.assert_allclose(q[:3],[.2,.1,.3])
+        with self.assertRaises(PlanRejected):
+            _continuation_ik(self.model,np.zeros(3),np.eye(3),stationary,predicted,
+                None,lambda:None,lambda *_: (_ for _ in ()).throw(PlanRejected("no pose")),
+                lambda _:None)
+
+    def test_initial_x_search_never_accepts_collision_or_partial(self):
+        self.settings.update(x_min=.45,x_max=1.2)
+        # Fast isolated orchestration test: simulate each candidate rejecting.
+        with patch("AT4_Planner.schedule",side_effect=PlanRejected("Moving scene rejected")) as attempt:
+            with self.assertRaisesRegex(PlanRejected,"not proof of infeasibility"):
+                schedule_initial_x(self.inputs(),self.model,self.limits,self.initial,
+                    self.settings,lambda *_:True,ik=exact_ik)
+        self.assertGreater(attempt.call_count,6)
+
+    def test_all_initial_collisions_block_before_ik(self):
+        self.settings.update(x_min=.45,x_max=1.2)
+        with patch("AT4_Planner.schedule") as attempt:
+            with self.assertRaisesRegex(PlanRejected,"initial collision"):
+                schedule_initial_x(self.inputs(),self.model,self.limits,self.initial,
+                    self.settings,lambda *_:False,ik=exact_ik)
+        attempt.assert_not_called()
+
+    def test_zero_speed_does_not_reposition(self):
+        self.settings.update(conveyor=0.,x_min=.45,x_max=1.2)
+        self.assertEqual(initial_x_candidates(self.inputs(),self.settings),[.59])
+        with self.assertRaises(PlanRejected):
+            schedule_initial_x(self.inputs(),self.model,self.limits,self.initial,
+                 self.settings,lambda *_:True,ik=exact_ik)
 
     def test_zero_speed_and_different_confirmed_x(self):
         self.settings["conveyor"]=0.

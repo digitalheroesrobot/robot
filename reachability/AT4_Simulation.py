@@ -9,7 +9,7 @@ from AT3_Scene import Session, FRAME, JOINTS
 from Axial_IK import AxialIK
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Plan import model_signature
-from AT4_Planner import prepare, schedule, export_csv, Cancelled, PlanRejected
+from AT4_Planner import prepare, schedule_initial_x, export_csv, Cancelled, PlanRejected
 
 
 def run(directory):
@@ -48,10 +48,10 @@ def run(directory):
                      settings["velocity_scale"],settings["acceleration_scale"])[:3]
         validity=node.create_client(GetStateValidity,"/check_state_validity")
         initial=session.arm.copy()
-        def collision(t,q):
+        def collision_at_x(x,q):
             stop()
             target=session.base.copy()
-            target[:3,3]+=np.asarray(settings["axis"])*settings["conveyor"]*t
+            target[:3,3]+=np.asarray(settings["axis"])*(x-settings["current_x"])
             session.place(target)
             check=GetStateValidity.Request()
             check.group_name=GROUP_NAME
@@ -63,7 +63,8 @@ def run(directory):
         # Group strokes remain contiguous; forward conveyor determines X order.
         groups=sorted(groups,key=lambda g:g["selected_x_m"])
         prepared=prepare(groups,model,limits,settings,stop)
-        phases=schedule(prepared,model,limits,initial,settings,collision,stop,log)
+        phases,selected=schedule_initial_x(prepared,model,limits,initial,settings,collision_at_x,stop,log)
+        settings=selected
         stop()
         if session.call(param,req).values!=original_limits or model_signature(
                 AxialIK(session.read_description("move_group"),FRAME,TCP_LINK,JOINTS))!=signature:
