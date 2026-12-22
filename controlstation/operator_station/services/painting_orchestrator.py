@@ -235,13 +235,19 @@ class PaintingOrchestrator(QObject):
             if not current["ready_file"].is_file():
                 current["missed"] = True
                 try:
-                    os.killpg(process.pid, 15)
-                except OSError:
-                    process.terminate()
+                    current["trigger_file"].write_text(
+                        "ABORT: robot was not ready when the object reached start X.\\n",
+                        encoding="utf-8",
+                    )
+                except OSError as error:
+                    self._write_log(
+                        "PAINT_ABORT_SIGNAL_FAILED",
+                        f"object_id={task['object_id']} robot={robot}: {error}",
+                    )
                 self._write_log(
                     "ROBOT_NOT_READY_AT_START_X",
                     f"object_id={task['object_id']} robot={robot} "
-                    f"target_x={task['start_x']:.6f}; controller was still planning/approaching"
+                    f"target_x={task['start_x']:.6f}; controller will finish its approach and abort painting"
                 )
                 continue
             try:
