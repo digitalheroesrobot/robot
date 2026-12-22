@@ -152,6 +152,7 @@ class ObjectSelectDialog(QDialog):
         from pathlib import Path
         self.products_dir=Path(products_dir)
         self.selected_product=None
+        self.selected_preview_pixmap=None
         self.view_mode="column"
         self.buttons={}
         self.cards={}
@@ -336,6 +337,14 @@ class ObjectSelectDialog(QDialog):
         if missing:
             QMessageBox.critical(self,"PRODUCT FILE ERROR","Selected product is incomplete. Missing files:\n\n"+"\n".join(missing))
             return
+        # Capture the visible preview before the dialog closes; do not parse the STL again.
+        preview = None
+        if self.view_mode == "column":
+            preview = getattr(self, "preview", None)
+        elif self.selected_product in self.cards:
+            preview = self.cards[self.selected_product].findChild(STLPreview)
+        if preview is not None:
+            self.selected_preview_pixmap = preview.grab()
         self.accept()
 
     def selected_product_data(self):
