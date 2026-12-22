@@ -2127,7 +2127,7 @@ class MainWindow(QMainWindow):
         self.standard_waypoints_button = QPushButton("GENERATE STANDARD WAYPOINTS")
         self.standard_waypoints_button.setObjectName("SecondaryButton")
         self.standard_waypoints_button.setToolTip("Generate and screen standard painting waypoints for Robot 1 only.")
-        self.standard_waypoints_button.clicked.connect(self._generate_standard_waypoints)
+        self.standard_waypoints_button.clicked.connect(lambda: self._generate_standard_waypoints())
         self.standard_waypoints_button.hide()
         action_layout.addWidget(self.standard_waypoints_button)
         self.conveyor_assisted_button = QPushButton("CONVEYOR-ASSISTED WAYPOINTS")
@@ -6324,7 +6324,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self,"Conveyor-native waypoints",str(exc))
 
-    def _generate_standard_waypoints(self):
+    def _generate_standard_waypoints(self, *, runtime_verified=False):
         """Select approved patches with editable surface groups at the configured pose."""
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
@@ -6337,6 +6337,11 @@ class MainWindow(QMainWindow):
                 or getattr(self.viewer, "_interactive_spray_stroke_input_poses", [])
                 or getattr(self.viewer, "_interactive_spray_recording", False)):
             QMessageBox.warning(self, "Standard waypoints", "Finish any pending manual groups first.")
+            return
+        # Never rely on the periodically cached READY flag for a new request.
+        # The monitor verifies/reuses or starts its dedicated runtime off-thread.
+        if not runtime_verified or self._runtime_retry_busy or not self._workspace_runtime_ready:
+            self.runtime_recovery_requested.emit("standard_waypoints")
             return
         try:
             from ui.standard_waypoints_dialog import StandardWaypointDialog, StandardProgressDialog

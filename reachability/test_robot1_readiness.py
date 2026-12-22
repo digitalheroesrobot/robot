@@ -74,12 +74,13 @@ class RuntimeOwnershipTests(unittest.TestCase):
         runtime.install_setup=Path(directory)/"install_setup.bash"
         runtime.install_setup.touch()
         runtime.log_path=Path(directory)/"log"
+        runtime.launch_lock_path=Path(directory)/"launch.lock"
         return runtime
 
     @staticmethod
     def discovery(count, services):
-        return SimpleNamespace(returncode=0,stdout="ROBOT1_READINESS_JSON="+json.dumps(
-            {"move_group_count":count,"services":services}),stderr="")
+        return SimpleNamespace(returncode=0,stdout=("ROBOT1_READINESS_JSON="+json.dumps(
+            {"move_group_count":count,"services":services})).encode(),stderr=b"")
 
     def test_existing_partial_runtime_is_not_duplicated(self):
         with TemporaryDirectory() as d:
@@ -94,7 +95,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
     def test_discovery_failure_does_not_launch_duplicate(self):
         with TemporaryDirectory() as d:
             runtime=self.make_runtime(d)
-            with patch("core.robot1_reachability_runtime.subprocess.run",return_value=SimpleNamespace(returncode=1,stdout="",stderr="error")),                  patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
+            with patch("core.robot1_reachability_runtime.subprocess.run",return_value=SimpleNamespace(returncode=1,stdout=b"",stderr=b"error")),                  patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
                 with self.assertRaisesRegex(RuntimeError,"discovery failed"):
                     runtime.start()
                 launch.assert_not_called()
@@ -116,10 +117,72 @@ class RuntimeOwnershipTests(unittest.TestCase):
                 launch.return_value.poll.return_value=0
                 runtime.stop()
 
+    def test_two_apps_cannot_launch_before_discovery(self):
+        with TemporaryDirectory() as d:
+            first=self.make_runtime(d)
+            second=Robot1ReachabilityRuntime(Path(d))
+            second.ros_setup=first.ros_setup
+            second.install_setup=first.install_setup
+            second.log_path=first.log_path
+            second.launch_lock_path=first.launch_lock_path
+            with patch("core.robot1_reachability_runtime.subprocess.run",return_value=self.discovery(0,[])), \
+                 patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
+                self.assertEqual(first.start(),"started")
+                self.assertEqual(second.start(),"already_available")
+                launch.assert_called_once()
+                launch.return_value.poll.return_value=0
+                first.stop()
+                self.assertEqual(second.start(),"started")
+                self.assertEqual(launch.call_count,2)
+                second.stop()
+
+    def test_graph_change_after_launch_lock_reuses_external(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            with patch.object(runtime,"_probe",side_effect=[
+                    {"move_group_count":0,"services":[]},
+                    {"move_group_count":1,"services":[]}]), \
+                 patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
+                self.assertEqual(runtime.start(),"already_available")
+                launch.assert_not_called()
+                self.assertIsNone(runtime._launch_guard)
+
     @staticmethod
     def ready():
         return dict(trajectory_ready=True,workspace_ready=True,
                     trajectory_reason="Ready",workspace_reason="Ready")
+
+    def test_ensure_ready_waits_for_slow_external_runtime(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            missing=runtime.blocked("No global /move_group found.")
+            with patch.object(runtime,"readiness",side_effect=[missing,missing,self.ready()]), \
+                 patch.object(runtime,"start",return_value="already_available") as start, \
+                 patch.object(runtime,"stop") as stop:
+                self.assertTrue(runtime.ensure_ready(target="workspace",poll_interval_s=0)["workspace_ready"])
+                start.assert_called_once()
+                stop.assert_not_called()
+
+    def test_ensure_ready_does_not_start_on_duplicate(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            duplicate=runtime.blocked("2 global /move_group nodes found; resolve duplicate nodes.")
+            with patch.object(runtime,"readiness",return_value=duplicate), \
+                 patch.object(runtime,"start") as start,patch.object(runtime,"stop") as stop:
+                result=runtime.ensure_ready(target="workspace")
+                self.assertFalse(result["workspace_ready"])
+                start.assert_not_called()
+                stop.assert_not_called()
+
+    def test_ensure_ready_recovers_failed_start(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            missing=runtime.blocked("No global /move_group found.")
+            with patch.object(runtime,"readiness",side_effect=[missing,missing,self.ready()]), \
+                 patch.object(runtime,"start",side_effect=[RuntimeError("launch failure"),"started"]) as start:
+                result=runtime.ensure_ready(target="workspace",poll_interval_s=0)
+                self.assertTrue(result["workspace_ready"])
+                self.assertEqual(start.call_count,2)
 
     def test_retry_healthy_does_not_restart(self):
         with TemporaryDirectory() as d:
@@ -161,7 +224,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
         with TemporaryDirectory() as d:
             runtime=self.make_runtime(d)
             bad=runtime.blocked("No global /move_group found.")
-            with patch.object(runtime,"_probe",side_effect=[bad,{"move_group_count":0,"services":[]},self.ready()]), \
+            with patch.object(runtime,"_probe",side_effect=[bad,{"move_group_count":0,"services":[]},{"move_group_count":0,"services":[]},self.ready()]), \
                  patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
                 self.assertTrue(runtime.retry(attempts=1)["workspace_ready"])
                 launch.assert_called_once()
@@ -194,7 +257,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
             runtime=self.make_runtime(d)
             ready=self.ready()
             with patch("core.robot1_reachability_runtime.subprocess.run",return_value=SimpleNamespace(
-                    returncode=0,stdout="ROBOT1_READINESS_JSON="+json.dumps(ready),stderr="")) as probe:
+                    returncode=0,stdout=("ROBOT1_READINESS_JSON="+json.dumps(ready)).encode(),stderr=b"")) as probe:
                 self.assertTrue(runtime.readiness()["workspace_ready"])
                 command=probe.call_args.args[0][-1]
                 self.assertNotIn("--discover",command)

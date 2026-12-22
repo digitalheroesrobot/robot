@@ -2,6 +2,8 @@
 """Manage the dedicated Robot1 reachability MoveIt runtime."""
 
 import os
+import fcntl
+import tempfile
 import json
 import shlex
 from pathlib import Path
@@ -26,6 +28,11 @@ class Robot1ReachabilityRuntime:
         self.log_path = Path("/tmp/openarmx_robot1_reachability.log")
         self.probe_path = self.workspace_root / "reachability" / "Robot1_Readiness.py"
         self._process = None
+        self._launch_guard = None
+        # All app instances of this user/domain share an advisory launch lock.
+        # Never unlink it: a competing process may still hold its inode.
+        domain = int(os.environ.get("ROS_DOMAIN_ID", "0"))
+        self.launch_lock_path = Path(tempfile.gettempdir()) / f"openarmx-robot1-{os.getuid()}-domain-{domain}.lock"
         self._log_file = None
         self._lock = threading.Lock()
         self._launch_log_offset = 0
@@ -318,8 +325,13 @@ class Robot1ReachabilityRuntime:
 
         return self.with_launch_diagnostic(result)
 
+    def _release_launch_guard(self):
+        if self._launch_guard is not None:
+            os.close(self._launch_guard)
+            self._launch_guard = None
+
     def start(self):
-        """Start the launch unless a compatible Robot1 MoveIt runtime exists."""
+        """Reuse a discovered runtime; serialize app-owned launches per local ROS domain."""
         with self._lock:
             if self._process is not None and self._process.poll() is None:
                 return "already_started"
@@ -329,55 +341,72 @@ class Robot1ReachabilityRuntime:
                 if self._log_file is not None:
                     self._log_file.close()
                     self._log_file = None
+            self._release_launch_guard()
 
             if not self.ros_setup.is_file():
                 raise FileNotFoundError(f"ROS setup file not found: {self.ros_setup}")
             if not self.install_setup.is_file():
                 raise FileNotFoundError(f"Workspace setup file not found: {self.install_setup}")
+
+            # Discover first to reuse an already visible runtime, including one
+            # launched manually. Discovery failures never authorize a launch.
             if self._existing_runtime():
-                print(
-                    "[REACHABILITY] Existing Robot1 MoveIt runtime discovered; "
-                    "leaving the existing runtime untouched.",
-                    flush=True,
-                )
+                print("[REACHABILITY] Existing Robot1 MoveIt runtime discovered; leaving it untouched.", flush=True)
                 return "already_available"
 
-            command = (
-                self._shell_prefix()
-                + "exec ros2 launch "
-                "openarmx_bimanual_moveit_config "
-                "robot1_reachability.launch.py"
-            )
-            self._launch_log_offset = self.log_path.stat().st_size if self.log_path.exists() else 0
-            self._log_file = self.log_path.open("a", encoding="utf-8")
-            self._log_file.write(
-                f"\n[REACHABILITY] Starting Robot1 reachability MoveIt runtime. "
-                f"ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '0')}\n"
-            )
-            self._log_file.flush()
-
+            guard = os.open(self.launch_lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:
-                self._process = subprocess.Popen(
-                    ["bash", "-c", command],
-                    cwd=str(self.workspace_root),
-                    env=os.environ.copy(),
-                    stdin=subprocess.DEVNULL,
-                    stdout=self._log_file,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                    close_fds=True,
-                )
-            except Exception:
-                self._log_file.close()
-                self._log_file = None
-                raise
+                try:
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    print("[REACHABILITY] Another local app owns the MoveIt launch slot; waiting for discovery.", flush=True)
+                    return "already_available"
+                # Recheck after acquiring the lock; another app or external
+                # runtime may have appeared between discovery and acquisition.
+                if self._existing_runtime():
+                    return "already_available"
 
-            print(
-                "[REACHABILITY] Robot1 MoveIt startup requested. "
-                f"Launch log: {self.log_path}",
-                flush=True,
-            )
-            return "started"
+                command = (
+                    self._shell_prefix()
+                    + "exec ros2 launch "
+                    "openarmx_bimanual_moveit_config "
+                    "robot1_reachability.launch.py"
+                )
+                self._launch_log_offset = self.log_path.stat().st_size if self.log_path.exists() else 0
+                self._log_file = self.log_path.open("a", encoding="utf-8")
+                self._log_file.write(
+                    f"\n[REACHABILITY] Starting Robot1 reachability MoveIt runtime. "
+                    f"ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '0')}\n"
+                )
+                self._log_file.flush()
+                try:
+                    self._process = subprocess.Popen(
+                        ["bash", "-c", command],
+                        cwd=str(self.workspace_root),
+                        env=os.environ.copy(),
+                        stdin=subprocess.DEVNULL,
+                        stdout=self._log_file,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                        close_fds=True,
+                        # Retain the lock if the app exits unexpectedly while
+                        # its launch parent is still alive.
+                        pass_fds=(guard,),
+                    )
+                except Exception:
+                    self._log_file.close()
+                    self._log_file = None
+                    raise
+                self._launch_guard = guard
+                guard = None
+                print(
+                    "[REACHABILITY] Robot1 MoveIt startup requested. "
+                    f"Launch log: {self.log_path}", flush=True,
+                )
+                return "started"
+            finally:
+                if guard is not None:
+                    os.close(guard)
 
     def stop(self):
         """Stop the launch process started by this application only."""
@@ -385,6 +414,7 @@ class Robot1ReachabilityRuntime:
             process = self._process
             self._process = None
             if process is None:
+                self._release_launch_guard()
                 return
 
             if process.poll() is None:
@@ -400,6 +430,8 @@ class Robot1ReachabilityRuntime:
             if self._log_file is not None:
                 self._log_file.close()
                 self._log_file = None
+
+            self._release_launch_guard()
 
             print(
                 "[REACHABILITY] Robot1 MoveIt runtime stopped.",

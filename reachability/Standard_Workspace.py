@@ -132,20 +132,36 @@ def screen(model, strokes, world_product, world_robots, *, budget_s=90., stop=la
     return output
 
 
+
+def require_unique_model(graph):
+    count=graph["move_group_count"]
+    if count!=1:
+        raise RuntimeError(f"Standard workspace requires exactly one global /move_group; found {count}. "
+                           "Use the painting application's MoveIt RETRY and resolve duplicate runtimes.")
+    if "/move_group/get_parameters" not in graph["services"]:
+        raise RuntimeError("Standard workspace /move_group/get_parameters unavailable. "
+                           "Use the painting application's MoveIt RETRY.")
+
+
 def main():
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
     from rcl_interfaces.srv import GetParameters
     from rcl_interfaces.msg import ParameterType
+    from Robot1_Readiness import discover, graph_snapshot
+    import os
     request=json.load(open(sys.argv[1]))
     print("[STANDARD] Reading live Robot 1 description",flush=True)
     rclpy.init(); node=rclpy.create_node("standard_waypoint_screen")
     executor=SingleThreadedExecutor(); executor.add_node(node)
     try:
+        print(f"[STANDARD] Verifying unique /move_group in ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '0')}",flush=True)
+        require_unique_model(discover(node,executor))
         client=node.create_client(GetParameters,"/move_group/get_parameters")
         req=GetParameters.Request(); req.names=["robot_description"]
         response=read_ros_service(client,req,executor.spin_until_future_complete,
             name="/move_group/get_parameters",stage="Standard workspace robot model")
+        require_unique_model(graph_snapshot(node))
         value=response.values[0]
         if value.type!=ParameterType.PARAMETER_STRING or not value.string_value:
             raise RuntimeError("No live robot model")

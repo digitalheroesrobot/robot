@@ -66,7 +66,7 @@ class RuntimeReadinessMonitor(QObject):
 
     def start(self):
         self.timer.start()
-        self._begin_recovery("trajectory")
+        self._begin_recovery("workspace")
 
     def check(self):
         if self.stopping or self.retry_worker is not None or self.window._operation_running or self.process.state()!=QProcess.ProcessState.NotRunning:
@@ -89,7 +89,7 @@ class RuntimeReadinessMonitor(QObject):
         self.pending_analysis=mode
         self.window.status_bar.showMessage("Preparing MoveIt — analysis will start when ready.")
         if self.retry_worker is None:
-            self._begin_recovery("workspace" if mode=="workspace" else "trajectory")
+            self._begin_recovery("workspace" if mode in ("workspace", "standard_waypoints") else "trajectory")
 
     def retry(self):
         target="workspace" if self.window._trajectory_runtime_ready and not self.window._workspace_runtime_ready else "trajectory"
@@ -121,11 +121,13 @@ class RuntimeReadinessMonitor(QObject):
             mode=self.pending_analysis
             self.pending_analysis=None
             if mode is not None:
-                target="workspace" if mode=="workspace" else "trajectory"
+                target="workspace" if mode in ("workspace", "standard_waypoints") else "trajectory"
                 if result[target+"_ready"] and not self.window._operation_running:
                     # Each handler rechecks stage, robot, geometry and unit.
                     if mode=="workspace":
                         self.window._analyse_painting_workspace()
+                    elif mode=="standard_waypoints":
+                        self.window._generate_standard_waypoints(runtime_verified=True)
                     elif mode=="fixed_x_export":
                         self.window._analyse_fixed_x_trajectory(export_after=True)
                     elif mode=="fixed_x":
