@@ -88,6 +88,20 @@ class RecoveryTests(unittest.TestCase):
             actual=next(p for p in result["strokes"][0]["points"] if a["pose_id"] in p.get("atx_pose_ids",[]))
             np.testing.assert_allclose(actual["nozzle_mm"],a["nozzle_mm"],atol=1e-8)
 
+    def test_selected_surface_without_any_sparse_controls_is_uncovered(self):
+        c,mesh=fixture()
+        c["poses"]=c["poses"][:2]
+        c["reach_bound_counts"]=[2]*3
+        for station in c["stations"]:
+            station["solutions"]=station["solutions"][:2]
+            station["checked_ids"]=[0,1]
+            station["reach_bound_count"]=2
+        result,_=self.run_rank(c,mesh)
+        self.assertEqual(result["covered_pose_ids"],[1,2])
+        self.assertEqual(result["uncovered_surface_ids"],[2])
+        self.assertEqual(result["surface_pose_coverage"],
+                         [dict(surface_id=1,retained=2,total=2),dict(surface_id=2,retained=0,total=0)])
+
     def test_invalid_surface_witness_is_not_reused(self):
         c,mesh=fixture()
         c["poses"][2]["nozzle_mm"][2]+=1.

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
 from core.standard_waypoints import preview_world_points
 from ui.standard_waypoints_dialog import _apply_camera
 from ui.atx_group_graph import ATXGroupGraph
-from core.atx_group_availability import catalogue_filename
+from core.atx_group_availability import catalogue_filename,surfaces_without_sparse_controls
 
 
 class ATXPoseReport(QDialog):
@@ -38,6 +38,10 @@ class ATXPoseReport(QDialog):
             note.setText("LOADED HISTORICAL ATX RESULT — no IK or collision scan was rerun. "
                 "Saved pass counts are historical planning hints; live validation is required for any motion. "
                 +note.text())
+        missing=surfaces_without_sparse_controls(result)
+        if missing:
+            note.setText(note.text()+"\nUNCOVERED: selected surfaces without sparse controls: "
+                +", ".join(map(str,missing))+". Pose percentages exclude these surfaces.")
         note.setWordWrap(True); layout.addWidget(note)
         self.station=QComboBox()
         self.stations={s["index"]:s for s in result["stations"]}
@@ -67,6 +71,9 @@ class ATXPoseReport(QDialog):
     def prepare_group(self):
         gid=self.graph.groups.currentData()
         if gid is not None:
+            if self.graph.data[gid]["best_pass_count"]<2:
+                QMessageBox.warning(self,"ATX rank 1","This group has fewer than two confirmed sparse poses; no continuous ranked route can be prepared.")
+                return
             self.ranked_group=int(gid)
             self.accept()
 

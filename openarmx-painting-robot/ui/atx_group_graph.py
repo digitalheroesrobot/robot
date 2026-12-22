@@ -114,7 +114,7 @@ class ATXGroupGraph(QWidget):
         self.data=group_availability(result)
         layout=QVBoxLayout(self)
         self.overview=QTableWidget(len(self.data),4)
-        self.overview.setHorizontalHeaderLabels(["Group","Best confirmed","Best sampled X (m)","All poses passed at X (m)"])
+        self.overview.setHorizontalHeaderLabels(["Group","Best confirmed","Best sampled X (m)","All generated poses passed at X (m)"])
         self.overview.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.overview.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.overview.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -153,13 +153,16 @@ class ATXGroupGraph(QWidget):
         info=self.data.get(self.groups.currentData())
         if not info: return
         self.plot.set_rows(info["rows"])
+        missing=info.get("surfaces_without_sparse_controls",[])
+        warning=("\nSelected surfaces without sparse controls (uncovered): "
+                 +", ".join(map(str,missing))) if missing else ""
         if not info["total"]:
-            self.summary.setText(f"Group {self.groups.currentData()}: no geometry-checked sparse poses generated.")
+            self.summary.setText(f"Group {self.groups.currentData()}: no geometry-checked sparse poses generated."+warning)
             self.detail.setText("No independently available pose can be reported for this group.")
             return
         self.summary.setText(f"Group {self.groups.currentData()}: best confirmed {info['best_pass_count']}/{info['total']} · "
             f"{info['complete_positions']}/{len(info['rows'])} X samples fully accounted for.\n"
-            f"All generated poses independently passed at sampled X: {_ranges_text(info['fully_available_x_m'])}")
+            f"All generated poses independently passed at sampled X: {_ranges_text(info['fully_available_x_m'])}"+warning)
         self.set_station(self.plot.selected)
 
     def set_station(self,index):

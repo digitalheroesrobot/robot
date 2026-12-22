@@ -12,6 +12,12 @@ def _runs(grid, indexes):
     return [[float(grid[r[0]]),float(grid[r[-1]])] for r in runs]
 
 
+def surfaces_without_sparse_controls(result):
+    """Selected CAD surfaces without generated poses; not proof of unreachable IK."""
+    return sorted(set(result.get("selected_surface_ids",()))-
+                  {p["surface_id"] for p in result["poses"] if "surface_id" in p})
+
+
 def group_availability(result):
     """Count confirmed poses per group and X; unknown is never a failed pose.
 
@@ -49,11 +55,14 @@ def group_availability(result):
         for j in set(s["checked_ids"]): counts[pose_group[j]][i,0]+=1
         for j in {r["pose_index"] for r in s["solutions"]}: counts[pose_group[j]][i,1]+=1
     output={}
+    missing=surfaces_without_sparse_controls(result)
+    surface_groups=result.get("surface_groups",{})
     for gid,indices in sorted(groups.items()):
+        empty_surfaces=[s for s in missing if surface_groups.get(str(s))==gid]
         total=len(indices); rows=[]
         if not total:
             output[gid]=dict(total=0,rows=[],best_pass_count=0,best_x_m=[],
-                fully_available_x_m=[],complete_positions=0)
+                fully_available_x_m=[],complete_positions=0,surfaces_without_sparse_controls=empty_surfaces)
             continue
         for i,x in enumerate(grid):
             tested,passed=map(int,counts[gid][i])
@@ -76,7 +85,8 @@ def group_availability(result):
         output[gid]=dict(total=total,rows=rows,best_pass_count=peak,
             best_x_m=[r["x_m"] for r in rows if peak and r["passed"]==peak],
             fully_available_x_m=_runs(grid,[i for i,r in enumerate(rows) if r["passed"]==total]),
-            complete_positions=sum(r["state"]=="complete" for r in rows))
+            complete_positions=sum(r["state"]=="complete" for r in rows),
+            surfaces_without_sparse_controls=empty_surfaces)
     return output
 
 

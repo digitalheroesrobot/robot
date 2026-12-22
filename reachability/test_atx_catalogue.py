@@ -98,11 +98,63 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(r["selected_group_ids"],[1,7])
         self.assertEqual(r["surface_groups"],{"41":1,"42":7})
         self.assertEqual(group_availability(r)[7]["fully_available_x_m"],[[.405,.5]])
-    def test_missing_groups_does_not_hide_incomplete_selection(self):
+    def test_missing_group_assignment_is_still_rejected(self):
         del self.result["selected_group_ids"]
         self.result["selected_surface_ids"].append(42)
-        with self.assertRaisesRegex(ValueError,"selected surfaces without sparse controls"):
+        with self.assertRaisesRegex(ValueError,"surface groups mismatch"):
             self.load(faces=np.repeat(self.f,2,axis=0),labels=np.array([41,42]),allowed=np.array([True,True]))
+    def add_empty_surface(self,group=1):
+        self.f=np.repeat(self.f,2,axis=0)
+        self.labels=np.array([41,42])
+        self.allowed=np.array([True,True])
+        self.result["selected_surface_ids"].append(42)
+        self.result["selected_group_ids"]=sorted({1,group})
+        self.result["surface_groups"]["42"]=group
+        self.result["surface_methods"]["42"]="auto"
+        self.result["reuse_context"]=context_signature(self.v,self.f,self.labels,self.allowed,self.profile,5.,45.)
+
+    def test_selected_surface_without_controls_loads_and_reports(self):
+        self.add_empty_surface()
+        self.result["surfaces_without_sparse_controls"]=[]  # never trust stale report field
+        messages=[]
+        with patch("core.trajectory_x_pose.generate_sparse_controls",side_effect=AssertionError("must not regenerate")):
+            r=self.load(progress_callback=messages.append)
+        self.assertEqual(r["surfaces_without_sparse_controls"],[42])
+        self.assertEqual(r["surface_groups"],{"41":1,"42":1})
+        self.assertEqual(r["selected_surface_ids"],[41,42])
+        self.assertEqual(r["poses"],self.result["poses"])
+        self.assertEqual(r["stations"],self.result["stations"])
+        self.assertEqual(group_availability(r)[1]["fully_available_x_m"],[[.405,.5]])
+        self.assertEqual(group_availability(r)[1]["surfaces_without_sparse_controls"],[42])
+        self.assertTrue(any("remain uncovered" in line for line in messages))
+
+    def test_empty_group_retained_but_not_available(self):
+        self.add_empty_surface(group=7)
+        r=self.load()
+        info=group_availability(r)
+        self.assertEqual(r["selected_group_ids"],[1,7])
+        self.assertEqual(info[7]["total"],0)
+        self.assertEqual(info[7]["fully_available_x_m"],[])
+        self.assertEqual(info[7]["surfaces_without_sparse_controls"],[42])
+        self.assertEqual(info[1]["surfaces_without_sparse_controls"],[])
+
+    def test_partial_selection_still_rejects_wrong_group_and_context(self):
+        self.add_empty_surface()
+        self.result["surface_groups"]["41"]=7
+        with self.assertRaisesRegex(ValueError,"surface groups mismatch"):self.load()
+        self.result["surface_groups"]["41"]=1
+        with self.assertRaisesRegex(ValueError,"CAD mesh"):self.load(vertices=self.v+1)
+
+    def test_legacy_single_declared_group_with_empty_surface(self):
+        self.add_empty_surface()
+        del self.result["surface_groups"]
+        del self.result["reuse_context"]
+        with patch("core.trajectory_x_pose.generate_sparse_controls",return_value=(self.result["poses"],{})) as generate:
+            r=self.load()
+            self.assertEqual(generate.call_args.kwargs["surface_groups"],{41:1,42:1})
+        self.assertEqual(r["surfaces_without_sparse_controls"],[42])
+        self.assertEqual(r["surface_groups"],{"41":1,"42":1})
+
     def test_declared_group_mismatch_rejected(self):
         for invalid in ([2],[1,1],None):
             self.result["selected_group_ids"]=invalid

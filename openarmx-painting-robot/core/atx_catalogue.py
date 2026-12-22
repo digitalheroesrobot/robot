@@ -94,21 +94,40 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         _require(assignments.setdefault(p["surface_id"],p["group_id"])==p["group_id"],"Conflicting group assignments")
         for k in ("nozzle_mm","surface_mm"):_vector(p[k],3)
         _require(abs(np.linalg.norm(_vector(p["quat_xyzw"],4))-1)<1e-5,"Invalid pose quaternion")
-    _require(set(assignments)==set(selected),"ATX has selected surfaces without sparse controls")
-    # Early ATX exports had per-pose group IDs but no redundant group list.
-    # Reconstruct only after every originally selected surface is accounted for.
-    groups=sorted(set(assignments.values()))
+    # The original selection may include valid CAD surfaces that produced
+    # zero geometry-checked sparse controls. Keep their declared assignments
+    # rather than inventing poses or rejecting the other saved solutions.
+    missing=sorted(set(selected)-set(assignments))
+    declared=result.get("selected_group_ids")
     if "selected_group_ids" in result:
-        declared=result["selected_group_ids"]
         _require(isinstance(declared,list) and all(type(g) is int and g>0 for g in declared)
-                 and len(set(declared))==len(declared) and sorted(declared)==groups,
-                 "ATX selected group mismatch")
-    else:
-        progress_callback(f"[ATX LOAD] Legacy JSON: recovered group IDs {groups} from saved poses.")
-    result["selected_group_ids"]=groups
+                 and len(set(declared))==len(declared),"ATX selected group mismatch")
     if "surface_groups" in result:
-        _require(result["surface_groups"]=={str(k):v for k,v in assignments.items()},"ATX surface groups mismatch")
+        saved_groups=result["surface_groups"]
+        _require(isinstance(saved_groups,dict) and set(saved_groups)=={str(k) for k in selected}
+                 and all(type(g) is int and g>0 for g in saved_groups.values()),
+                 "ATX surface groups mismatch")
+        _require(all(saved_groups[str(k)]==g for k,g in assignments.items()),"ATX surface groups mismatch")
+        assignments={int(k):g for k,g in saved_groups.items()}
+    elif missing:
+        # Only an explicitly declared single group can establish the missing
+        # legacy assignments. Never guess group membership from pose order.
+        _require(declared is not None and len(declared)==1
+                 and set(assignments.values())==set(declared),
+                 "Legacy ATX has surfaces without sparse controls and no complete group assignments; "
+                 "regenerate ATX once with the original surface groups")
+        assignments.update({k:declared[0] for k in missing})
+    groups=sorted(set(assignments.values()))
+    if declared is not None:
+        _require(sorted(declared)==groups,"ATX selected group mismatch")
+    else:
+        progress_callback(f"[ATX LOAD] Legacy JSON: recovered group IDs {groups} from saved assignments.")
+    result["selected_group_ids"]=groups
     result["surface_groups"]={str(k):v for k,v in assignments.items()}
+    result["surfaces_without_sparse_controls"]=missing
+    if missing:
+        progress_callback(f"[ATX LOAD] {len(missing)} selected surfaces generated no sparse controls: {missing}. "
+                          "Retaining all saved poses; these surfaces remain uncovered.")
     from core.standard_spray_patterns import METHOD_LABELS
     legacy_methods="surface_methods" not in result
     methods=result.get("surface_methods",{str(p):"auto" for p in selected})
