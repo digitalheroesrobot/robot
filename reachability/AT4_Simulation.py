@@ -9,7 +9,7 @@ from AT3_Scene import Session, FRAME, JOINTS
 from Axial_IK import AxialIK
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Plan import model_signature
-from AT4_Planner import prepare, schedule_initial_x, export_csv, Cancelled, PlanRejected
+from AT4_Planner import prepare, schedule_atx, export_csv, Cancelled, PlanRejected
 
 
 def run(directory):
@@ -59,11 +59,9 @@ def run(directory):
             valid=session.call(validity,check).valid
             session.verify()
             return valid
-        log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; painting max={settings['paint_speed']*1000:.3f} mm/s")
-        # Group strokes remain contiguous; forward conveyor determines X order.
-        groups=sorted(groups,key=lambda g:g["selected_x_m"])
+        log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; approved painting max={settings['paint_speed']*1000:.3f} mm/s")
         prepared=prepare(groups,model,limits,settings,stop,log)
-        phases,selected=schedule_initial_x(prepared,model,limits,initial,settings,collision_at_x,stop,log)
+        phases,selected=schedule_atx(prepared,model,limits,initial,settings,collision_at_x,stop,log)
         settings=selected
         stop()
         if session.call(param,req).values!=original_limits or model_signature(

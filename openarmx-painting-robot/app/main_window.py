@@ -684,12 +684,14 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self,"Stationary group export",
                 f"Saved separate stationary CSV and joint-plan files in {path}. "
                 "Live controller preflight remains required for every job. "
-                "You can now also validate and export a combined conveyor-compensated CSV.")
+                "ATX-derived groups can also be validated and exported as a combined conveyor-compensated CSV.")
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.critical(self,"Confirmed World X export",str(exc))
             return False
         try:
-            self._analyse_trajectory_4(export_directory=path)
+            records=self.viewer._interactive_spray_records
+            if records and all("_atx_target_speed_mm_s" in r for r in records):
+                self._analyse_trajectory_4(export_directory=path)
         except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
             QMessageBox.warning(self,"Conveyor-compensated export",
                 f"Stationary files were saved. No additional moving CSV: {exc}")
@@ -1434,8 +1436,8 @@ class MainWindow(QMainWindow):
         self.analyse_trajectory_4_button = QPushButton("ANALYSE TRAJECTORY 4")
         self.analyse_trajectory_4_button.setMinimumHeight(40)
         self.analyse_trajectory_4_button.setToolTip(
-            "Robot 1 simulation: schedule complete confirmed-X groups on the moving conveyor, "
-            "including dynamically checked spray-off transfers; export one timed analysis CSV.")
+            "Robot 1: directly compensate ATX waypoints for conveyor motion using AT2 solved joints; "
+            "validate smooth joint motion and export one timed analysis CSV.")
         self.analyse_trajectory_4_button.clicked.connect(self._analyse_trajectory_4)
         csv_layout.addWidget(self.analyse_trajectory_4_button)
 
@@ -5273,13 +5275,17 @@ class MainWindow(QMainWindow):
         if not (state and state["mesh"] is self.current_mesh and
                 state["snapshot"]==self._confirmed_x_snapshot()):
             QMessageBox.warning(self,"Analyse Trajectory 4",
-                "Run complete confirmed-X Analyse Trajectory 2 or 3 first. AT4 needs all original continuous strokes.")
+                "Save an ATX ranked group and run complete Analyse Trajectory 2 first. AT4 needs the ATX timing and solved joints.")
             return
         if self._runtime_retry_busy or not self._trajectory_runtime_ready:
             QMessageBox.warning(self,"Analyse Trajectory 4","Prepare the dedicated Robot 1 simulation with RETRY first.")
             return
         try:
-            reason=unsupported_moving_route(self.viewer._interactive_spray_records)
+            records=self.viewer._interactive_spray_records
+            if not records or not all(all(key in r for key in ("_atx_target_speed_mm_s","_atx_end_x_m",
+                    "_atx_window_s","_atx_painting_time_s")) for r in records):
+                raise ValueError("AT4 is now ATX conveyor compensation only. Save ranked ATX groups and run AT2 first.")
+            reason=unsupported_moving_route(records)
             if reason: raise ValueError(reason)
             motion=workspace_motion_settings(self.world_robot_settings)
             base=self._get_selected_robot_product_transform()
@@ -5289,16 +5295,12 @@ class MainWindow(QMainWindow):
             settings=dict(conveyor=motion["workspace_conveyor_speed_mm_s"]/1000.,
                 current_x=float((robot@base)[0,3]),axis=robot[:3,:3].T@np.array([1.,0.,0.]),
                 x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
-                resolution=motion["workspace_x_resolution_mm"]/1000.,
-                paint_speed=float(self.robot_settings["painting_speed_mm_s"])/1000.,
+                paint_speed=float(self.robot_settings["at2_max_paint_speed_mm_s"])/1000.,
+                atx_min_speed=float(self.robot_settings["at2_min_paint_speed_mm_s"])/1000.,
                 nominal_mm=float(self.sprayer_profile["standoff_mm"]),scale=scale,
                 velocity_scale=float(tuning.value("painting_motion/velocity_scale",1.)),
                 acceleration_scale=float(tuning.value("painting_motion/acceleration_scale",.8)))
             groups=copy.deepcopy(state["report"]["groups"])
-            atx=any("_atx_target_speed_mm_s" in r for r in self.viewer._interactive_spray_records)
-            if atx:
-                settings["paint_speed"]=float(self.robot_settings["at2_max_paint_speed_mm_s"])/1000.
-                settings["atx_min_speed"]=float(self.robot_settings["at2_min_paint_speed_mm_s"])/1000.
             vertices=np.asarray(self.current_mesh.vertices,float).copy()*scale
             faces=np.asarray(self.current_mesh.faces,int).copy()
         except Exception as exc:
@@ -5306,9 +5308,9 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self,"Analyse Trajectory 4",
                 f"Plan using configured conveyor {settings['conveyor']*1000:.3f} mm/s and "
                 f"painting maximum {settings['paint_speed']*1000:.3f} mm/s. "
-                + ("ATX group painting starts, speeds and assigned times are fixed. The CSV includes a spray-off pre-roll upstream; no painting X search. "
-                   if atx else "AT4 may select a different initial product World X within the configured area; ")
-                + "The conveyor always moves forward. "
+                "ATX painting starts, speed and assigned time are fixed. Apply conveyor displacement directly to AT2 poses, "
+                "solve smooth joints and check spray-off transfers. No X or speed search. "
+                "The CSV includes a spray-off approach; the conveyor always moves forward. "
                 "The idle, verified simulation scene will be temporarily updated for each collision sample. "
                 "No hardware or conveyor commands. Output is a timed analysis CSV, not a controller-ready plan. "
                 + (f"If every stroke passes, save robot1_conveyor_compensated.csv in {export_directory}. "

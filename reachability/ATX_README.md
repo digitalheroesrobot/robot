@@ -260,3 +260,35 @@ Offline regression:
 ```bash
 OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_route_draft.py
 ```
+
+## AT4 — direct conveyor compensation (current workflow)
+
+This supersedes earlier AT4 position/speed search behavior. AT4 now accepts
+only saved ATX ranked groups with a complete stationary AT2 preflight at
+the exact saved target speed. For each AT2-selected TCP pose at elapsed
+painting time t, the moving target is the selected pose translated by
+(conveyor speed × t) in World +X, projected into Robot 1's base frame.
+Within a group, any elapsed spray-off transfer time is included in the
+translation. No painting start-X search, speed ladder, stationary retiming
+or source stroke reordering is performed by AT4.
+
+AT2 joints are warm starts, not moving certificates. AT4 solves exact
+compensated poses, fits a C2 joint path, and if needed smooths joint seeds
+and projects them back to those same timed poses. All existing dense pose,
+surface, speed, joint position/velocity/acceleration/jerk checks and moving
+MoveIt collision checks are required. Transfers and stopping are spray-off.
+The deterministic approach starts up to four seconds before the first
+calculated painting X, within the configured range. Multiple strokes must
+have sufficient unused ATX window time for their spray-off transfers.
+Incompatible windows, insufficient transfer time, or failed validation
+reject the complete moving export; AT4 never changes saved paint timing.
+
+The exported timed CSV contains compensated TCP coordinates, seven joint
+positions, actual product-relative TCP speed, product X and spray state.
+It remains a simulation analysis CSV, not an executable controller job.
+AT2, AT3 and the standalone ATX adaptive planner are unchanged.
+
+Offline regression:
+```bash
+OPENBLAS_NUM_THREADS=1 python3 reachability/test_at4_planner.py
+```
