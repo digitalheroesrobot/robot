@@ -225,3 +225,38 @@ The offline ATX adaptive regression now also exercises a redundant joint
 with an initially excessive acceleration at 150 mm/s, tests successful
 recovery at that same cruise speed and checks the complete moving schedule.
 The CSV remains an analysis export, not an executable controller job.
+
+## Rank 1 ATX → editable spray group → AT2
+
+After Analyse Trajectory X (or Load ATX Result JSON), choose the source
+group in the availability graph and click **Prepare rank 1 spray group**.
+The highest available continuous candidate is selected by the number of
+confirmed sparse anchors, then spray length and earliest start X. A full
+group is preferred when its sampled common window fits within the approved
+speed range; otherwise a contiguous partial fragment may be selected.
+Dense CAD regeneration still checks the original geometry, and no missing
+anchor is bridged. The preview displays the product and candidate waypoints
+at the calculated start X in World coordinates.
+
+The nominal time budget is (end X − start X) / conveyor speed. Target cruise
+is path length / time budget, raised only to the approved minimum if needed.
+Candidates above the approved maximum are not saved. This is a planning
+hypothesis, not a ramp-aware conveyor schedule. The existing ATX Adaptive
+Painting Speed simulation remains the separate moving-schedule validator.
+
+Click **Save Group** to set the configured product World X and append the
+sparse controls with their checked dense CAD guides. This never commands
+hardware. Finish Spray Path materializes the guides exactly as for Standard
+Waypoints, and the existing editor can then edit the final route. Each group
+retains its confirmed X and calculated speed independently of other groups.
+AT2 uses that exact target as both its minimum and maximum for the tagged
+group, while ordinary groups retain their existing speed policies. Changes
+outside the approved speed range require preparing a new group. All existing
+AT2 joint, surface, collision and dynamics validation remains required.
+AT2 does not establish that edits, ramps or transfers still fit the moving
+window; AT4 must separately validate moving execution.
+
+Offline regression:
+```bash
+OPENBLAS_NUM_THREADS=1 python3 reachability/test_atx_route_draft.py
+```

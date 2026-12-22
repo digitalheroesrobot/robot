@@ -43,7 +43,8 @@ def prepare_geometry(catalogue,vertices,faces,labels,allowed,profile,spacing,til
         for p in raw["points"]:
             if p["face"]<0:raise ValueError("Dense stroke contains a missing surface witness")
             data=dict(nozzle_mm=np.asarray(p["nozzle"]).tolist(),surface_mm=np.asarray(p["surface"]).tolist(),
-                quat_xyzw=np.asarray(p["quat"]).tolist(),face=int(p["face"]))
+                quat_xyzw=np.asarray(p["quat"]).tolist(),face=int(p["face"]),
+                surface_normal=np.asarray(p.get("surface_normal",p["normal"])).tolist())
             if points and np.linalg.norm(np.asarray(data["nozzle_mm"])-points[-1]["nozzle_mm"])<1e-6:continue
             points.append(data)
         if len(points)<2:raise ValueError(f"Surface {patch}: isolated control cannot form a paint stroke")

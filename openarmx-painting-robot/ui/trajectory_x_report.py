@@ -16,6 +16,7 @@ class ATXPoseReport(QDialog):
     def __init__(self,vertices,faces,product,camera,result,parent=None):
         super().__init__(parent)
         self.result=result
+        self.ranked_group=None
         self.vertices=vertices; self.faces=faces; self.product=product; self.camera=camera
         self.setWindowTitle("Robot 1 — Analyse Trajectory X (independent poses)")
         self.resize(1100,780)
@@ -56,12 +57,18 @@ class ATXPoseReport(QDialog):
         self.graph.show_3d.connect(lambda:self.tabs.setCurrentIndex(1))
         self.tabs.currentChanged.connect(lambda index:self.draw() if index==1 else None)
         controls=QHBoxLayout()
-        for label,handler in (("Export pose CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.accept)):
+        for label,handler in (("Prepare rank 1 spray group",self.prepare_group),("Export pose CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.accept)):
             b=QPushButton(label); b.clicked.connect(handler); controls.addWidget(b)
         layout.addLayout(controls)
         self.station.currentIndexChanged.connect(self.draw)
         if best is not None: self.station.setCurrentIndex(grid.index(best))
         self.draw()
+
+    def prepare_group(self):
+        gid=self.graph.groups.currentData()
+        if gid is not None:
+            self.ranked_group=int(gid)
+            self.accept()
 
     def done(self,result):
         self.plot.close()

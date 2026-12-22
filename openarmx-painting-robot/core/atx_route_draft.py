@@ -1,0 +1,89 @@
+"""Turn the best ATX sampled window into editable, unvalidated CAD guides."""
+import math
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+SPEED_FIELD="_atx_target_speed_mm_s"
+
+
+def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,progress=lambda _:None):
+    """Rank by confirmed sparse anchors, then paint length, then earliest X.
+
+    A candidate must have a common sampled interval and a continuous CAD
+    stroke. Never bridge missing anchor spans or cut an internal bore.
+    Speed is the required average (clamped UP to approved minimum), not a
+    moving trajectory certificate. AT2 must independently validate cruise.
+    """
+    from core.atx_adaptive_speed import fragment_candidates
+    if not all(math.isfinite(v) for v in (conveyor,minimum,maximum)) or not (conveyor>0 and 50<=minimum<=maximum<=300):
+        raise ValueError("Positive conveyor speed and approved 50–300 mm/s range required.")
+    g=next((g for g in groups if g["group"]==gid),None)
+    if not g or not g["strokes"]:raise ValueError("No CAD strokes for selected ATX group.")
+    def options(candidates):
+        for c in candidates:
+            length=sum(s["length_mm"] for s in c["strokes"])
+            ids={i for s in c["strokes"] for p in s["points"] for i in p.get("atx_pose_ids",[])}
+            if len(ids)<2 or length<=0:continue
+            for lo,hi in c["windows"]:
+                stop()
+                seconds=(hi-lo)/conveyor
+                if seconds<=0:continue
+                speed=max(minimum,length/seconds)
+                if speed>maximum+1e-9:continue
+                yield dict(group=gid,start_x_m=lo,end_x_m=hi,window_s=seconds,
+                    speed_mm_s=min(speed,maximum),painting_time_s=length/min(speed,maximum),
+                    length_mm=length,covered_pose_ids=sorted(ids),total=g["pose_count"],strokes=c["strokes"])
+    candidates=list(options([g]))
+    if not candidates:
+        # Also recover a smaller continuous span when a full window is too
+        # narrow for the configured maximum; never join disjoint fragments.
+        fragments=fragment_candidates([dict(g,windows=[])],catalogue,conveyor,maximum/1000.,stop,progress)
+        candidates=list(options(fragments))
+    if not candidates:raise ValueError("No positive common ATX window can fit a continuous group at the approved speed.")
+    return max(candidates,key=lambda c:(len(c["covered_pose_ids"]),c["length_mm"],-c["start_x_m"],c["window_s"]))
+
+
+def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,gid,conveyor,
+                         minimum,maximum,event,*,progress_callback):
+    from core.atx_adaptive_speed import prepare_geometry
+    def stop():
+        if event.is_set():raise RuntimeError("ATX route draft cancelled")
+    groups=prepare_geometry(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,
+                            stop,progress_callback,allow_partial=True)
+    result=rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop,progress_callback)
+    result["status"]="ATX_RANKED_ROUTE_DRAFT"
+    return result
+
+
+def draft_records(result,factor,actor,spacing):
+    from core.standard_drafts import draft_route_records
+    from core.confirmed_world_x import confirm_strokes
+    strokes=[]
+    for s in result["strokes"]:
+        points=[]
+        for p in s["points"]:
+            q=np.asarray(p["quat_xyzw"],float)
+            n=-Rotation.from_quat(q).as_matrix()[:,2]
+            points.append(dict(nozzle=np.asarray(p["nozzle_mm"]),surface=np.asarray(p["surface_mm"]),
+                normal=n,surface_normal=np.asarray(p.get("surface_normal",n)),quat=q,face=p["face"]))
+        # All passed sparse anchors plus ends remain visible. Private dense
+        # guide is materialized by the existing Finish Spray Path path.
+        indexes=sorted({0,len(points)-1,*[i for i,p in enumerate(s["points"]) if p.get("atx_pose_ids")]})
+        strokes.append(dict(points=points,control_indices=indexes,patch_id=s["surface"],
+            surface_group_id=result["group"],pattern="internal_atx" if s.get("internal") else "atx",
+            recommended_world_x_m=result["start_x_m"]))
+    confirm_strokes(strokes,{str(result["group"]):result["start_x_m"]})
+    records=draft_route_records(strokes,factor,actor,result["speed_mm_s"],spacing)
+    for row in records:
+        row[SPEED_FIELD]=result["speed_mm_s"]
+        for guide in row.get("_standard_guide",[]):guide[SPEED_FIELD]=result["speed_mm_s"]
+    return records
+
+
+def group_speed(rows,minimum,maximum):
+    """Return exact ATX target only for a completely tagged group."""
+    tagged=[r[SPEED_FIELD] for r in rows if SPEED_FIELD in r]
+    if not tagged:return None
+    if len(tagged)!=len(rows) or not all(math.isfinite(v) and minimum<=v<=maximum for v in tagged) or max(tagged)-min(tagged)>1e-9:
+        raise ValueError("ATX group speed inconsistent or outside the current approved speed range.")
+    return float(tagged[0])

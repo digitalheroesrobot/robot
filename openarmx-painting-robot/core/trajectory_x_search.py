@@ -211,6 +211,14 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             if stopped(): break
             from core.confirmed_world_x import confirmed_x
             start_x=confirmed_x(rows,current)
+            group_kwargs=dict(kwargs)
+            if confirmed_only:
+                from core.atx_route_draft import group_speed
+                speed=group_speed(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",50.) or 50.,
+                                  kwargs.get("fixed_x_paint_speed_mm_s",300.) or 300.)
+                if speed is not None:
+                    group_kwargs.update(fixed_x_min_paint_speed_mm_s=speed,fixed_x_paint_speed_mm_s=speed)
+                    log(f"[AT2] ATX calculated target: {speed:.3f} mm/s (exact cruise; validation required).")
             if confirmed_only:
                 candidates,note=[start_x],"Confirmed X only; no alternative search."
             else:
@@ -240,7 +248,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 result=analyse(copy.deepcopy(rows),product_transform,source_unit,reachability_dir,
                     robot_product_transform=target,product_world_x_m=x,
                     world_x_robot_direction=axis,progress_callback=progress_callback,
-                    stop_event=stop_event,**kwargs,
+                    stop_event=stop_event,**group_kwargs,
                     **({"at3_complete_only":True} if production and not confirmed_only else {}))
                 analysed=time.perf_counter()
                 scene.verify()

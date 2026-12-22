@@ -656,7 +656,7 @@ class MainWindow(QMainWindow):
         motion=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
         return (route_signature(records),
             tuple((r.get(FIELD),r.get(BATCH),r.get("_standard_world_x_candidate_archive_id"),
-                   r.get("surface_group_id")) for r in records),
+                   r.get("surface_group_id"),r.get("_atx_target_speed_mm_s")) for r in records),
             (str(self.coordinate_unit),float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["waypoint_spacing_mm"]),float(self.robot_settings["at2_min_paint_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),fixed_x_tilt_limit(self.robot_settings),
             json.dumps(self.sprayer_profile,sort_keys=True,allow_nan=False),
             float(motion.value("painting_motion/velocity_scale",1.)),
@@ -2188,6 +2188,11 @@ class MainWindow(QMainWindow):
         self.atx_speed_button.clicked.connect(self._plan_atx_adaptive_speed)
         self.atx_speed_button.hide()
         action_layout.addWidget(self.atx_speed_button)
+        self.atx_rank_button=QPushButton("ATX RANK 1 SPRAY GROUP")
+        self.atx_rank_button.setObjectName("SecondaryButton")
+        self.atx_rank_button.clicked.connect(self._select_atx_rank_group)
+        self.atx_rank_button.hide()
+        action_layout.addWidget(self.atx_rank_button)
         self.conveyor_overlay_button = QPushButton("SHOW GENERATED WAYPOINTS")
         self.conveyor_overlay_button.setObjectName("SecondaryButton")
         self.conveyor_overlay_button.clicked.connect(self._toggle_conveyor_waypoints)
@@ -3936,6 +3941,8 @@ class MainWindow(QMainWindow):
         self.atx_speed_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY)
             and getattr(self,"_atx_catalogue_context",None) is not None)
+        self.atx_rank_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.atx_rank_button.setEnabled(self.atx_speed_button.isEnabled())
         self.conveyor_overlay_button.setVisible(route_page and self.selected_robot=="robot1"
             and getattr(self,"_conveyor_overlay_result",None) is not None)
         self.conveyor_overlay_button.setEnabled(not self._operation_running)
@@ -6552,7 +6559,14 @@ class MainWindow(QMainWindow):
                 self._atx_catalogue_context=(result,self._conveyor_native_snapshot,self._atx_pending_geometry)
                 self._refresh_workflow_ui()
                 from ui.trajectory_x_report import ATXPoseReport
-                ATXPoseReport(vertices,faces,product,camera,result,self).exec()
+                dialog=ATXPoseReport(vertices,faces,product,camera,result,self)
+                dialog.exec()
+                if dialog.ranked_group is not None:
+                    gid=dialog.ranked_group
+                    QTimer.singleShot(0,lambda:self._plan_atx_adaptive_speed(ranked_group=gid))
+                return
+            if result.get("status")=="ATX_RANKED_ROUTE_DRAFT":
+                self._show_atx_ranked_route(result,vertices,faces,product,camera)
                 return
             if result.get("status")=="ATX_ADAPTIVE_SIMULATION_PASSED":
                 self._show_atx_adaptive_report(result)
@@ -6622,7 +6636,19 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
 
-    def _plan_atx_adaptive_speed(self):
+    def _select_atx_rank_group(self):
+        context=getattr(self,"_atx_catalogue_context",None)
+        if not context or self._operation_running:return
+        from core.atx_group_availability import group_availability
+        groups=group_availability(context[0])
+        ids=[gid for gid,info in groups.items() if info["best_pass_count"]>=2]
+        if not ids:
+            QMessageBox.warning(self,"ATX rank 1","No group with two confirmed sparse poses.");return
+        labels=[f"Group {gid} — {groups[gid]['best_pass_count']}/{groups[gid]['total']} best sampled poses" for gid in ids]
+        value,ok=QInputDialog.getItem(self,"ATX rank 1","Choose source group",labels,0,False)
+        if ok:self._plan_atx_adaptive_speed(ranked_group=ids[labels.index(value)])
+
+    def _plan_atx_adaptive_speed(self, *, ranked_group=None):
         if (self._operation_running or self.selected_robot!="robot1"
                 or self.active_stage!=STAGE_SPRAY_TRAJECTORY or self.current_mesh is None):
             return
@@ -6674,7 +6700,7 @@ class MainWindow(QMainWindow):
                 acceleration_scale=float(tuning.value("painting_motion/acceleration_scale",.8)))
             if not .05<=settings["min_speed"]<=settings["max_speed"]<=.3:
                 raise ValueError("Approved painting speed range must be inside 50–300 mm/s.")
-            if QMessageBox.question(self,"ATX adaptive speed",
+            if ranked_group is None and QMessageBox.question(self,"ATX adaptive speed",
                 "Use ATX sampled windows and search painting speeds and transfers. If a group never reaches 100%, "
                 "only independently validated contiguous portions may be scheduled; uncovered poses will be reported. "
                 "The verified idle simulation scene is temporarily updated and restored. No robot/conveyor motion. "
@@ -6684,6 +6710,23 @@ class MainWindow(QMainWindow):
             self._conveyor_native_snapshot=(mesh,vertices,faces,product,camera,
                 copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
             self._conveyor_native_stop=threading.Event()
+            if ranked_group is not None:
+                from core.atx_route_draft import prepare_ranked_group
+                self._start_operation_ui("ATX RANK 1 SPRAY GROUP")
+                self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
+                self._conveyor_native_progress.setWindowTitle("Preparing ATX rank 1 group")
+                self._conveyor_native_progress.show()
+                worker=OperationWorker(prepare_ranked_group,catalogue,vertices,faces,labels,allowed,profile,
+                    float(self.robot_settings["waypoint_spacing_mm"]),settings["tilt_deg"],ranked_group,
+                    settings["conveyor"],settings["min_speed"]*1000.,settings["max_speed"]*1000.,
+                    self._conveyor_native_stop,progress_callback=lambda line:self._worker.progress.emit(line))
+                worker.progress.connect(self._conveyor_native_progress.update_progress)
+                worker.succeeded.connect(self._conveyor_native_completed)
+                worker.failed.connect(self._conveyor_native_failed)
+                worker.finished.connect(self._on_worker_thread_finished)
+                self._worker=worker
+                worker.start()
+                return
             self._start_operation_ui("ATX ADAPTIVE PAINTING SPEED")
             self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
             self._conveyor_native_progress.setWindowTitle("Robot 1 — ATX adaptive speed")
@@ -6701,6 +6744,75 @@ class MainWindow(QMainWindow):
             self.runtime_recovery_requested.emit("dynamic_waypoints")
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
+
+    def _show_atx_ranked_route(self,result,vertices,faces,product,camera):
+        """Preview the exact selected CAD guides at calculated X, then explicitly save."""
+        from core.atx_route_draft import draft_records
+        from core.trajectory_csv_import import append_route_records
+        from core.standard_waypoints import preview_world_points
+        from ui.standard_waypoints_dialog import _apply_camera
+        from ui.world_robot_settings import _pose_record
+        import pyvista as pv
+        from pyvistaqt import QtInteractor
+        if (getattr(self.viewer,"_interactive_pending_spray_strokes",[])
+                or getattr(self.viewer,"_interactive_spray_stroke_input_poses",[])
+                or getattr(self.viewer,"_interactive_spray_recording",False)):
+            raise ValueError("Finish any pending manual groups first.")
+        target=product.copy()
+        target[0,3]=result["start_x_m"]
+        dialog=QDialog(self); dialog.setWindowTitle(f"ATX rank 1 — Group {result['group']}")
+        dialog.resize(1100,780); layout=QVBoxLayout(dialog)
+        label=QLabel(f"{len(result['covered_pose_ids'])}/{result['total']} confirmed sparse poses · "
+            f"Start X {target[0,3]:.6f} m · End X {result['end_x_m']:.6f} m · "
+            f"Available {result['window_s']:.3f} s · Target speed {result['speed_mm_s']:.3f} mm/s · "
+            f"Nominal spray time {result['painting_time_s']:.3f} s.\n"
+            "Sampled ATX planning hypothesis: dense IK, ramps, transfers and dynamics require AT2/AT4. "
+            "Save sets the configured product X; no hardware motion.")
+        label.setWordWrap(True); layout.addWidget(label)
+        plot=QtInteractor(dialog); layout.addWidget(plot.interactor,1)
+        xyz=preview_world_points(vertices,target)
+        plot.add_mesh(pv.PolyData(xyz,np.c_[np.full(len(faces),3),faces].ravel()),color="#8796a5",opacity=.65)
+        for stroke in result["strokes"]:
+            pts=preview_world_points([p["nozzle_mm"] for p in stroke["points"]],target)
+            plot.add_mesh(pv.lines_from_points(pts),color="#58c9a1",line_width=2)
+            ids=[i for i,p in enumerate(stroke["points"]) if p.get("atx_pose_ids")]
+            if ids:plot.add_points(pts[ids],color="#ffdf65",point_size=10,render_points_as_spheres=True)
+        view=dict(camera)
+        delta=np.array([1000*(target[0,3]-product[0,3]),0.,0.])
+        for k in ("position","focal"):view[k]=(np.asarray(view[k])+delta).tolist()
+        _apply_camera(plot,view);plot.render()
+        buttons=QHBoxLayout();layout.addLayout(buttons)
+        save=QPushButton(f"Save Group {result['group']}");save.clicked.connect(dialog.accept);buttons.addWidget(save)
+        cancel=QPushButton("Cancel");cancel.clicked.connect(dialog.reject);buttons.addWidget(cancel)
+        try:accepted=dialog.exec()==QDialog.Accepted
+        finally:plot.close()
+        if not accepted:return
+        factor=float(MM_PER_UNIT[self.coordinate_unit])
+        actor=self.viewer.get_product_transform().copy()
+        records=draft_records(result,factor,actor,float(self.robot_settings["waypoint_spacing_mm"]))
+        if not self.viewer._interactive_spray_active:self._start_interactive_spray_path(resume_existing=True)
+        if not self.viewer._interactive_spray_active:raise ValueError("Route recording could not be initialized.")
+        merged=append_route_records(self.viewer._interactive_spray_records,records,gap_s=.01)
+        self.world_robot_settings["product_world"]=_pose_record(target)
+        self._save_product_transform(actor)
+        self._clear_conveyor_overlay()
+        self.viewer.clear_transfer_previews(render=False)
+        self.viewer._interactive_spray_records=merged
+        self.viewer.recorded_path_replay_button.setEnabled(False)
+        self.viewer._interactive_spray_stroke_id=max(int(r["stroke_id"]) for r in merged)
+        import time
+        self.viewer._interactive_spray_start_timestamp=time.monotonic()-max(float(r.get("t_product_s",0.)) for r in merged)
+        self.viewer._interactive_recorded_replay_timing=None
+        self.viewer._interactive_deleted_point_undo_stack=[]
+        self._fixed_x_export_state=None;self._confirmed_x_export_state=None;self._conveyor_export_state=None
+        self.interactive_spray_path=None
+        self.stage_completed[STAGE_SPRAY_TRAJECTORY]=False
+        self.stage_completed[STAGE_SPRAY_SIMULATION]=False
+        self.viewer._refresh_interactive_recorded_path_actor()
+        self._refresh_recorded_spray_path_panel()
+        self._refresh_workflow_ui()
+        self.status_bar.showMessage(f"ATX GROUP SAVED · X={target[0,3]:.6f} m · "
+            f"{result['speed_mm_s']:.3f} mm/s · FINISH SPRAY PATH",15000)
 
     def _show_atx_adaptive_report(self,result):
         from core.trajectory_4 import save_at4_csv
@@ -7307,6 +7419,12 @@ class MainWindow(QMainWindow):
                         np.sum(np.linalg.norm(np.diff(points, axis=0), axis=1))
                     )
             distance_mm = distance_units * mm_factor
+            from core.atx_route_draft import group_speed
+            try:atx_speed=group_speed(group_records,50.,300.)
+            except ValueError:atx_speed=None
+            effective_speed=atx_speed if atx_speed is not None else min([speed]+[float(r["_analysed_bore_speed_mm_s"])
+                    for r in group_records if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
+                    and r.get("_analysed_bore_configured_mm_s")==speed])
             draw_order = min(
                 int(record.get("_draw_order", group_id))
                 for record in group_records
@@ -7316,9 +7434,8 @@ class MainWindow(QMainWindow):
                 "surface_group_ids": tuple(sorted({int(r["surface_group_id"]) for r in group_records if r.get("surface_group_id") is not None})),
                 "draw_order": draw_order,
                 "distance_mm": distance_mm,
-                "duration_s": distance_mm / min([speed]+[float(r["_analysed_bore_speed_mm_s"])
-                    for r in group_records if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
-                    and r.get("_analysed_bore_configured_mm_s")==speed]),
+                "duration_s": distance_mm / effective_speed,
+                "atx_speed":atx_speed,
                 "repeat_count": max(
                     1,
                     int(group_records[0].get("_repeat_count", 1)),
@@ -7371,7 +7488,7 @@ class MainWindow(QMainWindow):
         self.recorded_spray_path_empty_label.setVisible(not metrics)
         list_widget.setVisible(bool(metrics))
         self.recorded_spray_path_total_label.setText(total_text)
-        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"],m["surface_group_ids"])
+        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"],m["surface_group_ids"],m.get("atx_speed"))
                         for m in metrics)
         if signature==getattr(self,"_recorded_spray_panel_signature",None) and list_widget.count()==len(metrics):
             return
@@ -7430,7 +7547,8 @@ class MainWindow(QMainWindow):
                 metric_layout.addWidget(length_label)
 
                 time_label = QLabel(
-                    f"TIME  {self.viewer._format_route_time(metric['duration_s'])}"
+                    f"TIME  {self.viewer._format_route_time(metric['duration_s'])}"+
+                    (f" · {metric['atx_speed']:.2f} mm/s" if metric.get("atx_speed") is not None else "")
                 )
                 time_label.setObjectName("SprayGroupMetric")
                 metric_layout.addWidget(time_label)
