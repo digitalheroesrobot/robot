@@ -14,7 +14,8 @@ class ConveyorNativeReport(QDialog):
     def __init__(self, vertices, faces, product, camera, result, parent=None):
         super().__init__(parent)
         self.result=result
-        self.setWindowTitle("Robot 1 — Adaptive IK Continuation and Global Coverage Scheduling V6")
+        self.setWindowTitle("Robot 1 — Hybrid Conveyor-Aware Waypoint Optimization"
+            if result.get("coverage_version")=="HYBRID_V1" else "Robot 1 — Adaptive IK Continuation and Global Coverage Scheduling V6")
         self.resize(1200,800)
         layout=QVBoxLayout(self)
         note=QLabel("TIMED GEOMETRY PROPOSAL ONLY — not an executable painting plan. "
@@ -38,6 +39,14 @@ class ConveyorNativeReport(QDialog):
                 f"{sampling['sample_count']:,} area samples; pose checks: {result['resolution_mm']:.3f} mm."
                 + (" Adapted to sampling budget; coverage is an estimate."
                    if sampling["coarsened"] or sampling["triangle_floor_increased"] else ""))
+            label.setWordWrap(True); layout.addWidget(label)
+        if result.get("coverage_version")=="HYBRID_V1":
+            stats=result.get("hybrid_optimization",{})
+            label=QLabel(f"Hybrid: {stats.get('contours',0)} CAD contours, "
+                f"{stats.get('sparse_controls',0)} sparse controls, "
+                f"{stats.get('optimized_contours',0)} optimized strokes, "
+                f"{stats.get('interpolated_waypoints',0)} interpolated knots; "
+                f"{stats.get('catalogue_strokes',0)} added to the existing candidate catalogue.")
             label.setWordWrap(True); layout.addWidget(label)
         workspace_info=result.get("inverse_workspace",{})
         map_label=QLabel(f"Inverse workspace: {workspace_info.get('samples',0):,} samples; "

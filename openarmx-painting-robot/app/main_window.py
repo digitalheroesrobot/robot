@@ -2146,6 +2146,13 @@ class MainWindow(QMainWindow):
         self.conveyor_native_button.clicked.connect(self._generate_conveyor_native_waypoints)
         self.conveyor_native_button.hide()
         action_layout.addWidget(self.conveyor_native_button)
+        self.hybrid_waypoints_button = QPushButton("GENERATE HYBRID WAYPOINTS")
+        self.hybrid_waypoints_button.setObjectName("SecondaryButton")
+        self.hybrid_waypoints_button.setToolTip(
+            "Robot 1: optimize sparse vertical CAD contours and nozzle angles before interpolation and moving-conveyor screening.")
+        self.hybrid_waypoints_button.clicked.connect(lambda: self._generate_conveyor_native_waypoints(hybrid=True))
+        self.hybrid_waypoints_button.hide()
+        action_layout.addWidget(self.hybrid_waypoints_button)
         self.standard_waypoint_report_button = QPushButton("WAYPOINT GENERATION REPORT")
         self.standard_waypoint_report_button.setObjectName("SecondaryButton")
         self.standard_waypoint_report_button.setToolTip("Reopen the latest completed generation results, progress log and X coverage graph.")
@@ -3862,6 +3869,9 @@ class MainWindow(QMainWindow):
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.conveyor_native_button.setVisible(route_page and self.selected_robot=="robot1")
         self.conveyor_native_button.setEnabled(route_page and self.selected_robot=="robot1"
+            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
+        self.hybrid_waypoints_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.hybrid_waypoints_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self._refresh_standard_waypoint_report_button()
         self.standard_waypoints_button.setEnabled(route_page and not self._operation_running
@@ -6239,7 +6249,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self,"Conveyor-assisted waypoints",str(exc))
 
-    def _generate_conveyor_native_waypoints(self):
+    def _generate_conveyor_native_waypoints(self, *, hybrid=False):
         """Scheduled geometry preview, never replacing or appending to an existing route."""
         if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                 or self.selected_robot!="robot1" or self.current_mesh is None
@@ -6270,7 +6280,8 @@ class MainWindow(QMainWindow):
                 parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
             dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
                 world_product=product,camera=camera,robot_bases={"robot1":robot},robot="robot1")
-            dialog.setWindowTitle("Conveyor-native waypoints — select surfaces and groups")
+            mode_title="Hybrid conveyor-aware waypoints" if hybrid else "Conveyor-native waypoints"
+            dialog.setWindowTitle(mode_title+" — select surfaces and groups")
             if dialog.exec()!=QDialog.Accepted:
                 return
             selected=dialog.selected()
@@ -6282,16 +6293,16 @@ class MainWindow(QMainWindow):
             self._conveyor_native_snapshot=(self.current_mesh,vertices,faces,product,camera,
                 copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
             self._conveyor_native_stop=threading.Event()
-            self._start_operation_ui("CONVEYOR-NATIVE SURFACE COVERAGE PLANNER")
+            self._start_operation_ui("HYBRID CONVEYOR-AWARE WAYPOINT OPTIMIZATION" if hybrid else "CONVEYOR-NATIVE SURFACE COVERAGE PLANNER")
             self._conveyor_native_progress=StandardProgressDialog(self._conveyor_native_stop.set,self)
-            self._conveyor_native_progress.setWindowTitle("Conveyor-native waypoints — Robot 1")
+            self._conveyor_native_progress.setWindowTitle(mode_title+" — Robot 1")
             self._conveyor_native_progress.stage.setText("Preparing surface coverage and time-window candidates…")
             self._conveyor_native_progress.show()
             self._worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                 float(self.robot_settings["painting_speed_mm_s"]),self._conveyor_native_stop,
                 surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
-                tilt_deg=fixed_x_tilt_limit(self.robot_settings),
+                tilt_deg=fixed_x_tilt_limit(self.robot_settings),hybrid=hybrid,
                 model_loader=lambda:read_model(self.project_root.parent/"reachability",self._conveyor_native_stop),
                 progress_callback=lambda line:self._worker.progress.emit(line))
             self._worker.progress.connect(self._conveyor_native_progress.update_progress)

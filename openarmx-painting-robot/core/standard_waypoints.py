@@ -158,7 +158,7 @@ def _chains(segments, tol):
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45.):
+             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None):
     """Slice approved patches; verified planar circular hole arcs may stay connected.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -218,8 +218,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         from core.internal_bore import detect_bore,generate_bore
         internal_requested=requested in ("internal_circular","internal_helical")
         bore=(detect_bore(v,f,np.flatnonzero((labels==patch)&(norms>tol**2)),cross,norms)
-              if requested!="contour" else None)
+              if requested!="contour" or hybrid_contour is not None else None)
         if internal_requested or bore is not None:
+            if hybrid_contour is not None:
+                continue
             method="internal_helical" if requested=="internal_helical" else "internal_circular"
             if bore is None:
                 generated=[]; reasons={"internal_unrecognized_bore":1}
@@ -240,6 +242,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         if requested=="circular" and pattern is None:
             raise ValueError(f"Surface {patch}: Circular requires a recognized planar round face or cylindrical wall. Select Contour or Automatic.")
         method=pattern["kind"] if pattern is not None else "contour"
+        if hybrid_contour is not None and method!="contour":
+            continue
+        if hybrid_contour is not None:
+            direction=hybrid_contour.direction(cross[ids].sum(axis=0),direction)
         progress_event(progress,"geometry",f"Surface {patch} · {METHOD_LABELS[requested]} → {method.replace('_',' ')}")
         if method=="planar_circle":
             face_min,face_max=pattern["lo"],pattern["hi"]
@@ -309,12 +315,22 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     continue  # a circle wholly inside an opening paints no face
                 if pattern is not None:
                     chain=orient_circle_chain(chain,pattern,circle_reference,tol*8)
+                elif hybrid_contour is not None:
+                    ascending=(chain[-1][1]-chain[0][0]) @ hybrid_contour.vertical >= 0
+                    if ascending != (line%2==0):
+                        chain=[(b,a,k) for a,b,k in reversed(chain)]
                 elif line%2:
                     # Only open contour passes use a serpentine traversal.
                     chain=[(b,a,k) for a,b,k in reversed(chain)]
                 lengths=np.array([np.linalg.norm(b-a) for a,b,k in chain])
                 path=np.r_[0.,np.cumsum(lengths)]
                 if path[-1]<tol:
+                    continue
+                if hybrid_contour is not None:
+                    stroke=hybrid_contour.optimize(chain,tri,f,vn,cross,labels,allowed,patch,
+                        surface,clearance,max_points-count)
+                    if stroke is not None:
+                        strokes.append(stroke); count+=len(stroke["points"])
                     continue
                 n=max(3 if np.linalg.norm(chain[0][0]-chain[-1][1])<=tol else 2,
                       int(math.ceil(path[-1]/spacing))+1)

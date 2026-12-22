@@ -204,7 +204,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
              world_robot, motion, painting_speed_mm_s, cancel_event, *, surface_groups=None,
              methods=None, tilt_deg=10., progress_callback=lambda _:None, backend=None,
              reach=None, model_loader=None, anchor_budget=64, sample_budget=500_000,
-             max_candidates=1800, ik_search_seconds=None, ik_workers=None, workspace_samples=None):
+             max_candidates=1800, ik_search_seconds=None, ik_workers=None, workspace_samples=None, hybrid=False):
     started=time.monotonic()
     import os
     if ik_search_seconds is None: ik_search_seconds=float(os.environ.get("OPENARMX_NATIVE_IK_SECONDS","120"))
@@ -382,8 +382,37 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
 
     # Reuse complete standard patterns + its boundary and approved exterior
     # offset repairs. No changes to the existing generator or rejection rules.
+    hybrid_stats={}
+    if hybrid:
+        from core.hybrid_waypoints import HybridContours
+        def sparse_window(pose, elapsed):
+            return reach_interval(np.array([pose["nozzle"]]),np.array([pose["quat"]]),
+                np.array([elapsed]),wp,wr,conveyor,t0,t1-elapsed,reach)
+        def sparse_rank(history, offsets, first, last):
+            local=np.array([p["nozzle"] for p in history])
+            quat=np.array([p["quat"] for p in history])
+            _, score=guided_starts(local,quat,np.asarray(offsets),first,last,np.linspace(first,last,9))
+            return score if math.isfinite(score) else 0.
+        optimizer=HybridContours(profile,spacing,tilt,conveyor,paint,wp,sparse_window,cancel,progress_callback,
+            rank=sparse_rank if inverse_map is not None else None)
+        progress_callback("[HYBRID] Optimizing sparse CAD controls, nozzle angles and vertical sweeps before interpolation")
+        extra=standard_generate(v,f,labels,allowed,selected,profile,spacing,cancel=cancel,
+            surface=surface,clearance=clearance,methods=methods,progress=progress_callback,
+            geometry_tilt_deg=tilt,hybrid_contour=optimizer,max_points=12000)
+        hybrid_stats=dict(optimizer.stats)
+        progress_callback(f"[HYBRID] {hybrid_stats}; retaining standard candidates and all existing validation")
     base=standard_generate(v,f,labels,allowed,selected,profile,spacing,cancel=cancel,
         surface=surface,clearance=clearance,methods=methods,progress=progress_callback,geometry_tilt_deg=tilt)
+    if hybrid:
+        # Reserve the original catalogue and constrain supplemental paths to
+        # the existing waypoint budget (leave space for coverage repairs).
+        available=max(0,27000-sum(len(s["points"]) for s in base["strokes"]))
+        admitted_extra=[]
+        for s in extra["strokes"]:
+            if len(s["points"])<=available:
+                admitted_extra.append(s); available-=len(s["points"])
+        hybrid_stats["catalogue_strokes"]=len(admitted_extra)
+        base["strokes"]=admitted_extra+base["strokes"]
     raw,splits=refine_tcp_spacing(base["strokes"],v,f,labels,allowed,surface,spacing,d,cancel,clearance=clearance)
     internal_patches={p for p,s in base["patch_summary"].items() if s["method"].startswith("internal_")}
     repairs,report=optimize_group_coverage(v,f,labels,allowed,selected,raw,profile,spacing,base["pitch_mm"],
@@ -410,6 +439,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             angular=Rotation.from_quat(q[0]).inv()*Rotation.from_quat(q[-1])
             mode=("FULL_TRACKING" if internal else "ANGULAR_SWEEP" if angular.magnitude()>math.radians(15)
                 else "CONVEYOR_ASSISTED_SWEEP" if alignment<.85 else "FULL_TRACKING")
+            if s.get("hybrid"): mode="HYBRID_VERTICAL_TRACKING"
             admit(p,q,groups[int(s["patch_id"])],mode,paint,stroke_distance(s,profile),
                   internal=internal,circular=s["pattern"]=="planar_circle")
         # Additional contiguous halves allow the scheduler to repair time-window
@@ -890,7 +920,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             no_candidate_samples=int(np.sum(subset&~potential)))
     result=stats(target)
     result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",
-        coverage_version="V6",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
+        coverage_version="HYBRID_V1" if hybrid else "V6",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
         protected_target_samples=int(np.sum(~eligible)),
         surface_coverage=[dict(surface_id=p,group_id=groups[p],**stats(target&(labels==p),fractions=False),
             generation_method=base["patch_summary"].get(p,{}).get("method","unknown"),
@@ -918,6 +948,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         resolution_mm=resolution,coverage_sampling=sampling,repair_sampling=report.get("sampling",{}),backend=backend.name,gpu_batches=backend.gpu_calls-gpu_before,
         elapsed_s=time.monotonic()-started,candidates=len(candidates),rejected=dict(rejected),
         reach_envelope_checked=reach is not None,reach_reason=reach_reason)
+    if hybrid: result["hybrid_optimization"]=hybrid_stats
     cancel()
     return result
 
