@@ -50,4 +50,58 @@ class ManualTests(unittest.TestCase):
         for changes in (dict(face_index=-1),dict(surface_point_product=[999.,0.,0.])):
             rows=copy.deepcopy(self.rows);rows[0].update(changes)
             with self.assertRaises(ValueError):self.controls(rows)
+    def hole_rows(self):
+        return [dict(group_id=1,face_index=-1,_hole_route=True,
+            nozzle_point_product=[float(i)*4,0.,0.],surface_point_product=[float(i)*4,0.,0.],
+            quaternion_product_xyzw=[0.,0.,0.,1.]) for i in range(4)]
+    def hole_catalogue(self):
+        poses=self.controls(self.hole_rows())
+        return dict(self.catalogue,poses=poses,manual_controls=True,
+                    selected_surface_ids=[-1],surface_groups={"-1":1},surface_methods={"-1":"auto"})
+    def test_hole_without_cad_hit_and_finish(self):
+        c=self.hole_catalogue()
+        route=select_sampled_groups(c)["groups"][0]
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        records=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        self.assertTrue(all(r["_hole_route"] for r in records))
+        calls=[]
+        def finish(validator):
+            return finish_sparse_groups(records,*self.mesh,self.profile,5.,45.,1.,np.eye(4),
+                .03,30.,300.,hole_sample_validator=validator)
+        with self.assertRaisesRegex(ValueError,"gun/plume"):finish(None)
+        with self.assertRaisesRegex(ValueError,"collides"):finish(lambda p,q:False)
+        dense=finish(lambda p,q:calls.append(p) or True)
+        self.assertEqual(len(dense),13)
+        self.assertEqual(len(calls),len(dense))
+        self.assertTrue(all(r["_hole_route"] and r["face_index"]==-1 and
+            r["surface_point_source"]=="HOLE_INSERTION_PLANE" for r in dense))
+    def test_hole_cannot_bridge_failed_controls(self):
+        c=self.hole_catalogue()
+        for st in c["stations"]:st["solutions"]=[dict(pose_index=i) for i in [0,2,3]]
+        route=select_sampled_groups(c)["groups"][0]
+        self.assertEqual(route["covered_pose_ids"],[3,4])
+    def test_hole_requires_valid_explicit_provenance(self):
+        for changes in (dict(_hole_route=False),dict(surface_point_product=[1.,2.,3.]),
+                        dict(quaternion_product_xyzw=[0.,0.,0.,0.])):
+            rows=self.hole_rows();rows[0].update(changes)
+            with self.assertRaises(ValueError):self.controls(rows)
+        with self.assertRaises(ValueError):self.controls([self.rows[0],*self.hole_rows()])
+    def test_hole_catalogue_reload(self):
+        from test_atx_catalogue import CatalogueTests
+        case=CatalogueTests();case.setUp()
+        r=case.result
+        p=r["poses"][0]
+        p.update(hole_route=True,face=-1,surface_id=-1,surface_mm=p["nozzle_mm"])
+        r["poses"].append(dict(p,pose_id=2,nozzle_mm=[4.,0.,-50.],surface_mm=[4.,0.,-50.]))
+        r.update(manual_controls=True,selected_surface_ids=[-1],surface_groups={"-1":1},
+                 surface_methods={"-1":"auto"},reach_bound_counts=[2,2],
+                 reach_bound_x_m=[[.4,.6],[.4,.6]])
+        for st in r["stations"]:
+            st.update(reach_bound_count=2,checked_ids=[0,1])
+            st["solutions"].append(dict(st["solutions"][0],pose_index=1))
+        loaded=case.load()
+        self.assertTrue(loaded["poses"][0]["hole_route"])
+        self.assertFalse(loaded["executable"])
+        r["poses"][0].pop("hole_route")
+        with self.assertRaises(ValueError):case.load()
 if __name__=="__main__":unittest.main()

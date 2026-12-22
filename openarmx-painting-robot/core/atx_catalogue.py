@@ -83,16 +83,18 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     poses=result["poses"]; n=len(poses)
     _require(n>0,"ATX contains no sparse poses")
     selected=result["selected_surface_ids"]
-    _require(isinstance(selected,list) and selected and all(type(p) is int and p>=0 for p in selected)
+    hole=result.get("manual_controls") is True and selected==[-1] and all(p.get("hole_route") is True for p in poses)
+    _require(isinstance(selected,list) and selected and all(type(p) is int and (p>=0 or hole and p==-1) for p in selected)
         and len(set(selected))==len(selected),"Invalid selected surface IDs")
-    _require(set(selected)<=set(np.asarray(labels)[np.asarray(allowed,bool)].tolist()),
+    _require(hole or set(selected)<=set(np.asarray(labels)[np.asarray(allowed,bool)].tolist()),
              "Saved surfaces are not all currently eligible")
     assignments={}
     for i,p in enumerate(poses):
         stop()
         _require(p["pose_id"]==i+1 and p["surface_id"] in selected and type(p["group_id"]) is int
-            and p["group_id"]>0 and type(p["face"]) is int and 0<=p["face"]<len(faces)
-            and allowed[p["face"]] and labels[p["face"]]==p["surface_id"],"ATX pose/face/group mismatch")
+            and p["group_id"]>0 and type(p["face"]) is int and ((hole and p["face"]==p["surface_id"]==-1)
+            or (not p.get("hole_route") and 0<=p["face"]<len(faces)
+            and allowed[p["face"]] and labels[p["face"]]==p["surface_id"])) ,"ATX pose/face/group mismatch")
         _require(assignments.setdefault(p["surface_id"],p["group_id"])==p["group_id"],"Conflicting group assignments")
         for k in ("nozzle_mm","surface_mm"):_vector(p[k],3)
         _require(abs(np.linalg.norm(_vector(p["quat_xyzw"],4))-1)<1e-5,"Invalid pose quaternion")

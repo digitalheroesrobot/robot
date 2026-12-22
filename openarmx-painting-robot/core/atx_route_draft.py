@@ -147,7 +147,7 @@ def select_sampled_groups(catalogue, *, availability=None):
                       if s.get("pattern","").startswith("internal_")} if geometry is not None else set()
     def internal(i):
         p=poses[i]
-        return (p.get("standard_stroke_index") in internal_strokes or
+        return (p.get("hole_route") is True or p.get("standard_stroke_index") in internal_strokes or
                 catalogue["surface_methods"].get(str(p["surface_id"]),"").startswith("internal_"))
     def continuous_options(common,rows):
         if not any(internal(i) for i in common):
@@ -239,7 +239,10 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
                 recommended_world_x_m=route["start_x_m"])
     confirm_strokes([stroke],{str(route["group"]):route["start_x_m"]})
     records=route_records([stroke],factor,actor,reference_speed)
-    for row,p in zip(records,route["poses"]):row["_atx_sparse_control_id"]=p["pose_id"]
+    for row,p in zip(records,route["poses"]):
+        row["_atx_sparse_control_id"]=p["pose_id"]
+        if p.get("hole_route") is True:
+            row.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
     records[0]["_atx_sparse_route"]=dict(route,context_signature=signature)
     return records
 
@@ -349,8 +352,33 @@ def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spaci
     return strokes,search
 
 
+def hole_plane_path(poses,spacing,validator):
+    """Interpolate only consecutive drawn hole controls; no projection to the rim."""
+    from scipy.spatial.transform import Slerp
+    if validator is None:
+        raise ValueError("Manual hole ATX requires the existing gun/plume geometry checks at Finish.")
+    path=[]
+    for a,b in zip(poses,poses[1:]):
+        pa,pb=np.asarray(a["nozzle_mm"]),np.asarray(b["nozzle_mm"])
+        rotation=Rotation.from_quat([a["quat_xyzw"],b["quat_xyzw"]])
+        count=max(1,math.ceil(np.linalg.norm(pb-pa)/min(float(spacing),1.)),
+                  math.ceil((rotation[0].inv()*rotation[1]).magnitude()/math.radians(2)))
+        for i in range(count):
+            t=i/count
+            point=(1-t)*pa+t*pb
+            q=Slerp([0.,1.],rotation)(t).as_quat()
+            path.append(dict(nozzle_mm=point,surface_mm=point.copy(),quat_xyzw=q,face=-1,
+                             surface_id=-1,atx_pose_ids=[a["pose_id"]] if i==0 else []))
+    last=poses[-1]
+    path.append(dict(last,atx_pose_ids=[last["pose_id"]]))
+    for p in path:
+        if not validator(p["nozzle_mm"],p["quat_xyzw"]):
+            raise ValueError("Manual hole ATX: interpolated gun or spray plume collides with CAD.")
+    return path
+
+
 def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,tilt,
-                         factor,actor,conveyor,minimum,maximum):
+                         factor,actor,conveyor,minimum,maximum,*,hole_sample_validator=None):
     """Materialize saved ATX groups only at normal Finish Spray Path.
 
     Preserve every saved control and its chosen X window. Separate checked
@@ -408,14 +436,18 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         if route.get("manual_controls") is True:
             from core.trajectory_x_pose import validate_manual_controls
             search=validate_manual_controls(route["poses"],vertices,faces,labels,allowed,profile,spacing,tilt,lambda:None)
-            anchors=[exact_anchor(p,search) for p in route["poses"]]
-            path=[anchors[0]]
-            for anchor in anchors[1:]:
-                bridge=search.connect(path[-1],anchor)
-                if bridge is None:
-                    raise ValueError(f"Group {gid}: no checked continuous connection between drawn ATX controls.")
-                path.extend([*bridge,anchor])
-            strokes=[dict(points=path,surface=path[0]["surface_id"],internal=False)]
+            if search is None:
+                path=hole_plane_path(route["poses"],spacing,hole_sample_validator)
+                strokes=[dict(points=path,surface=-1,internal=False,hole_route=True)]
+            else:
+                anchors=[exact_anchor(p,search) for p in route["poses"]]
+                path=[anchors[0]]
+                for anchor in anchors[1:]:
+                    bridge=search.connect(path[-1],anchor)
+                    if bridge is None:
+                        raise ValueError(f"Group {gid}: no checked continuous connection between drawn ATX controls.")
+                    path.extend([*bridge,anchor])
+                strokes=[dict(points=path,surface=path[0]["surface_id"],internal=False)]
         elif all("standard_stroke_index" in p for p in route["source_poses"]):
             strokes,search=standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spacing,tilt)
         elif len(chosen)==len(route["source_poses"]) and not route.get("single_station"):
@@ -507,7 +539,11 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 r[BATCH]=rows[0][BATCH]
                 for guide in r.get("_standard_guide",[]):guide[BATCH]=rows[0][BATCH]
                 r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
-            out.extend(expand_standard_drafts(dense,factor,actor,spacing))
+            expanded=expand_standard_drafts(dense,factor,actor,spacing)
+            if stroke.get("hole_route"):
+                for r in expanded:
+                    r.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
+            out.extend(expanded)
     # Keep times strictly ordered after dense expansion (the actual motion
     # schedule still comes from AT2/AT4).
     offset=0.;last=None

@@ -6934,7 +6934,8 @@ class MainWindow(QMainWindow):
                 matches=len(controls)==len(source) and all(
                     np.allclose(np.asarray(r["nozzle_point_product"])*factor,p["nozzle_mm"],atol=1e-6,rtol=0) and
                     np.allclose(np.asarray(r["surface_point_product"])*factor,p["surface_mm"],atol=1e-6,rtol=0) and
-                    abs(np.dot(r["quaternion_product_xyzw"],p["quat_xyzw"]))>=1-1e-9
+                    abs(np.dot(r["quaternion_product_xyzw"],p["quat_xyzw"]))>=1-1e-9 and
+                    bool(r.get("_hole_route"))==bool(p.get("hole_route"))
                     for r,p in zip(controls,source))
                 if matches:
                     if 0<=gid-base<len(pending):consumed.add(gid-base)
@@ -8151,13 +8152,25 @@ class MainWindow(QMainWindow):
                 labels=np.asarray(self.current_stage1_result["patch_labels"],int)
                 allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
                 motion=workspace_motion_settings(self.world_robot_settings)
+                def hole_sample_validator(point,quaternion):
+                    from scipy.spatial.transform import Rotation
+                    # Collision helpers use this same mesh transform.
+                    matrix=self.viewer._interactive_spray_transform
+                    nozzle=matrix[:3,:3]@(np.asarray(point)/factor)+matrix[:3,3]
+                    direction=matrix[:3,:3]@Rotation.from_quat(quaternion).as_matrix()[:,2]
+                    direction/=np.linalg.norm(direction)
+                    _,gun=self.viewer._interactive_build_gun_visual(nozzle,direction,render=False)
+                    return (self.viewer._interactive_spray_surface is not None
+                            and not self.viewer._interactive_check_gun_collision(gun)
+                            and not self.viewer._interactive_hole_spray_plume_touches_wall(nozzle,direction))
                 self.viewer._interactive_spray_records=finish_sparse_groups(records,
                     np.asarray(self.current_mesh.vertices,float)*factor,np.asarray(self.current_mesh.faces,int),
                     labels,allowed,profile,float(self.robot_settings["waypoint_spacing_mm"]),
                     fixed_x_tilt_limit(self.robot_settings),factor,self.viewer.get_product_transform(),
                     motion["workspace_conveyor_speed_mm_s"]/1000.,
                     float(self.robot_settings["at2_min_paint_speed_mm_s"]),
-                    float(self.robot_settings["at2_max_paint_speed_mm_s"]))
+                    float(self.robot_settings["at2_max_paint_speed_mm_s"]),
+                    hole_sample_validator=hole_sample_validator)
             result = self.viewer.finish_interactive_spray_path()
         except Exception as exc:
             error=str(exc)

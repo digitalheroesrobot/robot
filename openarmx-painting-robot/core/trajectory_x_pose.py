@@ -98,14 +98,16 @@ def manual_controls(records,factor,vertices,faces,labels,allowed,profile,spacing
     for r in controls:
         stop()
         face=int(r["face_index"])
-        if not 0<=face<len(faces) or not allowed[face]:
-            raise ValueError("Manual ATX requires a real paintable CAD hit for every control.")
-        if r.get("_hole_route") or r.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
-            raise ValueError("Use automatic ATX for insertion-plane or internal bore routes.")
-        poses.append(dict(pose_id=len(poses)+1,surface_id=int(labels[face]),group_id=int(r["group_id"]),
+        hole=r.get("_hole_route") is True and face==-1
+        if not hole and (not 0<=face<len(faces) or not allowed[face]):
+            raise ValueError("Manual ATX requires a real paintable CAD hit for every exterior control.")
+        if not hole and (r.get("_hole_route") or r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"):
+            raise ValueError("Use automatic ATX for explicit internal bore surface routes.")
+        poses.append(dict(pose_id=len(poses)+1,surface_id=-1 if hole else int(labels[face]),group_id=int(r["group_id"]),
             face=face,nozzle_mm=(np.asarray(r["nozzle_point_product"],float)*factor).tolist(),
             surface_mm=(np.asarray(r["surface_point_product"],float)*factor).tolist(),
-            quat_xyzw=np.asarray(r["quaternion_product_xyzw"],float).tolist()))
+            quat_xyzw=np.asarray(r["quaternion_product_xyzw"],float).tolist(),
+            **({"hole_route":True} if hole else {})))
     validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt,stop)
     return poses
 
@@ -115,6 +117,18 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
     from core.atx_anchor_recovery import exact_anchor
     if len(poses)<2 or len({p["group_id"] for p in poses})!=1:
         raise ValueError("Manual ATX scans one drawn group at a time.")
+    if any(p.get("hole_route") is True for p in poses):
+        if not all(p.get("hole_route") is True and p["face"]==p["surface_id"]==-1 for p in poses):
+            raise ValueError("Save insertion-plane controls as their own group.")
+        for p in poses:
+            stop()
+            n=np.asarray(p["nozzle_mm"],float); h=np.asarray(p["surface_mm"],float)
+            q=np.asarray(p["quat_xyzw"],float)
+            if (n.shape!=(3,) or h.shape!=(3,) or q.shape!=(4,) or
+                    not np.isfinite(np.r_[n,h,q]).all() or abs(np.linalg.norm(q)-1)>1e-5
+                    or not np.allclose(n,h,atol=1e-6,rtol=0)):
+                raise ValueError("Invalid hole insertion-plane control.")
+        return None # No exterior surface projection; ATX still checks IK and scene collision.
     search=ConnectionSearch(vertices,faces,labels,allowed,{p["surface_id"] for p in poses},
         profile,spacing,tilt,stop)
     for p in poses:
