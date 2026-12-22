@@ -881,7 +881,7 @@ def validation_samples(plan):
 
 
 def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
-                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None, maximum_speed=None):
+                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None, maximum_speed=None, source_times=None):
     """Require ordered coverage, full pose corridor and cruise TCP speed.
 
     Match every source waypoint to a monotonically ordered sample, then validate
@@ -911,20 +911,36 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
                 (orientations[index].inv()*rotations[sample]).magnitude()<=orientation_tol)
     if not match(0,0) or not match(len(xyz)-1,len(points)-1):
         raise PlanRejected("Painting endpoints do not match selected poses")
-    for i in range(1,len(xyz)-1):
-        # First chronological local match, selecting the nearest within its
-        # contiguous matching window. Avoid searching ahead across a loop.
-        start=matched[-1]+1
-        window=[]
-        for j in range(start,len(points)-1):
-            if match(i,j):
-                window.append(j)
-            elif window:
-                break
-        if not window:
-            raise PlanRejected(f"Missing ordered source waypoint {i+1}")
-        matched.append(min(window,key=lambda j: np.linalg.norm(points[j]-xyz[i])))
-    matched.append(len(points)-1)
+    # AT4 knows the original arc-time correspondence. Prefer these distinct
+    # sampled witnesses so a nearest-match cannot consume a later, clustered
+    # waypoint. This is an alternative correspondence, not a looser tolerance.
+    if source_times is not None:
+        requested=np.asarray(source_times,float)
+        actual=np.asarray([t for t,_ in samples],float)
+        if (requested.shape!=(len(xyz),) or not np.isfinite(requested).all()
+                or np.any(np.diff(requested)<=0.)):
+            raise PlanRejected("Invalid ordered source-time correspondence")
+        indices=np.searchsorted(actual,requested)
+        if (np.all(indices<len(actual)) and indices[0]==0 and indices[-1]==len(actual)-1
+                and np.all(np.diff(indices)>0)
+                and np.allclose(actual[indices],requested,rtol=0,atol=1e-12)
+                and all(match(i,j) for i,j in enumerate(indices))):
+            matched=indices.tolist()
+    if len(matched)==1:
+        for i in range(1,len(xyz)-1):
+            # First chronological local match, selecting the nearest within its
+            # contiguous matching window. Avoid searching ahead across a loop.
+            start=matched[-1]+1
+            window=[]
+            for j in range(start,len(points)-1):
+                if match(i,j):
+                    window.append(j)
+                elif window:
+                    break
+            if not window:
+                raise PlanRejected(f"Missing ordered source waypoint {i+1}")
+            matched.append(min(window,key=lambda j: np.linalg.norm(points[j]-xyz[i])))
+        matched.append(len(points)-1)
     for i,(a,b) in enumerate(zip(matched,matched[1:])):
         edge=xyz[i+1]-xyz[i]
         norm=float(edge@edge)

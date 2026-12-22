@@ -169,6 +169,52 @@ class AT4Tests(unittest.TestCase):
         check_bounds(plan["spline"],self.model,self.limits)
         self.assertAlmostEqual(plan["spline"](.5)[0],.165,places=5)
 
+    def test_clustered_ordered_witnesses_do_not_skip_later_waypoint(self):
+        from Painting_Timing import validate_paint_geometry
+        from scipy.interpolate import BPoly,CubicSpline
+        # Greedy closest match for source 2 consumes the only sample for
+        # source 3, even though both have distinct valid time witnesses.
+        ts=np.array([0.,.006,.0065,.0115])
+        q=np.zeros((4,7)); q[:,0]=.1*ts-.00005
+        poses=np.c_[np.zeros((4,3)),np.tile([0.,0.,0.,1.],(4,1))]
+        poses[:,0]=.1*ts
+        spline=BPoly.from_power_basis(CubicSpline(ts,q,axis=0))
+        plan=dict(spline=spline,cruise_speed=.1,ramp=0.,duration=ts[-1])
+        samples=list(zip(ts,q))
+        with self.assertRaisesRegex(PlanRejected,"Missing ordered source waypoint"):
+            validate_paint_geometry(plan,self.model,poses,samples)
+        witness=[]
+        validate_paint_geometry(plan,self.model,poses,samples,source_times=ts,
+            sample_validator=lambda i,*_:witness.append(i))
+        self.assertEqual(set(witness),{0,1,2})
+        bad=poses.copy(); bad[2,1]=.01
+        with self.assertRaises(PlanRejected):
+            validate_paint_geometry(plan,self.model,bad,samples,source_times=ts)
+
+    def test_full_orientation_batch_jacobian_matches_scalar_fk(self):
+        from Compute_Backend import optimizer_fk_batch,ComputeBackend
+        from Axial_IK import AxialIK
+        axes=("0 0 1","0 1 0","1 0 0","0 1 0","0 0 1","1 0 0","0 1 0")
+        names=[f"j{i}" for i in range(7)]
+        xml="<robot name='test'>"+ "".join(
+            f"<joint name='{name}' type='revolute'><parent link='l{i}'/><child link='l{i+1}'/>"
+            f"<origin xyz='0.1 0.01 0.02'/><axis xyz='{axes[i]}'/>"
+            "<limit lower='-3' upper='3'/></joint>" for i,name in enumerate(names))+"</robot>"
+        model=AxialIK(xml,"l0","l7",names)
+        rng=np.random.default_rng(7); q=rng.uniform(-1,1,(20,7))
+        backend=ComputeBackend("cpu",log=lambda _:None)
+        p,r,jp,jr=optimizer_fk_batch(model,q,backend,full_orientation=True)
+        for i,point in enumerate(q):
+            a,b,c,d=model.fk(point)
+            np.testing.assert_allclose(p[i],a,atol=1e-12)
+            np.testing.assert_allclose(r[i],b,atol=1e-12)
+            np.testing.assert_allclose(jp[i],c,atol=1e-12)
+            eps=1e-6
+            fd=np.column_stack([((model.fk(point+eps*e)[1]-model.fk(point-eps*e)[1])/(2*eps)).ravel() for e in np.eye(7)])
+            np.testing.assert_allclose(jr[i],fd,atol=1e-8)
+        _,_,_,axis=optimizer_fk_batch(model,q,backend)
+        np.testing.assert_allclose(axis,jr.reshape(-1,3,3,7)[:,:,2,:],atol=1e-12)
+
     def test_atx_bad_duration_preserves_detailed_failure(self):
         g=self.atx_group(1,.72)
         for r in g["validated_job"]["source_records"]:

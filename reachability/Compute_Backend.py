@@ -121,7 +121,7 @@ def _prepare_batch_chain(xp, chain):
     return prepared
 
 
-def _batch_fk_prepared(xp, chain, q):
+def _batch_fk_prepared(xp, chain, q, *, full_orientation=False):
     """Batched Rodrigues FK/Jacobians for a prepared numerical chain."""
     n = len(q)
     p = xp.zeros((n, 3), dtype=q.dtype)
@@ -138,13 +138,18 @@ def _batch_fk_prepared(xp, chain, q):
             angle = q[:, index, None, None]
             r = r @ (eye + xp.sin(angle)*skew + (1.-xp.cos(angle))*skew_squared)
     jp = xp.cross(axes, p[:, None, :] - origins).transpose(0, 2, 1)
-    ja = xp.cross(axes, r[:, None, :, 2]).transpose(0, 2, 1)
+    if full_orientation:
+        # Angular derivative of each rotation-matrix column about the
+        # spatial joint axis. Flatten in row-major matrix order (9 x 7).
+        ja=xp.cross(axes[:,:,None,:],r.transpose(0,2,1)[:,None,:,:]).transpose(0,3,2,1).reshape(n,9,7)
+    else:
+        ja = xp.cross(axes, r[:, None, :, 2]).transpose(0, 2, 1)
     return p, r, jp, ja
 
 
-def _batch_fk(xp, chain, q):
+def _batch_fk(xp, chain, q, *, full_orientation=False):
     """Batched FK using the actual loaded seven-joint chain."""
-    return _batch_fk_prepared(xp, _prepare_batch_chain(xp, chain), q)
+    return _batch_fk_prepared(xp, _prepare_batch_chain(xp, chain), q, full_orientation=full_orientation)
 
 
 def damped_axial_proposals(xp, model, seeds, goals, directions, *,
@@ -325,7 +330,7 @@ class CoverageUnion:
         return result.astype(bool,copy=False)
 
 
-def optimizer_fk_batch(model, points, backend, stop=lambda:None):
+def optimizer_fk_batch(model, points, backend, stop=lambda:None, *, full_orientation=False):
     """Full FK/Jacobians for numerical proposals, never final certification.
 
     For the actual URDF AxialIK model, use the same Rodrigues chain in NumPy
@@ -339,21 +344,27 @@ def optimizer_fk_batch(model, points, backend, stop=lambda:None):
     # Do not bypass custom or overridden FK implementations.
     supported=(type(model) is AxialIK and getattr(model.fk,"__func__",None) is AxialIK.fk
                and hasattr(model,"chain"))
+    rows_orientation=9 if full_orientation else 3
+    columns=33+rows_orientation*7
     out=[]
     for start in range(0,len(q),512):
         stop()
         batch=q[start:start+512]
         def pack(xp,values):
-            p,r,jp,ja=_batch_fk(xp,model.chain,values)
-            return xp.concatenate((p,r.reshape(-1,9),jp.reshape(-1,21),ja.reshape(-1,21)),axis=1)
+            p,r,jp,ja=_batch_fk(xp,model.chain,values,full_orientation=full_orientation)
+            return xp.concatenate((p,r.reshape(-1,9),jp.reshape(-1,21),ja.reshape(-1,rows_orientation*7)),axis=1)
         def scalar():
             rows=[]
             for joints in batch:
                 stop()
                 p,r,jp,ja=model.fk(joints)
+                if full_orientation:
+                    # Custom models keep their own FK, including test models.
+                    eps=1e-6
+                    ja=np.column_stack([(model.fk(joints+eps*d)[1]-r).ravel()/eps for d in np.eye(7)])
                 rows.append(np.r_[p,r.ravel(),jp.ravel(),ja.ravel()])
             return np.asarray(rows)
-        if not supported or len(batch)<16:
+        if not supported or (len(batch)<16 and not full_orientation):
             values=scalar()
         else:
             def cpu():
@@ -363,7 +374,7 @@ def optimizer_fk_batch(model, points, backend, stop=lambda:None):
                 return result if np.isfinite(result).all() else scalar()
             values=backend.run("optimizer FK/Jacobians",cpu,lambda cp:pack(cp,cp.asarray(batch)),
                 size=len(batch),threshold=256,
-                check=lambda a:a.shape==(len(batch),54) and np.isfinite(a).all())
+                check=lambda a:a.shape==(len(batch),columns) and np.isfinite(a).all())
         out.append(values)
-    data=np.concatenate(out,axis=0) if out else np.empty((0,54))
-    return data[:,:3],data[:,3:12].reshape(-1,3,3),data[:,12:33].reshape(-1,3,7),data[:,33:].reshape(-1,3,7)
+    data=np.concatenate(out,axis=0) if out else np.empty((0,columns))
+    return data[:,:3],data[:,3:12].reshape(-1,3,3),data[:,12:33].reshape(-1,3,7),data[:,33:].reshape(-1,rows_orientation,7)

@@ -196,7 +196,7 @@ def smooth_compensated_joints(ts,q,targets,model,stop,ik,log):
         yield np.asarray(joints)
 
 
-def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, deadline):
+def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, deadline, *, source_times=None):
     """Whole-stroke cubic B-spline recovery at immutable ATX times.
 
     Uniform control knots prevent tiny waypoint intervals from amplifying IK
@@ -214,32 +214,53 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
     rotations=np.asarray([r for _,r in targets])
     duration=ts[-1]
     # Include intermediate task-space targets to avoid fitting only the knots.
-    grid=np.unique(np.r_[ts,np.linspace(0.,duration,min(1500,max(50,int(duration/.008)+1)))])
+    grid=np.unique(np.r_[ts,ts if source_times is None else source_times,
+                         np.linspace(0.,duration,min(1500,max(50,int(duration/.008)+1)))])
     target_p=np.column_stack([np.interp(grid,ts,xyz[:,j]) for j in range(3)])
     target_r=Slerp(ts,Rotation.from_matrix(rotations))(grid).as_matrix()
     seed_grid=np.column_stack([np.interp(grid,ts,seed[:,j]) for j in range(7)])
-    counts=list(dict.fromkeys(min(100,max(4,int(np.ceil(duration/step))+3))
-                              for step in (.12,.06,.035)))
+    counts=list(dict.fromkeys(min(130,max(4,int(np.ceil(duration/step))+3))
+                              for step in (.12,.08,.055,.035,.025)))
+    # Original guide times may include tightly clustered waypoints. They stay
+    # in the fit and the certificate, but not in the spline breakpoints.
+    anchors=np.searchsorted(grid,ts if source_times is None else source_times)
+    weights=np.ones(len(grid))
+    weights[anchors]=2.
+    weights[[0,-1]]=5.
+    prior=None
     low=model.lower+1e-8; high=model.upper-1e-8
-    for count in counts:
+    for stage,count in enumerate(counts):
         stop()
         if time.monotonic()>=deadline: return
-        knots=np.r_[[0.]*4,np.linspace(0.,duration,count-2)[1:-1],[duration]*4]
+        breaks=np.linspace(0.,duration,count-2)
+        if prior is not None:
+            # Allocate additional knots toward the remaining pose error, with
+            # a uniform baseline that prevents near-zero knot intervals.
+            p,r,_,_=optimizer_fk_batch(model,prior(grid),backend,stop)
+            error=np.linalg.norm(p-target_p,axis=1)/.0002+np.linalg.norm((r-target_r).reshape(-1,9),axis=1)/.002
+            weights=np.maximum(weights,np.clip(error,1.,5.))
+            weights[[0,-1]]=max(5.,weights[0],weights[-1])
+            density=1.+np.minimum(error,8.)
+            integrated=np.r_[0.,np.cumsum(np.diff(grid)*(density[1:]+density[:-1])*.5)]
+            if integrated[-1]>0.:
+                adaptive=np.interp(np.linspace(0.,integrated[-1],len(breaks)),integrated,grid)
+                breaks=.6*breaks+.4*adaptive
+        knots=np.r_[[0.]*4,breaks[1:-1],[duration]*4]
         basis=BSpline(knots,np.eye(count),3)
         B=basis(grid); sparse=csr_matrix(B)
         rows=np.repeat(np.arange(len(grid)),np.diff(sparse.indptr))
-        dynamic_grid=np.unique(np.r_[grid,np.linspace(0.,duration,count*5)])
+        dynamic_grid=np.unique(np.r_[grid,breaks,(breaks[1:]+breaks[:-1])*.5,np.linspace(0.,duration,count*5)])
         derivatives=[]
-        for order,limit,weight in zip((1,2,3),limits,(40.,65.,25.)):
+        for order,limit,weight in zip((1,2,3),limits,(80.,150.,60.)):
             if not np.isfinite(limit).any(): continue
             D=basis(dynamic_grid,order)
             scale=np.tile(np.where(np.isfinite(limit),limit,np.inf),len(dynamic_grid))
             J=kron(csr_matrix(D),eye(7),format="csr")
             derivatives.append((D,scale,J,weight))
-        initial=np.clip(np.linalg.lstsq(B,seed_grid,rcond=None)[0],low,high)
+        initial=np.clip(np.linalg.lstsq(B,seed_grid if prior is None else prior(grid),rcond=None)[0],low,high)
         Jref=kron(sparse,eye(7),format="csr")*.03
-        cache={}
-        trial_deadline=min(deadline,time.monotonic()+max(4.,(deadline-time.monotonic())/max(1,len(counts)-counts.index(count))))
+        cache={}; best={}
+        trial_deadline=min(deadline,time.monotonic()+max(5.,(deadline-time.monotonic())/max(1,len(counts)-stage)))
         def evaluate(flat):
             stop()
             if time.monotonic()>trial_deadline:
@@ -249,36 +270,42 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
             c=flat.reshape(count,7); q=B@c
             # GPU/NumPy batched FK for proposals. Full orientation Jacobian
             # includes axial roll, unlike the axial IK recovery kernel.
-            p,r,jp,_=optimizer_fk_batch(model,q,backend,stop)
-            delta=1e-6
-            shifted=q[:,None,:]+delta*np.eye(7)[None,:,:]
-            _,rr,_,_=optimizer_fk_batch(model,shifted.reshape(-1,7),backend,stop)
-            jr=((rr.reshape(-1,7,3,3)-r[:,None,:,:])/delta).reshape(-1,7,9).transpose(0,2,1)
-            local=np.concatenate((jp/.00005,jr/.001),axis=1)
+            p,r,jp,jr=optimizer_fk_batch(model,q,backend,stop,full_orientation=True)
+            local=np.concatenate((jp/.00005,jr/.001),axis=1)*weights[:,None,None]
             blocks=local[rows]*sparse.data[:,None,None]
             Jpose=bsr_matrix((blocks,sparse.indices,sparse.indptr),
                              shape=(len(grid)*12,count*7)).tocsr()
-            pose=np.column_stack(((p-target_p)/.00005,(r-target_r).reshape(-1,9)/.001))
+            pose=np.column_stack(((p-target_p)/.00005,(r-target_r).reshape(-1,9)/.001))*weights[:,None]
             residual=[pose.ravel()]; jac=[Jpose]
             for D,scale,J,weight in derivatives:
                 ratio=(D@c).ravel()/scale
-                residual.append(weight*np.sign(ratio)*np.maximum(np.abs(ratio)-.85,0.))
-                jac.append(J.multiply((weight*(np.abs(ratio)>.85)/scale)[:,None]))
+                residual.append(weight*np.sign(ratio)*np.maximum(np.abs(ratio)-.92,0.))
+                jac.append(J.multiply((weight*(np.abs(ratio)>.92)/scale)[:,None]))
                 # Mild preference for slow-changing redundant joints.
                 residual.append(.08*ratio); jac.append(J.multiply((.08/scale)[:,None]))
             residual.append(((q-seed_grid)*.03).ravel()); jac.append(Jref)
             cache.update(x=flat.copy(),res=np.concatenate(residual),jac=vstack(jac,format="csr"))
+            cost=float(cache["res"]@cache["res"])
+            if cost<best.get("cost",np.inf):
+                best.update(x=flat.copy(),cost=cost)
             return cache["res"],cache["jac"]
         log(f"[AT4 SMOOTH] global fixed-time spline: {count} control points ({backend.name})")
         try:
             fit=least_squares(lambda z:evaluate(z)[0],initial.ravel(),jac=lambda z:evaluate(z)[1],
-                bounds=(np.tile(low,count),np.tile(high,count)),max_nfev=80,
-                ftol=1e-7,xtol=1e-8,gtol=1e-7)
+                bounds=(np.tile(low,count),np.tile(high,count)),max_nfev=120,
+                ftol=1e-8,xtol=1e-9,gtol=1e-8)
             coeff=fit.x.reshape(count,7)
         except TimeoutError:
-            if "x" not in cache: continue
-            coeff=cache["x"].reshape(count,7)
+            if "x" not in best: continue
+            coeff=best["x"].reshape(count,7)
         curve=BSpline(knots,coeff,3)
+        prior=curve
+        p,r,_,_=optimizer_fk_batch(model,curve(grid[anchors]),backend,stop)
+        position_error=np.linalg.norm(p-target_p[anchors],axis=1)
+        worst=int(np.argmax(position_error))
+        angle_error=Rotation.from_matrix(target_r[anchors].transpose(0,2,1)@r).magnitude()
+        log(f"[AT4 SMOOTH] source error: max {position_error[worst]*1000:.4f} mm "
+            f"at waypoint {worst+1}; max orientation {np.degrees(angle_error).max():.4f} deg")
         # Preserve the exact cubic on its own regular knot intervals. All
         # original source times are separately included in dense validation.
         # Do not subdivide into nearly coincident source-time polynomial
@@ -292,13 +319,15 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
     ts=np.asarray(ref["times"])
     def certify(spline):
         check_bounds(spline,model,limits)
-        plan=dict(ref,spline=spline,times=spline.x,positions=spline(spline.x),_at4_source_times=ts)
+        plan=dict(ref,spline=spline,times=spline.x,positions=spline(spline.x),
+                  _at4_source_times=np.unique(np.r_[ts,ref.get("_at4_ordered_source_times",[])]))
         samples=[(float(t),np.r_[spline(t),t]) for t in sample_times(plan,np.linalg.norm(velocity))]
         def source_validator(i,alpha,q,p,r):
             check(i,alpha,q[:-1],p,r)
         relative=dict(plan,spline=RelativeSpline(spline))
         validate_paint_geometry(relative,RelativeModel(model,offset,velocity),poses,samples,
-            sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"))
+            sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
+            source_times=ref.get("_at4_ordered_source_times"))
         if candidate_validator is not None:
             candidate_validator(plan)
         return plan
@@ -350,14 +379,15 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 # whole-stroke curve before retrying individual projections.
                 if any(e.startswith(("Position limit","Velocity limit","Acceleration limit","Jerk limit"))
                        for e in errors):
-                    if optimization_deadline is None: optimization_deadline=time.monotonic()+30.
+                    if optimization_deadline is None: optimization_deadline=time.monotonic()+60.
                     global_seed=stationary if reverse and ratios[edge,joint]>2. else q
                     for spline in optimize_fixed_time_spline(ts,targets,global_seed,model,limits,stop,log,
-                                                           optimization_deadline):
+                                                           optimization_deadline,source_times=ref.get("_at4_ordered_source_times")):
                         try:
                             return certify(spline)
                         except PlanRejected as exc:
                             errors.append(str(exc))
+                            log(f"[AT4 SMOOTH] global candidate rejected: {exc}")
                 # The painting parameters never change. Only redundant joint
                 # configurations are smoothed and exactly reprojected.
                 for candidate in smooth_compensated_joints(ts,q,targets,model,stop,ik,log):
@@ -372,9 +402,9 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         except PlanRejected as exc:
             errors.append(str(exc))
             if ref.get("_at4_pose_proposal") and str(exc).startswith("Moving pose IK failed"):
-                if optimization_deadline is None: optimization_deadline=time.monotonic()+30.
+                if optimization_deadline is None: optimization_deadline=time.monotonic()+60.
                 for spline in optimize_fixed_time_spline(ts,targets,stationary,model,limits,stop,log,
-                                                       optimization_deadline):
+                                                       optimization_deadline,source_times=ref.get("_at4_ordered_source_times")):
                     try:
                         return certify(spline)
                     except PlanRejected as rejected:
@@ -453,7 +483,8 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
     spline=BPoly.from_power_basis(CubicSpline(ts,seed,axis=0,bc_type="natural"))
     return dict(times=ts,positions=seed,spline=spline,duration=duration,
                 paint=True,cruise_speed=speed,ramp=0.,speed_profile="ATX_FIXED_CRUISE",
-                _at4_reference_fk=list(zip(xyz,rotations)),_at4_pose_proposal=True)
+                _at4_reference_fk=list(zip(xyz,rotations)),_at4_pose_proposal=True,
+                _at4_ordered_source_times=u*duration)
 
 
 def _settings_values(settings):
