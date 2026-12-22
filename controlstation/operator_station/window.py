@@ -49,6 +49,7 @@ class ViewPane(QFrame):
 
 class OperatorHMI(QMainWindow):
     page_selected = Signal(str)
+    product_selected = Signal(object)
     retry_environment = Signal()
     MENU = (("REAL", "📷"), ("SIMULATION", "🎮"), ("ANALYSIS", "📊"),
             ("ADMIN", "🛠️"), ("GUIDE", "📘"))
@@ -402,6 +403,8 @@ class OperatorHMI(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.selected_product = dialog.selected_product_data()
             self.object_button.setText(self.selected_product["name"])
+            # Notify the visualization service after the dialog has validated all product files.
+            self.product_selected.emit(self.selected_product)
 
     def set_environment_widget(self, widget):
         self._environment_widget = widget
