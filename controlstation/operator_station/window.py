@@ -65,6 +65,7 @@ class OperatorHMI(QMainWindow):
     page_selected = Signal(str)
     product_selected = Signal(object)
     start_requested = Signal(object)
+    stop_requested = Signal()
     reset_requested = Signal()
     retry_environment = Signal()
     MENU = (("REAL", "📷"), ("SIMULATION", "🎮"), ("ANALYSIS", "📊"),
@@ -76,6 +77,7 @@ class OperatorHMI(QMainWindow):
         self.setMinimumSize(1280, 720)
         self.selected_product = ""
         self._environment_ready = False
+        self._operation_state = "READY"
         self.active_page = "REAL"
         self.expanded_view = None
         self._shutdown_callback = None
@@ -222,6 +224,7 @@ class OperatorHMI(QMainWindow):
             self.control_buttons.append(button)
         self.start_button, self.stop_button, self.reset_button = self.control_buttons
         self.start_button.clicked.connect(lambda: self.start_requested.emit(self.selected_product))
+        self.stop_button.clicked.connect(self.stop_requested.emit)
         self.reset_button.clicked.connect(self.reset_requested.emit)
         controls.addStretch()
         center_layout.addLayout(controls)
@@ -465,39 +468,63 @@ class OperatorHMI(QMainWindow):
         self.trajectory_pane.retry_container.setVisible(bool(retry) and not show_rviz)
 
     def _refresh_start_enabled(self):
-        if hasattr(self, "start_button"):
-            has_product = bool(self.selected_product)
-            ready = has_product and self._environment_ready
-            self.start_button.setEnabled(ready)
-            self.reset_button.setEnabled(ready)
-            if not has_product:
-                reason = "DISABLED: Select a product first."
-            elif not self._environment_ready:
-                reason = "DISABLED: Waiting for active robot MoveIt nodes to be ready."
-            else:
-                reason = "READY: Selected product trajectories are available."
-            self.start_button.setToolTip(reason)
-            self.reset_button.setToolTip(reason)
+        if not hasattr(self, "start_button"):
+            return
+        has_product = isinstance(self.selected_product, dict) and bool(self.selected_product)
+        environment_ready = has_product and self._environment_ready
+        state = self._operation_state
 
-    def set_trajectory_process_state(self, state, message=""):
-        if str(state).upper() == "RUNNING":
-            self.start_button.setText("RUNNING...")
-            self.start_button.setEnabled(False)
-        else:
-            self.start_button.setText("START")
-            self._refresh_start_enabled()
-        if message:
-            self.start_button.setToolTip(message)
+        self.start_button.setEnabled(environment_ready and state == "READY")
+        self.stop_button.setEnabled(state == "RUNNING")
+        self.reset_button.setEnabled(state in ("STOPPED", "RESET_FAILED"))
 
-    def set_reset_process_state(self, state, message=""):
-        if str(state).upper() == "RUNNING":
+        self.start_button.setText("START")
+        self.stop_button.setText("STOPPING..." if state == "STOPPING" else "STOP")
+        if state == "RESETTING":
             self.reset_button.setText("RESETTING...")
-            self.reset_button.setEnabled(False)
+        elif state == "RESET_FAILED":
+            self.reset_button.setText("RETRY RESET")
         else:
             self.reset_button.setText("RESET")
-            self._refresh_start_enabled()
+
+        if not has_product:
+            start_reason = "Select a product first."
+        elif not self._environment_ready:
+            start_reason = "Waiting for active robot MoveIt nodes to be ready."
+        elif state != "READY":
+            start_reason = f"START is locked while the operation state is {state}."
+        else:
+            start_reason = "Ready to start painting."
+        self.start_button.setToolTip(start_reason)
+        self.stop_button.setToolTip(
+            "Request a controlled stop of active robot motion." if state == "RUNNING"
+            else "STOP is available only while START is active."
+        )
+        self.reset_button.setToolTip(
+            "Return all active robots to HOME." if state in ("STOPPED", "RESET_FAILED")
+            else "RESET is available only after STOP has completed."
+        )
+
+    def set_operation_state(self, state, message=""):
+        normalized = str(state).upper()
+        if normalized in (
+            "READY", "RUNNING", "STOPPING", "STOPPED",
+            "STOP_FAILED", "RESETTING", "RESET_FAILED",
+        ):
+            self._operation_state = normalized
+        self._refresh_start_enabled()
         if message:
-            self.reset_button.setToolTip(message)
+            self.start_button.setToolTip(message)
+            if self._operation_state in ("STOPPING", "STOP_FAILED", "STOPPED"):
+                self.stop_button.setToolTip(message)
+            if self._operation_state in ("RESETTING", "RESET_FAILED"):
+                self.reset_button.setToolTip(message)
+
+    def set_trajectory_process_state(self, state, message=""):
+        self.set_operation_state(state, message)
+
+    def set_reset_process_state(self, state, message=""):
+        self.set_operation_state(state, message)
 
     def _select_page(self, page):
         self.active_page = page
