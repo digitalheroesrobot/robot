@@ -26,6 +26,7 @@ CAN_RESPONSE_IDS = {
 }
 FEEDBACK_TIMEOUT = 0.35
 POLL_INTERVAL = 0.025
+FAKE_HARDWARE_RECHECK_INTERVAL = 2.0
 
 
 class RobotStatusMonitor(QThread):
@@ -326,6 +327,7 @@ class RobotStatusMonitor(QThread):
     def run(self):
         last_mode = None
         fake_hardware = {}
+        fake_hardware_checked_at = {}
         try:
             while not self._stop_event.is_set():
                 with self._lock:
@@ -334,6 +336,7 @@ class RobotStatusMonitor(QThread):
 
                 if mode != last_mode:
                     fake_hardware = {}
+                    fake_hardware_checked_at = {}
                     last_mode = mode
 
                 if mode != "REAL" or not ready:
@@ -349,11 +352,24 @@ class RobotStatusMonitor(QThread):
                     for robot in (1, 2, 3):
                         if self._stop_event.is_set():
                             break
-                        if robot not in fake_hardware:
+                        checked_at = fake_hardware_checked_at.get(robot)
+                        if (
+                            robot not in fake_hardware
+                            or (
+                                fake_hardware[robot] is None
+                                and (
+                                    checked_at is None
+                                    or now - checked_at >= FAKE_HARDWARE_RECHECK_INTERVAL
+                                )
+                            )
+                        ):
                             fake_hardware[robot] = self._is_fake_hardware(robot)
+                            fake_hardware_checked_at[robot] = now
 
                         if fake_hardware[robot] is True:
                             self._emit_status(robot, "unknown", "SIMULATED")
+                        elif fake_hardware[robot] is None:
+                            self._emit_status(robot, "unknown", "STATUS UNKNOWN")
                         elif (
                             self._has_fresh_can_feedback(robot, now)
                             and self._has_fresh_joint_state(robot, now)
