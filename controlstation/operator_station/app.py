@@ -12,6 +12,7 @@ from .services.robot_status_monitor import RobotStatusMonitor
 from .widgets.rviz_embed import RvizRenderPanelWidget
 from .services.trajectory_visualization import TrajectoryVisualizationManager
 from .services.csv_json_trajectory_manager import CsvJsonTrajectoryManager
+from .services.megapose_pose_receiver import MegaPosePoseReceiver
 
 
 def main():
@@ -87,6 +88,24 @@ def main():
     window.product_selected.connect(visualization.load_product)
 
     trajectory_runner = CsvJsonTrajectoryManager(window)
+
+    # Fake-input-only MegaPose receiver; the Control Station camera module stays untouched.
+    megapose_receiver = MegaPosePoseReceiver(window)
+    megapose_receiver.status_changed.connect(window.megapose_view.setText)
+
+    def show_fake_megapose_pose(pose):
+        window.megapose_view.setText(
+            "FAKE MEGAPOSE INPUT\\n"
+            f"OBJECT ID: {pose['object_id']}\\n"
+            f"POSITION: X {pose['x']:.3f}  Y {pose['y']:.3f}  Z {pose['z']:.3f} m\\n"
+            f"RPY: {pose['roll']:.1f}  {pose['pitch']:.1f}  {pose['yaw']:.1f} deg\\n"
+            f"VELOCITY X: {pose['velocity'][0]:.3f} m/s\\n"
+            f"SEQUENCE: {pose['sequence']}"
+        )
+
+    megapose_receiver.pose_updated.connect(show_fake_megapose_pose)
+    megapose_receiver.start()
+    app.aboutToQuit.connect(megapose_receiver.stop)
 
     def on_trajectory_process_state(state, message):
         window.set_trajectory_process_state(state, message)
