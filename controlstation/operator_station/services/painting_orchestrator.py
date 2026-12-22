@@ -80,7 +80,7 @@ class PaintingOrchestrator(QObject):
             return
         try:
             object_id = int(pose["object_id"])
-            entry_x = float(pose["x"])
+            entry_x = float(pose.get("entry_x", pose["x"]))
             velocity = tuple(float(value) for value in pose["velocity"])
             entry_time = float(pose["monotonic_timestamp"])
             velocity_valid = pose.get("velocity_valid") is True
@@ -149,6 +149,14 @@ class PaintingOrchestrator(QObject):
         if self._current[robot] is not None or not self._queues[robot]:
             return
         task = self._queues[robot].popleft()
+        if time.monotonic() >= task["arrival_time"]:
+            self._write_log(
+                "ROBOT_TASK_MISSED_START_X",
+                f"object_id={task['object_id']} robot={robot} "
+                f"target_x={task['start_x']:.6f}; object already reached/passed target"
+            )
+            self._start_next(robot)
+            return
         task_id = f"{task['object_id']}_{task['sequence']}_{robot}"
         ready_file = self.IPC_DIR / f"{task_id}.ready"
         trigger_file = self.IPC_DIR / f"{task_id}.trigger"
@@ -216,10 +224,22 @@ class PaintingOrchestrator(QObject):
                 self._current[robot] = None
                 self._start_next(robot)
                 continue
-            if current["triggered"] or not current["ready_file"].is_file():
+            if current["triggered"] or current.get("missed"):
                 continue
             task = current["task"]
             if time.monotonic() < task["arrival_time"]:
+                continue
+            if not current["ready_file"].is_file():
+                current["missed"] = True
+                try:
+                    os.killpg(process.pid, 15)
+                except OSError:
+                    process.terminate()
+                self._write_log(
+                    "ROBOT_NOT_READY_AT_START_X",
+                    f"object_id={task['object_id']} robot={robot} "
+                    f"target_x={task['start_x']:.6f}; controller was still planning/approaching"
+                )
                 continue
             try:
                 current["trigger_file"].write_text(
