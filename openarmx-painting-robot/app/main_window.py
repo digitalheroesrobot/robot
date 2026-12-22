@@ -721,6 +721,7 @@ class MainWindow(QMainWindow):
                     and state["robot"] == self.selected_robot
                     and state["settings"] == self._conveyor_motion_settings_snapshot()
                     and state["tilt_setting"] == fixed_x_tilt_limit(self.robot_settings)
+                    and all(r.get("_repeat_count", 1) == 1 for r in self.viewer._interactive_spray_records)
                     and fixed_x_route_signature(self.viewer._interactive_spray_records) == state["signature"]
                     and np.allclose(self._get_selected_robot_product_transform(), state["transform"], atol=1e-9, rtol=0))
             except (ValueError, TypeError, KeyError, RuntimeError, np.linalg.LinAlgError):
@@ -5467,8 +5468,8 @@ class MainWindow(QMainWindow):
 
         fixed_x_max_tilt_deg = 10.
         if fixed_x:
-            # Analyze each original group exactly once. Repeat metadata is
-            # expanded only at export; legacy explicit OFF rows remain blocked.
+            # Repeats are materialized before solving, not at joint export.
+            # Legacy explicit OFF rows remain blocked.
             from core.conveyor_group_report import fixed_x_repeat_groups
             try:
                 fixed_x_repeat_groups(records)
@@ -5477,8 +5478,6 @@ class MainWindow(QMainWindow):
             except ValueError as exc:
                 QMessageBox.warning(self, "Analyse trajectory 2", str(exc))
                 return
-            for record in records:
-                record["_repeat_count"]=1
             # A legacy/mixed pose-only CSV or edited route can lack hole
             # provenance. Do not infer hole method from a short gap alone.
             # Confirm whole groups on the analysis copy only, so cancellation
@@ -5549,6 +5548,27 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 QMessageBox.warning(self,"Analyse Trajectory 3",str(exc))
                 return
+        if fixed_x:
+            from core.trajectory_repeats import materialize_repeats
+            try:
+                records, repeated = materialize_repeats(records)
+                if repeated:
+                    editor_records, _ = materialize_repeats(self.viewer._interactive_spray_records)
+            except (ValueError, TypeError, KeyError) as exc:
+                QMessageBox.warning(self, "Analyse trajectory 2", str(exc))
+                return
+            if repeated:
+                # Commit the expanded Cartesian route before capturing the
+                # analysis snapshot. Never repeat the solved joint path later.
+                self.viewer._interactive_spray_records = editor_records
+                self.viewer._interactive_route_control_groups = {}
+                self.viewer._interactive_pending_control_group_ids = set()
+                self.viewer._interactive_selected_control_group_id = None
+                self.viewer._interactive_recorded_replay_timing = None
+                self.viewer.clear_transfer_previews(render=False)
+                self.viewer._refresh_interactive_recorded_path_actor()
+                self._refresh_recorded_spray_path_panel()
+                self.status_bar.showMessage("Repeat rounds expanded into one continuous IK route per group.")
         self._confirmed_x_export_state=None
         self._confirmed_x_grouped_running=grouped_x
         self._confirmed_x_search_running=search_x
@@ -5622,6 +5642,10 @@ class MainWindow(QMainWindow):
         self._reachability_log_view.appendPlainText(
             f"[CONTROL STATION] Starting {robot_name.upper()} left-arm reachability analysis..."
         )
+        if fixed_x and repeated:
+            for gid, (rounds, count) in repeated.items():
+                self._reachability_log_view.appendPlainText(
+                    f"[REPEAT] Group {gid}: {rounds} rounds, {count} source waypoints; one continuous stroke.")
         self._reachability_log_dialog.show()
         self._reachability_log_dialog.raise_()
         self._reachability_log_dialog.activateWindow()
@@ -5838,6 +5862,20 @@ class MainWindow(QMainWindow):
             self._reachability_robot_name_snapshot = None
             self._finish_operation_ui(False)
             QMessageBox.information(self, "Analyse trajectory 2", "Analysis stopped. No waypoints were changed or removed.")
+            return
+
+        from core.trajectory_repeats import repeat_sections_complete
+        if not repeat_sections_complete(current_records, result.get("painting_plan")):
+            self._fixed_x_export_state = None
+            self._reachability_input_snapshot = None
+            self._reachability_transform_snapshot = None
+            self._reachability_robot_transform_snapshot = None
+            self._reachability_robot_name_snapshot = None
+            self._finish_operation_ui(False)
+            message = ("Repeated stroke did not pass as one continuous analysed section. "
+                       "All rounds retained for reanalysis; no validated joint export.")
+            self._append_reachability_log(message)
+            QMessageBox.warning(self, "Analyse trajectory 2", message)
             return
 
         # Apply on a copy, so malformed results never partially edit the route.
@@ -7339,6 +7377,7 @@ class MainWindow(QMainWindow):
                 "distance_mm": distance_mm,
                 "duration_s": distance_mm / effective_speed,
                 "atx_speed":atx_speed,
+                "materialized_repeat_count": max(int(r.get("_materialized_repeat_count", 1)) for r in group_records),
                 "repeat_count": max(
                     1,
                     int(group_records[0].get("_repeat_count", 1)),
@@ -7391,7 +7430,7 @@ class MainWindow(QMainWindow):
         self.recorded_spray_path_empty_label.setVisible(not metrics)
         list_widget.setVisible(bool(metrics))
         self.recorded_spray_path_total_label.setText(total_text)
-        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"],m["surface_group_ids"],m.get("atx_speed"))
+        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"],m["materialized_repeat_count"],m["surface_group_ids"],m.get("atx_speed"))
                         for m in metrics)
         if signature==getattr(self,"_recorded_spray_panel_signature",None) and list_widget.count()==len(metrics):
             return
@@ -7468,12 +7507,17 @@ class MainWindow(QMainWindow):
                 repeat_label.setObjectName("SprayGroupMetric")
                 repeat_spin = QSpinBox()
                 repeat_spin.setRange(1, 99)
-                repeat_spin.setValue(int(metric.get("repeat_count", 1)))
+                baked = int(metric.get("materialized_repeat_count", 1))
+                repeat_spin.setValue(baked if baked > 1 else int(metric.get("repeat_count", 1)))
+                repeat_spin.setEnabled(baked == 1)
+                if baked > 1:
+                    repeat_label.setText("ROUNDS")
                 repeat_spin.setFixedWidth(62)
                 repeat_spin.setToolTip(
-                    "Number of passes. Closed paths repeat in the same direction; "
-                    "open paths alternate forward and reverse. Analyse Trajectory 2 reuses the "
-                    "analysed geometry for each pass; live preflight checks each repeat."
+                    "All rounds are already part of the waypoint route. Regenerate the original group to change the count."
+                    if baked > 1 else
+                    "Set passes before AT2/AT3. All rounds are expanded and solved together; "
+                    "closed paths keep direction, open paths alternate direction."
                 )
                 repeat_spin.valueChanged.connect(
                     lambda value, gid=int(metric["group_id"]):
@@ -7535,7 +7579,7 @@ class MainWindow(QMainWindow):
         self._on_recorded_spray_group_selected(list_widget.currentItem())
 
     def _set_recorded_spray_group_repeat_count(self, group_id, repeat_count):
-        """Store a per-group CSV repeat count without duplicating editor records."""
+        """Set the number of passes to materialize at the next AT2/AT3 run."""
         if self._recorded_spray_list_updating or self._operation_running:
             return
         try:
@@ -7550,13 +7594,17 @@ class MainWindow(QMainWindow):
             record_group_id = int(
                 record.get("group_id", int(record.get("stroke_id", 0)) + 1)
             )
-            if record_group_id == group_id:
-                record["_repeat_count"] = repeat_count
-                changed = True
+            if record_group_id == group_id and int(record.get("_materialized_repeat_count", 1)) == 1:
+                if record.get("_repeat_count", 1) != repeat_count:
+                    record["_repeat_count"] = repeat_count
+                    changed = True
         if changed:
+            self._fixed_x_export_state = None
+            self._confirmed_x_export_state = None
+            self._conveyor_export_state = None
             self._refresh_recorded_spray_path_panel()
             self.status_bar.showMessage(
-                f"SPRAY GROUP {group_id} REPEAT COUNT: {repeat_count}"
+                f"SPRAY GROUP {group_id} REPEAT COUNT: {repeat_count} · RUN AT2 AGAIN"
             )
 
     def _confirm_delete_recorded_spray_group(self, group_id):
