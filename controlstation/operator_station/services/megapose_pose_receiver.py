@@ -2,6 +2,7 @@
 """Fake-input-only receiver for the Operator Station MegaPose pose bridge."""
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -61,7 +62,7 @@ class MegaPosePoseReceiver(QObject):
             velocity = [float(value) for value in pose["velocity"]]
             if len(quaternion) != 4 or len(velocity) != 3:
                 raise ValueError("Quaternion or velocity has an invalid length.")
-            if not all(__import__("math").isfinite(value)
+            if not all(math.isfinite(value)
                        for value in numeric_values + quaternion + velocity):
                 raise ValueError("Pose record contains non-finite values.")
 
