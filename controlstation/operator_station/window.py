@@ -473,7 +473,7 @@ class OperatorHMI(QMainWindow):
             if not has_product:
                 reason = "DISABLED: Select a product first."
             elif not self._environment_ready:
-                reason = "DISABLED: Waiting for all robot MoveIt nodes to be ready."
+                reason = "DISABLED: Waiting for active robot MoveIt nodes to be ready."
             else:
                 reason = "READY: Selected product trajectories are available."
             self.start_button.setToolTip(reason)
