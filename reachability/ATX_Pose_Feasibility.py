@@ -54,7 +54,7 @@ def _job(task):
     return _solve(_MODEL, task)
 
 
-def _fast_batch(model, tasks, scene, pool, workers, stop):
+def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False):
     """Same ordered seeds/admission as V1, but stop solving a pose upon PASS.
 
     Each pose is independent; a round may solve/check multiple poses against
@@ -86,8 +86,13 @@ def _fast_batch(model, tasks, scene, pool, workers, stop):
                     indices.append(i);verified.append(value)
         if verified:
             joints=[v["joints_rad"] for v in verified]
-            valid_many=getattr(scene,"valid_many",None)
-            valid=valid_many(joints) if valid_many is not None else [scene.valid(q) for q in joints]
+            if hole_ik_only:
+                # Exact CPU FK and joint bounds already checked above.
+                # These candidates are provisional, not collision PASS.
+                valid=[True]*len(joints)
+            else:
+                valid_many=getattr(scene,"valid_many",None)
+                valid=valid_many(joints) if valid_many is not None else [scene.valid(q) for q in joints]
             if len(valid)!=len(verified):raise RuntimeError("Incomplete ATX collision batch")
             for i,value,ok in zip(indices,verified,valid):
                 stop()
@@ -206,15 +211,32 @@ def intervals(grid, passed):
     return [[float(grid[run[0]]), float(grid[run[-1]])] for run in out]
 
 
+def validate_hole_ik_only(poses):
+    """The opt-in is exclusive to explicitly marked manual insertion planes."""
+    if not poses or len({p.get("group_id") for p in poses})!=1:
+        raise ValueError("Provisional Hole ATX requires one explicit insertion-plane group")
+    for p in poses:
+        n=np.asarray(p.get("nozzle_mm"),float)
+        h=np.asarray(p.get("surface_mm"),float)
+        q=np.asarray(p.get("quat_xyzw"),float)
+        if (p.get("hole_route") is not True or p.get("face")!=-1 or p.get("surface_id")!=-1
+                or n.shape!=(3,) or h.shape!=(3,) or q.shape!=(4,)
+                or not np.isfinite(np.r_[n,h,q]).all()
+                or not np.allclose(n,h,atol=1e-6,rtol=0)
+                or abs(np.linalg.norm(q)-1)>1e-5):
+            raise ValueError("Provisional Hole ATX cannot include ordinary CAD poses")
+
+
 def scan(model, poses, product, robot, lo, hi, step, scene, *,
          workers=4, backend=None, stop=lambda: None, progress=print,
-         budget_s=240., envelope=True, engine="v2"):
+         budget_s=240., envelope=True, engine="v2", hole_ik_only=False):
     """Rank full grid by conservative reach support; exact IK + scene for samples.
     
     Search best envelope stations first, then every other potentially reachable
     station in both directions. A time budget never declares untested poses bad.
     """
     if engine not in ("v1","v2"):raise ValueError("Unknown ATX engine")
+    if hole_ik_only:validate_hole_ik_only(poses)
     start = time.monotonic()
     grid = x_grid(lo, hi, step)
     if not poses:
@@ -266,6 +288,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     backend = backend or get_backend()
     workers = max(1,min(int(workers),8,os.cpu_count() or 1))
     progress(f"[ATX {engine.upper()}] {len(poses)} sparse poses; {len(grid)} configured X samples; {workers} CPU IK workers; {backend.name} optional seeds")
+    if hole_ik_only:progress("[ATX HOLE] Provisional IK only; no collision service or X scene placement. Full collision validation required at AT2.")
     records = {i:dict(index=i,x_m=float(grid[i]),reach_bound_count=0,checked_ids=[],solutions=[],unresolved_ids=[])
                for i,score in enumerate(scores) if not score}
     passed = [[] for _ in poses]
@@ -290,7 +313,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             ids=np.array([i for i in ids if int(i) not in already],dtype=int)
             if not len(ids): continue
             transform = product.copy(); transform[0,3]=x
-            scene.place(inv@transform)
+            if not hole_ik_only:scene.place(inv@transform)
             # Work in bounded chunks: CPU workers never access ROS; all scene
             # checks happen in the parent under the same verified placement.
             chunk_size=(128 if backend.cp is not None else max(16,workers*4)) if engine=="v2" else max(8,workers*2)
@@ -314,7 +337,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                         stop()
                         if time.monotonic()-start >= budget_s:break
                         part=chunk[begin:begin+cpu_chunks]
-                        values=_fast_batch(model,tasks[begin:begin+cpu_chunks],scene,pool,workers,stop)
+                        values=_fast_batch(model,tasks[begin:begin+cpu_chunks],scene,pool,workers,stop,hole_ik_only=hole_ik_only)
                         for i,value in zip(part,values):
                             i=int(i)
                             entry["checked_ids"].append(i)
@@ -333,7 +356,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 def admit(i,candidates,p,r):
                     for candidate in candidates:
                         verified=_checked(model,candidate["joints_rad"],p,r)
-                        if verified is not None and scene.valid(verified["joints_rad"]):
+                        if verified is not None and (hole_ik_only or scene.valid(verified["joints_rad"])):
                             entry["solutions"].append(dict(pose_index=i,**verified))
                             passed[i].append(idx); hints[i]=np.asarray(verified["joints_rad"])
                             return True
@@ -350,10 +373,11 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                     i=int(chunk[j]); entry["checked_ids"].append(i)
                     if not admit(i,candidates,positions[j],rs[j]):
                         entry["unresolved_ids"].append(i)
-            scene.verify()
+            if not hole_ik_only:scene.verify()
             ranked[idx]=len(entry["solutions"])*entry["reach_bound_count"]/max(1,len(entry["checked_ids"]))
             progress(f"[ATX] {'Coarse probe' if probe else 'Detailed scan'} X={x:.6f} m: "
-                     f"{len(entry['solutions'])}/{len(entry['checked_ids'])} checked poses passed; "
+                     f"{len(entry['solutions'])}/{len(entry['checked_ids'])} checked poses "+
+                     ("IK-provisional; " if hole_ik_only else "passed; ")+
                      f"{len(records)}/{len(grid)} stations screened; {time.monotonic()-start:.1f}s")
     except CollisionServiceInterrupted as exc:
         # No placement change after an unconfirmed collision batch. Preserve
@@ -377,7 +401,8 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     complete_stations=[s for s in stations if len(s["checked_ids"])==s["reach_bound_count"]]
     max_pass=max((len(s["solutions"]) for s in complete_stations),default=0)
     zone=intervals(grid,[s["index"] for s in complete_stations if max_pass and len(s["solutions"])>=.8*max_pass])
-    return dict(status="ATX_POSE_FEASIBILITY_ONLY",executable=False,best_zone_sampled_m=zone,
+    return dict(status="ATX_HOLE_IK_PROVISIONAL" if hole_ik_only else "ATX_POSE_FEASIBILITY_ONLY",
+        **({"collision_validation":"DEFERRED_TO_AT2"} if hole_ik_only else {}),executable=False,best_zone_sampled_m=zone,
         poses=poses,world_x_m=grid.tolist(),reach_bound_counts=scores,stations=stations,
         reach_bound_x_m=[[float(a-1e-8),float(b+1e-8)] if ok else None
                          for a,b,ok in zip(lower,upper,eligible)],
@@ -386,7 +411,9 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         sampled_intervals=[intervals(grid,p) for p in passed],
         backend=backend.name,gpu_batches=backend.gpu_calls,workers=workers,
         elapsed_s=time.monotonic()-start,joint_names=JOINTS,
-        note="Independent axial pose and collision checks only. Unresolved is not proof of infeasibility. No motion or coating coverage certified.")
+        note=("Provisional independent axial IK and joint bounds only; collision validation deferred to AT2. " 
+              if hole_ik_only else "Independent axial pose and collision checks only. ")+
+             "Unresolved is not proof of infeasibility. No motion or coating coverage certified.")
 
 
 def main():
@@ -395,6 +422,9 @@ def main():
     parser.add_argument("output",type=Path); parser.add_argument("stop",type=Path)
     args=parser.parse_args()
     request=json.loads(args.request.read_text())
+    hole_ik_only=request.get("hole_ik_only",False)
+    if type(hole_ik_only) is not bool:raise ValueError("Invalid Hole ATX mode")
+    if hole_ik_only:validate_hole_ik_only(request["poses"])
     engine=os.environ.get("OPENARMX_ATX_ENGINE","v2").lower()
     if engine not in ("v1","v2"):raise ValueError("OPENARMX_ATX_ENGINE must be v1 or v2")
     import rclpy
@@ -411,25 +441,27 @@ def main():
         with np.load(args.mesh,allow_pickle=False) as mesh:
             session=scene_type(node,mesh["vertices"]/1000.,mesh["faces"],np.linalg.inv(robot)@product)
         model=AxialIK(session.read_description("move_group"),"openarmx_body_link0","openarmx_left_hand_tcp",JOINTS)
-        client=node.create_client(GetStateValidity,"/check_state_validity")
-        def make_request(q):
-            req=GetStateValidity.Request()
-            req.robot_state=copy.deepcopy(session.original.robot_state)
-            req.robot_state.is_diff=False
-            js=req.robot_state.joint_state
-            positions=list(js.position)
-            for name,value in zip(JOINTS,q): positions[list(js.name).index(name)]=float(value)
-            js.position=positions
-            req.group_name=""
-            return req
-        def valid(q):
-            return bool(session.call(client,make_request(q)).valid)
-        session.valid=valid
-        if engine=="v2":
-            session.valid_many=lambda qs:collision_requests(node,session,client,make_request,qs,stop,progress=lambda s:print(s,flush=True))
+        if not hole_ik_only:
+            client=node.create_client(GetStateValidity,"/check_state_validity")
+            def make_request(q):
+                req=GetStateValidity.Request()
+                req.robot_state=copy.deepcopy(session.original.robot_state)
+                req.robot_state.is_diff=False
+                js=req.robot_state.joint_state
+                positions=list(js.position)
+                for name,value in zip(JOINTS,q): positions[list(js.name).index(name)]=float(value)
+                js.position=positions
+                req.group_name=""
+                return req
+            def valid(q):
+                return bool(session.call(client,make_request(q)).valid)
+            session.valid=valid
+            if engine=="v2":
+                session.valid_many=lambda qs:collision_requests(node,session,client,make_request,qs,stop,progress=lambda s:print(s,flush=True))
         result=scan(model,request["poses"],product,robot,request["lo"],request["hi"],request["step"],
                     session,workers=request["workers"],stop=stop,progress=lambda s:print(s,flush=True),
-                    budget_s=request.get("budget_s",240.),engine=engine)
+                    budget_s=request.get("budget_s",240.),engine=engine,hole_ik_only=hole_ik_only)
+        if hole_ik_only:session.verify_fake()
     finally:
         try:
             if session is not None: session.restore()

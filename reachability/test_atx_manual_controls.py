@@ -60,6 +60,7 @@ class ManualTests(unittest.TestCase):
                     selected_surface_ids=[-1],surface_groups={"-1":1},surface_methods={"-1":"auto"})
     def test_hole_without_cad_hit_and_finish(self):
         c=self.hole_catalogue()
+        c.update(status="ATX_HOLE_IK_PROVISIONAL",collision_validation="DEFERRED_TO_AT2")
         route=select_sampled_groups(c)["groups"][0]
         sig=context_signature(*self.mesh,self.profile,5.,45.)
         records=sparse_group_records(route,1.,np.eye(4),150.,sig)
@@ -73,6 +74,7 @@ class ManualTests(unittest.TestCase):
         dense=finish(lambda p,q:calls.append(p) or True)
         self.assertEqual(len(dense),13)
         self.assertEqual(len(calls),len(dense))
+        self.assertTrue(all(r["_atx_collision_deferred"] for r in dense))
         self.assertTrue(all(r["_hole_route"] and r["face_index"]==-1 and
             r["surface_point_source"]=="HOLE_INSERTION_PLANE" for r in dense))
     def test_hole_cannot_bridge_failed_controls(self):
@@ -101,6 +103,14 @@ class ManualTests(unittest.TestCase):
             st["solutions"].append(dict(st["solutions"][0],pose_index=1))
         loaded=case.load()
         self.assertTrue(loaded["poses"][0]["hole_route"])
+        r.update(status="ATX_HOLE_IK_PROVISIONAL",collision_validation="DEFERRED_TO_AT2")
+        loaded=case.load()
+        route=select_sampled_groups(loaded)["groups"][0]
+        self.assertEqual(route["collision_validation"],"DEFERRED_TO_AT2")
+        self.assertFalse(loaded["executable"])
+        r.pop("collision_validation")
+        with self.assertRaises(ValueError):case.load()
+        r["collision_validation"]="DEFERRED_TO_AT2"
         self.assertFalse(loaded["executable"])
         r["poses"][0].pop("hole_route")
         with self.assertRaises(ValueError):case.load()

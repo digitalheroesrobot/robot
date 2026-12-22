@@ -65,7 +65,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         invalid("Use the ATX pose JSON export. CSV contains passed rows only and cannot reconstruct the scan.")
     with open(path,encoding="utf-8") as f:
         result=json.load(f,parse_constant=lambda s:invalid("Non-finite ATX JSON value: "+s))
-    _require(isinstance(result,dict) and result.get("status")=="ATX_POSE_FEASIBILITY_ONLY"
+    _require(isinstance(result,dict) and result.get("status") in ("ATX_POSE_FEASIBILITY_ONLY","ATX_HOLE_IK_PROVISIONAL")
         and result.get("executable") is False,"Not an independent ATX pose catalogue")
     _require(result.get("joint_names")==JOINT_NAMES,"Not a Robot 1 left-arm ATX catalogue")
     grid=_grid(motion)
@@ -84,6 +84,11 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     _require(n>0,"ATX contains no sparse poses")
     selected=result["selected_surface_ids"]
     hole=result.get("manual_controls") is True and selected==[-1] and all(p.get("hole_route") is True for p in poses)
+    provisional=result["status"]=="ATX_HOLE_IK_PROVISIONAL"
+    _require((not provisional or hole) and
+             (result.get("collision_validation")=="DEFERRED_TO_AT2" if provisional else
+              result.get("collision_validation") is None),
+             "Invalid provisional Hole ATX provenance")
     _require(isinstance(selected,list) and selected and all(type(p) is int and (p>=0 or hole and p==-1) for p in selected)
         and len(set(selected))==len(selected),"Invalid selected surface IDs")
     _require(hole or set(selected)<=set(np.asarray(labels)[np.asarray(allowed,bool)].tolist()),

@@ -202,6 +202,43 @@ class TestATX(unittest.TestCase):
         self.assertEqual(sum(len(x["solutions"]) for x in result["stations"]),1)
         self.assertEqual(result["sampled_intervals"],[[[scene.verified[0],scene.verified[0]]]])
 
+    def test_hole_ik_only_never_calls_collision_or_mutates_scene(self):
+        from types import SimpleNamespace as NS
+        class NoScene(Scene):
+            def place(self,m):raise AssertionError("no X scene writes in hole ATX")
+            def verify(self):raise AssertionError("no per-station scene checks")
+            def valid(self,q):raise AssertionError("collision must wait for AT2")
+            def valid_many(self,qs):raise AssertionError("collision must wait for AT2")
+        controls=[dict(pose(y),hole_route=True,face=-1,surface_id=-1,group_id=1,
+                       surface_mm=[0.,float(y),0.]) for y in (0,300)]
+        results=[]
+        for engine in ("v1","v2"):
+            result=scan(SimModel(),controls,np.eye(4),np.eye(4),0.,1.5,.5,NoScene(),
+                workers=1,backend=ComputeBackend("cpu",log=lambda _:None),envelope=False,
+                progress=lambda _:None,engine=engine,hole_ik_only=True)
+            self.assertEqual(result["status"],"ATX_HOLE_IK_PROVISIONAL")
+            self.assertEqual(result["collision_validation"],"DEFERRED_TO_AT2")
+            self.assertFalse(result["executable"])
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["sampled_intervals"],[[[0.,1.]],[[0.,1.]]])
+            results.append(result)
+        self.assertEqual(results[0]["stations"],results[1]["stations"])
+        def gpu(model,positions,rotations,seeds,backend,stop):
+            return np.column_stack((positions,np.zeros((len(positions),4))))
+        with patch("ATX_Pose_Feasibility.axial_gpu_seed_batch",side_effect=gpu):
+            r=scan(SimModel(),controls,np.eye(4),np.eye(4),0.,1.,.5,NoScene(),
+                workers=1,backend=NS(cp=object(),name="GPU",gpu_calls=1),envelope=False,
+                progress=lambda _:None,hole_ik_only=True)
+        self.assertEqual(r["sampled_intervals"],[[[0.,1.]],[[0.,1.]]])
+
+    def test_hole_ik_only_rejects_unmarked_or_mixed_controls(self):
+        valid=dict(pose(0),hole_route=True,face=-1,surface_id=-1,group_id=1,
+                   surface_mm=[0.,0.,0.])
+        for bad in (pose(0),dict(valid,face=0),dict(valid,surface_mm=[0.,0.,50.])):
+            with self.assertRaises(ValueError):
+                scan(SimModel(),[valid,bad],np.eye(4),np.eye(4),0.,1.,.5,Scene(),
+                    workers=1,envelope=False,progress=lambda _:None,hole_ik_only=True)
+
     def test_fast_scene_keeps_original_runtime_and_fingerprint_checks(self):
         from ATX_Pose_Feasibility import _fast_scene_class
         from AT3_Scene import Session

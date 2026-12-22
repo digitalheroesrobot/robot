@@ -12,7 +12,7 @@ class GroupPlot(QWidget):
 
     def __init__(self,parent=None):
         super().__init__(parent)
-        self.rows=[]; self.grid=np.array([]); self.selected=0
+        self.rows=[]; self.grid=np.array([]); self.selected=0; self.provisional=False
         self.setMinimumHeight(240)
         self.setMouseTracking(True)
 
@@ -63,7 +63,7 @@ class GroupPlot(QWidget):
                 previous=None
                 continue
             complete=row["state"]=="complete"
-            color=QColor("#35b798" if complete else "#efad45")
+            color=QColor(("#70a5ff" if self.provisional else "#35b798") if complete else "#efad45")
             if complete and previous is not None:
                 p.setPen(QPen(color,1.4)); p.drawLine(previous,pt)
             previous=pt if complete else None
@@ -90,7 +90,7 @@ class GroupPlot(QWidget):
             QToolTip.hideText(); return
         r=self.rows[i]
         QToolTip.showText(event.globalPosition().toPoint(),
-            f"X = {r['x_m']:.6f} m\n{r['passed']}/{r['total']} confirmed ({r['percent']:.1f}%)\n"
+            f"X = {r['x_m']:.6f} m\n{r['passed']}/{r['total']} {'IK-provisional' if self.provisional else 'confirmed'} ({r['percent']:.1f}%)\n"
             f"{r['unresolved']} unresolved · {r['outside_bound']} outside reach bound\n"
             f"{r['unknown']} not checked · {r['state']}",self)
 
@@ -111,10 +111,12 @@ class ATXGroupGraph(QWidget):
 
     def __init__(self,result,parent=None,*,availability=None):
         super().__init__(parent)
+        self.provisional=result.get("status")=="ATX_HOLE_IK_PROVISIONAL"
+        self.label="IK-provisional" if self.provisional else "confirmed"
         self.data=group_availability(result) if availability is None else availability
         layout=QVBoxLayout(self)
         self.overview=QTableWidget(len(self.data),4)
-        self.overview.setHorizontalHeaderLabels(["Group","Best confirmed","Best sampled X (m)","All generated poses passed at X (m)"])
+        self.overview.setHorizontalHeaderLabels(["Group","Best "+self.label,"Best sampled X (m)","All poses IK-provisional at X (m)" if self.provisional else "All generated poses passed at X (m)"])
         self.overview.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.overview.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.overview.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -138,8 +140,12 @@ class ATXGroupGraph(QWidget):
             "Green: all candidate poses checked (outside-bound poses counted separately). "
             "Amber ring: partial result, confirmed lower bound. Blank: untested. "
             "Lines connect adjacent tested samples only; no continuous motion is certified.")
+        if self.provisional:
+            legend.setText("PROVISIONAL IK-only availability — collision checks deferred to AT2. "
+                "Blue: all candidate poses accounted for. Amber: partial scan. Blank: untested. "
+                "No continuous motion or collision safety certified.")
         legend.setWordWrap(True); layout.addWidget(legend)
-        self.plot=GroupPlot(); layout.addWidget(self.plot,1)
+        self.plot=GroupPlot(); self.plot.provisional=self.provisional; layout.addWidget(self.plot,1)
         self.detail=QLabel(); self.detail.setWordWrap(True)
         controls=QHBoxLayout(); controls.addWidget(self.detail,1)
         button=QPushButton("Show selected X in 3D"); button.clicked.connect(lambda _checked=False:self.show_3d.emit())
@@ -160,9 +166,9 @@ class ATXGroupGraph(QWidget):
             self.summary.setText(f"Group {self.groups.currentData()}: no geometry-checked sparse poses generated."+warning)
             self.detail.setText("No independently available pose can be reported for this group.")
             return
-        self.summary.setText(f"Group {self.groups.currentData()}: best confirmed {info['best_pass_count']}/{info['total']} · "
+        self.summary.setText(f"Group {self.groups.currentData()}: best {self.label} {info['best_pass_count']}/{info['total']} · "
             f"{info['complete_positions']}/{len(info['rows'])} X samples fully accounted for.\n"
-            f"All generated poses independently passed at sampled X: {_ranges_text(info['fully_available_x_m'])}"+warning)
+            f"All generated poses {self.label} at sampled X: {_ranges_text(info['fully_available_x_m'])}"+warning)
         self.set_station(self.plot.selected)
 
     def set_station(self,index):
@@ -170,5 +176,5 @@ class ATXGroupGraph(QWidget):
         info=self.data.get(self.groups.currentData())
         if info and 0<=index<len(info["rows"]):
             r=info["rows"][index]
-            self.detail.setText(f"Selected X {r['x_m']:.6f} m: {r['passed']}/{r['total']} confirmed, "
+            self.detail.setText(f"Selected X {r['x_m']:.6f} m: {r['passed']}/{r['total']} {self.label}, "
                 f"{r['unresolved']} unresolved, {r['outside_bound']} outside bound, {r['unknown']} untested.")

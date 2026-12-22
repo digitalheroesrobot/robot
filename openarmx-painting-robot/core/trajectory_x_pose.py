@@ -160,14 +160,15 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     progress_callback(f"[ATX] {'Manual' if manual_records is not None else 'Standard'} waypoints prepared ({len(poses)}); automatically starting independent X analysis.")
     stop()
     directory=Path(directory)
-    request=dict(product=np.asarray(product).tolist(),robot=np.asarray(robot).tolist(),poses=poses,
+    hole_ik_only=manual_records is not None and all(p.get("hole_route") is True for p in poses)
+    request=dict(hole_ik_only=hole_ik_only,product=np.asarray(product).tolist(),robot=np.asarray(robot).tolist(),poses=poses,
         lo=float(motion["workspace_x_min_m"]),hi=float(motion["workspace_x_max_m"]),
         step=float(motion["workspace_x_resolution_mm"])/1000.,
         workers=min(8,max(1,int(os.environ.get("OPENARMX_ATX_WORKERS","4")))),
         budget_s=float(os.environ.get("OPENARMX_ATX_BUDGET_S","240")))
     if not np.isfinite(request["budget_s"]) or request["budget_s"]<=0:
         raise ValueError("ATX budget must be a positive finite number of seconds")
-    progress_callback(f"[ATX] {len(poses)} sparse CAD controls; no trajectory interpolation")
+    progress_callback(f"[ATX] {len(poses)} sparse {'hole insertion-plane' if hole_ik_only else 'CAD'} controls; no trajectory interpolation")
     with tempfile.TemporaryDirectory(prefix="robot1_atx_") as tmp:
         root=Path(tmp)
         req=root/"request.json"; mesh=root/"mesh.npz"; output=root/"result.json"; cancel=root/"stop"
@@ -197,6 +198,8 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
             if proc.returncode or not output.is_file():
                 raise RuntimeError("ATX failed; no feasibility result:\n"+"".join(tail[-20:]))
         result=json.loads(output.read_text(encoding="utf-8"))
+    if hole_ik_only and (result.get("status")!="ATX_HOLE_IK_PROVISIONAL" or result.get("collision_validation")!="DEFERRED_TO_AT2"):
+        raise RuntimeError("Hole ATX worker did not identify provisional IK results; update both application and reachability scripts.")
     result["geometry_rejections"]=rejected
     result["selected_surface_ids"]=list(map(int,selected))
     result["selected_group_ids"]=sorted({int(surface_groups[p]) for p in selected})
@@ -206,7 +209,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     result["robot_world_transform"]=request["robot"]
     result["control_generation"]="Standard geometry and coverage repair; sparse control scan"
     if manual_records is not None:
-        result["control_generation"]="Manual CAD controls"
+        result["control_generation"]="Manual hole insertion-plane controls" if hole_ik_only else "Manual CAD controls"
         result["manual_controls"]=True
     if standard_geometry:
         result["_standard_geometry"]=standard_geometry[0]

@@ -215,6 +215,7 @@ def select_sampled_groups(catalogue, *, availability=None):
     geometry=catalogue.get("_standard_geometry")
     for route in ready:
         if catalogue.get("manual_controls") is True:route["manual_controls"]=True
+        if catalogue.get("status")=="ATX_HOLE_IK_PROVISIONAL":route["collision_validation"]="DEFERRED_TO_AT2"
         if geometry is not None:
             # Private, locally checked standard guides. Do not export as IK
             # results or accept guides from loaded JSON.
@@ -243,6 +244,7 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
         row["_atx_sparse_control_id"]=p["pose_id"]
         if p.get("hole_route") is True:
             row.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
+            if route.get("collision_validation")=="DEFERRED_TO_AT2":row["_atx_collision_deferred"]=True
     records[0]["_atx_sparse_route"]=dict(route,context_signature=signature)
     return records
 
@@ -543,6 +545,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             if stroke.get("hole_route"):
                 for r in expanded:
                     r.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
+                    if route.get("collision_validation")=="DEFERRED_TO_AT2":r["_atx_collision_deferred"]=True
             out.extend(expanded)
     # Keep times strictly ordered after dense expansion (the actual motion
     # schedule still comes from AT2/AT4).

@@ -17,6 +17,8 @@ class ATXPoseReport(QDialog):
     def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None,availability=None):
         super().__init__(parent)
         self.result=result
+        self.provisional=result.get("status")=="ATX_HOLE_IK_PROVISIONAL"
+        self.pass_label="IK-provisional" if self.provisional else "passed"
         self.selected_routes=[]
         self.finish_requested=False
         self.routes=(prepared or {}).get("groups",[])
@@ -24,15 +26,18 @@ class ATXPoseReport(QDialog):
         self.route_plot=None; self.plot=None
         self._station_drawn=None; self._route_drawn=None; self._closing=False
         self.vertices=vertices; self.faces=faces; self.product=product; self.camera=camera
-        self.setWindowTitle("Robot 1 — Analyse Trajectory X (independent poses)")
+        self.setWindowTitle("Robot 1 — Analyse Trajectory X ("+("Hole IK only — PROVISIONAL" if self.provisional else "independent poses")+")")
         self.resize(1100,780)
         layout=QVBoxLayout(self)
         grid=result["world_x_m"]
         best=result["best_x_m"]
         headline=QLabel(f"World X {grid[0]:.3f}–{grid[-1]:.3f} m · {len(result['poses'])} sparse controls · "
-            + (f"Best tested X {best:.4f} m: {result['best_pass_count']} passed" if best is not None else "No passed poses")
-            + f" · {'Full sampled scan' if result['complete'] else 'PARTIAL scan (budget)'} · {result['elapsed_s']:.1f}s")
+            + (f"Best tested X {best:.4f} m: {result['best_pass_count']} {self.pass_label}" if best is not None else f"No {self.pass_label} poses")
+            + f" · {'Full sampled scan' if result['complete'] else 'PARTIAL scan'} · {result['elapsed_s']:.1f}s")
         headline.setWordWrap(True); layout.addWidget(headline)
+        if result.get("interruption_reason"):
+            warning=QLabel("Scan interrupted: "+str(result["interruption_reason"]))
+            warning.setWordWrap(True);layout.addWidget(warning)
         zones=result.get("best_zone_sampled_m",[])
         zone=QLabel("High-count sampled X bands (at least 80% of best fully checked station): "
             + (", ".join(f"{a:.4f}–{b:.4f} m" for a,b in zones) if zones else "None fully checked"))
@@ -40,9 +45,13 @@ class ATXPoseReport(QDialog):
         note=QLabel("Green: pose + live collision check passed. Orange: attempted, unresolved. "
             "Grey: not checked or outside conservative reach bound. No connecting lines, motion, acceleration, "
             "painting speed or coating coverage certification. This report cannot be executed.")
+        if self.provisional:
+            note.setText("PROVISIONAL HOLE MODE — Blue: IK/FK and joint bounds passed only. "
+                "Robot collision checking was NOT performed. AT2 must validate the entire route. "
+                "Orange: unresolved. Grey: not checked/outside bound. Not executable.")
         if result.get("loaded_from_file"):
             note.setText("LOADED HISTORICAL ATX RESULT — no IK or collision scan was rerun. "
-                "Saved pass counts are historical planning hints; live validation is required for any motion. "
+                "Saved counts are historical planning hints; live validation is required for any motion. "
                 +note.text())
         missing=surfaces_without_sparse_controls(result)
         if missing:
@@ -53,7 +62,7 @@ class ATXPoseReport(QDialog):
         self.stations={s["index"]:s for s in result["stations"]}
         for i,x in enumerate(grid):
             s=self.stations.get(i)
-            desc=f"{len(s['solutions'])}/{len(result['poses'])} passed" if s else "untested"
+            desc=f"{len(s['solutions'])}/{len(result['poses'])} {self.pass_label}" if s else "untested"
             self.station.addItem(f"X={x:.5f} m · {desc}",i)
         layout.addWidget(self.station)
         self.tabs=QTabWidget(self); layout.addWidget(self.tabs,1)
@@ -82,7 +91,7 @@ class ATXPoseReport(QDialog):
             route_layout.addWidget(self.route_choice)
             self.route_info=QLabel(); self.route_info.setWordWrap(True); route_layout.addWidget(self.route_info)
             self.route_view=route_view; self.route_layout=route_layout
-            self.tabs.addTab(route_view,"Available sparse groups")
+            self.tabs.addTab(route_view,"Provisional sparse groups" if self.provisional else "Available sparse groups")
             self.route_choice.currentIndexChanged.connect(self.draw_route)
         controls=QHBoxLayout()
         if self.routes:
@@ -145,6 +154,8 @@ class ATXPoseReport(QDialog):
             "Sparse controls only; speed and length calculated on Finish Spray Path.\n"+
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
+        if self.provisional:
+            self.route_info.setText(self.route_info.text()+"\nPROVISIONAL: full robot collision checks required at AT2.")
         if route.get("single_station"):
             self.route_info.setText(self.route_info.text()+
                 "\nTerminal single X: configured minimum speed on Finish. "
@@ -188,7 +199,7 @@ class ATXPoseReport(QDialog):
         s=self.stations.get(i,{})
         passed={r["pose_index"] for r in s.get("solutions",[])}
         attempted=set(s.get("checked_ids",[]))
-        self.info.setText(f"{len(passed)} passed · {len(attempted-passed)} unresolved · "
+        self.info.setText(f"{len(passed)} {self.pass_label} · {len(attempted-passed)} unresolved · "
             f"{len(self.result['poses'])-len(attempted)} not IK-checked · "
             f"reach upper bound {self.result['reach_bound_counts'][i]}")
         matrix=self.product.copy(); matrix[0,3]=x
@@ -197,7 +208,7 @@ class ATXPoseReport(QDialog):
         mesh=pv.PolyData(points,np.c_[np.full(len(self.faces),3),self.faces].ravel())
         self.plot.add_mesh(mesh,color="#8796a5",opacity=.65,render=False)
         nozzle=preview_world_points([p["nozzle_mm"] for p in self.result["poses"]],matrix)
-        for ids,color in ((passed,"#26d97b"),(attempted-passed,"#efad45"),
+        for ids,color in ((passed,"#70a5ff" if self.provisional else "#26d97b"),(attempted-passed,"#efad45"),
                           (set(range(len(nozzle)))-attempted,"#9ca3af")):
             if ids:
                 self.plot.add_points(nozzle[sorted(ids)],color=color,point_size=10,render_points_as_spheres=True,render=False)
@@ -228,6 +239,6 @@ class ATXPoseReport(QDialog):
                 for station in self.result["stations"]:
                     for row in station["solutions"]:
                         p=self.result["poses"][row["pose_index"]]
-                        writer.writerow(["ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
+                        writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
                             station["x_m"],*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"]])
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
