@@ -39,6 +39,9 @@ class TrajectoryVisualizationManager(QObject):
         (0.80, 0.20, 1.00),
     )
     MESH_SCALE = 0.001
+    PRODUCT_TF_FRAME = "operator_station_workpiece"
+    INITIAL_PRODUCT_POSITION = (0.590, 0.005, 1.200)
+    INITIAL_PRODUCT_RPY = (126.2, 17.0, 107.0)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -47,6 +50,10 @@ class TrajectoryVisualizationManager(QObject):
         self._executor = None
         self._thread = None
         self._publish_timer = None
+        self._pose_timer = None
+        self._tf_broadcaster = None
+        self._transform_stamped_type = None
+        self._product_pose = None
         self._publishers = {}
         self._marker_type = None
         self._marker_array_type = None
@@ -71,7 +78,8 @@ class TrajectoryVisualizationManager(QObject):
             from rclpy.context import Context
             from rclpy.executors import SingleThreadedExecutor
             from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-            from geometry_msgs.msg import Point
+            from geometry_msgs.msg import Point, TransformStamped
+            from tf2_ros import TransformBroadcaster
             from visualization_msgs.msg import Marker, MarkerArray
 
             context = Context()
@@ -100,9 +108,13 @@ class TrajectoryVisualizationManager(QObject):
             self._marker_type = Marker
             self._marker_array_type = MarkerArray
             self._point_type = Point
+            self._transform_stamped_type = TransformStamped
+            self._tf_broadcaster = TransformBroadcaster(node)
 
-            # Re-publish periodically so RViz also receives data when it starts later.
-            self._publish_timer = node.create_timer(0.05, self._publish_all)
+            # Marker data is static; TF carries the frequently changing product pose.
+            # A slow marker refresh also covers RViz subscribers that start later.
+            self._publish_timer = node.create_timer(1.0, self._publish_all)
+            self._pose_timer = node.create_timer(0.05, self._publish_product_transform)
             self._thread = threading.Thread(
                 target=executor.spin,
                 name="operator-station-visualization",
@@ -141,6 +153,10 @@ class TrajectoryVisualizationManager(QObject):
 
             with self._lock:
                 self._selected_product_name = name
+                self._product_pose = (
+                    self.INITIAL_PRODUCT_POSITION,
+                    self._quaternion_from_rpy(*self.INITIAL_PRODUCT_RPY),
+                )
                 self._product_marker = self._make_product_marker(mesh_path)
                 self._trajectory_markers = {
                     robot: self._make_trajectory_markers(robot, points_by_robot[robot])
@@ -175,14 +191,7 @@ class TrajectoryVisualizationManager(QObject):
             if self._product_marker is None:
                 self.error.emit("Select a product before updating its pose.")
                 return False
-            marker = self._product_marker
-            marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = xyz
-            (
-                marker.pose.orientation.x,
-                marker.pose.orientation.y,
-                marker.pose.orientation.z,
-                marker.pose.orientation.w,
-            ) = quaternion
+            self._product_pose = (xyz, quaternion)
         return True
 
     def clear(self):
@@ -258,7 +267,8 @@ class TrajectoryVisualizationManager(QObject):
     def _make_product_marker(self, mesh_path):
         """Create one World-frame mesh marker; RViz resolves the STL resource."""
         marker = self._marker_type()
-        marker.header.frame_id = "world"
+        marker.header.frame_id = self.PRODUCT_TF_FRAME
+        marker.frame_locked = True
         marker.ns = "operator_station_product"
         marker.id = 0
         marker.type = self._marker_type.MESH_RESOURCE
@@ -359,6 +369,29 @@ class TrajectoryVisualizationManager(QObject):
 
         return markers
 
+    def _publish_product_transform(self):
+        """Broadcast the moving product frame without reloading its STL marker."""
+        if self._node is None or self._tf_broadcaster is None:
+            return
+        with self._lock:
+            if self._product_pose is None:
+                return
+            position, quaternion = self._product_pose
+            transform = self._transform_stamped_type()
+            transform.header.stamp = self._node.get_clock().now().to_msg()
+            transform.header.frame_id = "world"
+            transform.child_frame_id = self.PRODUCT_TF_FRAME
+            transform.transform.translation.x = position[0]
+            transform.transform.translation.y = position[1]
+            transform.transform.translation.z = position[2]
+            (
+                transform.transform.rotation.x,
+                transform.transform.rotation.y,
+                transform.transform.rotation.z,
+                transform.transform.rotation.w,
+            ) = quaternion
+            self._tf_broadcaster.sendTransform(transform)
+
     def _publish_all(self):
         """Publish cached markers; the timer also serves late-starting RViz subscribers."""
         if self._node is None:
@@ -388,6 +421,9 @@ class TrajectoryVisualizationManager(QObject):
         if self._publish_timer is not None:
             self._publish_timer.cancel()
             self._publish_timer = None
+        if self._pose_timer is not None:
+            self._pose_timer.cancel()
+            self._pose_timer = None
         if self._executor is not None:
             try:
                 self._executor.shutdown(timeout_sec=2.0)
@@ -408,6 +444,9 @@ class TrajectoryVisualizationManager(QObject):
                 pass
 
         self._publishers = {}
+        self._tf_broadcaster = None
+        self._transform_stamped_type = None
+        self._product_pose = None
         self._executor = None
         self._node = None
         self._thread = None
