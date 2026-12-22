@@ -68,7 +68,7 @@ class TrajectoryVisualizationManager(QObject):
         self._trajectory_markers = {robot: [] for robot in ACTIVE_ROBOTS}
         self._clear_pending = {robot: False for robot in ACTIVE_ROBOTS}
         self._selected_product_name = None
-        self._last_megapose_x_by_object = {}
+        self._last_megapose_sample_by_object = {}
         self._conveyor_motion_active = False
         self._conveyor_motion_x = None
         self._conveyor_motion_y = None
@@ -169,7 +169,7 @@ class TrajectoryVisualizationManager(QObject):
                     self.INITIAL_PRODUCT_POSITION,
                     self._quaternion_from_rpy(*self.INITIAL_PRODUCT_RPY),
                 )
-                self._last_megapose_x_by_object.clear()
+                self._last_megapose_sample_by_object.clear()
                 self._conveyor_motion_active = False
                 self._conveyor_motion_x = None
                 self._conveyor_motion_last_time = None
@@ -236,19 +236,31 @@ class TrajectoryVisualizationManager(QObject):
         with self._lock:
             if self._product_marker is None:
                 return False
-            previous_x = self._last_megapose_x_by_object.get(object_id)
-            self._last_megapose_x_by_object[object_id] = x
-            if previous_x is None or not (previous_x < MEGAPOSE_ENTRY_X <= x):
+            previous_sample = self._last_megapose_sample_by_object.get(object_id)
+            self._last_megapose_sample_by_object[object_id] = {
+                "x": x, "monotonic_timestamp": observed_time,
+            }
+            if previous_sample is None:
+                return True
+            previous_x = previous_sample["x"]
+            if not (previous_x < MEGAPOSE_ENTRY_X <= x):
                 return True
 
+            crossing_fraction = (
+                (MEGAPOSE_ENTRY_X - previous_x) / (x - previous_x)
+            )
+            crossing_time = previous_sample["monotonic_timestamp"] + (
+                crossing_fraction * (observed_time - previous_sample["monotonic_timestamp"])
+            )
             entry_event = dict(pose)
             entry_event["object_id"] = object_id
-            entry_event["x"] = x
+            entry_event["x"] = MEGAPOSE_ENTRY_X
             entry_event["entry_x"] = MEGAPOSE_ENTRY_X
             entry_event["observed_x"] = x
             entry_event["velocity"] = velocity
             entry_event["velocity_valid"] = velocity_valid
-            entry_event["monotonic_timestamp"] = observed_time
+            entry_event["monotonic_timestamp"] = crossing_time
+            entry_event["entry_timestamp"] = crossing_time
 
             self._product_pose = ((MEGAPOSE_ENTRY_X, y, z), quaternion)
             self._conveyor_motion_x = MEGAPOSE_ENTRY_X
@@ -275,7 +287,7 @@ class TrajectoryVisualizationManager(QObject):
             self._product_pose = None
             self._trajectory_markers = {robot: [] for robot in ACTIVE_ROBOTS}
             self._selected_product_name = None
-            self._last_megapose_x_by_object.clear()
+            self._last_megapose_sample_by_object.clear()
             self._conveyor_motion_active = False
             self._conveyor_motion_last_time = None
             self._conveyor_velocity_x = None
