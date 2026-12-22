@@ -1595,6 +1595,21 @@ class OpenArmXCSVTcpJsonPath(Node):
             )
             return False
 
+        try:
+            with open(self.trigger_file, 'r', encoding='utf-8') as stream:
+                trigger_message = stream.read().strip()
+        except OSError as error:
+            self._emit_status('JOB_EXECUTION_FAILED', f'Could not read paint trigger: {error}')
+            return False
+
+        if trigger_message.startswith('ABORT:'):
+            self._emit_status(
+                'JOB_EXECUTION_FAILED',
+                trigger_message
+            )
+            self.get_logger().warning(trigger_message)
+            return False
+
         self._emit_status(
             'PAINT_START_TRIGGERED',
             'The object reached its configured robot start X; painting may begin.'
