@@ -173,6 +173,7 @@ class TrajectoryVisualizationManager(QObject):
                 self._conveyor_motion_active = False
                 self._conveyor_motion_x = None
                 self._conveyor_motion_last_time = None
+                self._conveyor_velocity_x = None
                 self._product_marker = self._make_product_marker(mesh_path)
                 self._trajectory_markers = {
                     robot: self._make_trajectory_markers(robot, points_by_robot[robot])
