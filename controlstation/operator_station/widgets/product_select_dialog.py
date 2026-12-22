@@ -1,6 +1,8 @@
 """Product selection dialog and STL preview widgets."""
 
 from PySide6.QtCore import Qt, QEvent
+
+from ..config import ACTIVE_ROBOTS
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
@@ -333,7 +335,8 @@ class ObjectSelectDialog(QDialog):
             QMessageBox.warning(self,"PRODUCT SELECT","Select a product first.")
             return
         paths=self.products[self.selected_product]
-        missing=[str(paths[k]) for k in ("csv1","csv2","csv3","json1","json2","json3") if not paths[k].is_file()]
+        required_files = [f"{kind}{robot}" for robot in ACTIVE_ROBOTS for kind in ("csv", "json")]
+        missing=[str(paths[k]) for k in required_files if not paths[k].is_file()]
         if missing:
             QMessageBox.critical(self,"PRODUCT FILE ERROR","Selected product is incomplete. Missing files:\n\n"+"\n".join(missing))
             return
