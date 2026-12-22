@@ -115,7 +115,7 @@ def main():
 
     trajectory_runner.state_changed.connect(on_trajectory_process_state)
     trajectory_runner.home_state_changed.connect(on_home_process_state)
-    window.start_requested.connect(trajectory_runner.start)
+    # window.start_requested.connect(trajectory_runner.start)
     window.reset_requested.connect(request_return_home)
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
