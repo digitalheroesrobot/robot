@@ -106,7 +106,7 @@ class RobotStatusMonitor(QThread):
                     if fake_hardware[robot] is True:
                         self.status_changed.emit(robot, "unknown", "SIMULATED")
                     elif self._has_fresh_joint_state(robot):
-                        self.status_changed.emit(robot, "green", "CONNECTED")
+                        self.status_changed.emit(robot, "green", "FEEDBACK OK")
                     else:
                         self.status_changed.emit(robot, "red", "NO FEEDBACK")
 
