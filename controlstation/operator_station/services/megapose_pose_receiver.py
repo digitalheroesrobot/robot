@@ -21,7 +21,7 @@ class MegaPosePoseReceiver(QObject):
         super().__init__(parent)
         self._last_mtime_ns = 0
         self._timer = QTimer(self)
-        self._timer.setInterval(33)
+        self._timer.setInterval(100)
         self._timer.timeout.connect(self._poll_pose)
 
     def start(self):
