@@ -11,10 +11,28 @@ from ui.standard_waypoints_dialog import _apply_camera
 
 
 class ConveyorNativeReport(QDialog):
+    def show_zone(self):
+        report=self.result["painting_zone"]
+        dlg=QDialog(self); dlg.setWindowTitle("Sampled World X zone ranking (not certified coverage)")
+        dlg.resize(640,450); layout=QVBoxLayout(dlg)
+        table=QTableWidget(len(report["x_m"]),4)
+        table.setHorizontalHeaderLabels(["World X (m)","Nominal prior (%)","Ranking score (%)","Exact IK probes"])
+        checks={p["x_m"]:p for p in report["spot_checks"]}
+        for i,(x,h,s) in enumerate(zip(report["x_m"],report["heuristic"],report["score"])):
+            c=checks.get(x)
+            for j,value in enumerate([f"{x:.4f}",f"{h*100:.1f}",f"{s*100:.1f}",
+                    f"{c['passed']}/{c['checked']}" if c is not None else "Not tested"]):
+                table.setItem(i,j,QTableWidgetItem(value))
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        layout.addWidget(table)
+        buttons=QDialogButtonBox(QDialogButtonBox.Close); buttons.rejected.connect(dlg.reject); layout.addWidget(buttons)
+        dlg.exec()
+
     def __init__(self, vertices, faces, product, camera, result, parent=None):
         super().__init__(parent)
         self.result=result
-        self.setWindowTitle("Robot 1 — Dynamic Feasibility-First Painting Planner" if result.get("coverage_version")=="DYNAMIC_V1" else "Robot 1 — Hybrid Conveyor-Aware Waypoint Optimization"
+        self.setWindowTitle("Robot 1 — Optimal Painting Zone & Trajectory V2" if result.get("coverage_version")=="ZONE_V2" else "Robot 1 — Dynamic Feasibility-First Painting Planner" if result.get("coverage_version")=="DYNAMIC_V1" else "Robot 1 — Hybrid Conveyor-Aware Waypoint Optimization"
             if result.get("coverage_version")=="HYBRID_V1" else "Robot 1 — Adaptive IK Continuation and Global Coverage Scheduling V6")
         self.resize(1200,800)
         layout=QVBoxLayout(self)
@@ -40,7 +58,7 @@ class ConveyorNativeReport(QDialog):
                 + (" Adapted to sampling budget; coverage is an estimate."
                    if sampling["coarsened"] or sampling["triangle_floor_increased"] else ""))
             label.setWordWrap(True); layout.addWidget(label)
-        if result.get("coverage_version") in ("HYBRID_V1","DYNAMIC_V1"):
+        if result.get("coverage_version") in ("HYBRID_V1","DYNAMIC_V1","ZONE_V2"):
             stats=result.get("hybrid_optimization",{})
             label=QLabel(f"Hybrid: {stats.get('contours',0)} CAD contours, "
                 f"{stats.get('sparse_controls',0)} sparse controls, "
@@ -55,6 +73,20 @@ class ConveyorNativeReport(QDialog):
                 f"position/velocity/acceleration spline bounds. Speeds {dynamics['speeds_mm_s']} mm/s. "
                 "Live collision, spray geometry between joint knots, jerk, controller and transfer certification still required.")
             label.setWordWrap(True); layout.addWidget(label)
+        zone=result.get("painting_zone")
+        if zone:
+            band=zone["band_x_m"]
+            summary=(f"Best sampled zone X={zone['best_x_m']:.3f} m; preferred band {band[0]:.3f}–{band[1]:.3f} m."
+                     if band is not None else "No promising nominal zone found; broad search retained.")
+            summary+=f" {len(zone['x_m'])} stations, {zone['representative_count']} area probes, {zone['feedback_seeds']} AT2 seed states. Ranking only."
+            chosen=[p for p in result["proposals"] if "zone_quality" in p]
+            if chosen:
+                speeds=[p["relative_speed_mm_s"] for p in chosen]
+                margin=min(p["zone_quality"]["joint_margin_fraction"] for p in chosen)
+                summary+=f" Selected cruise {min(speeds):.1f}–{max(speeds):.1f} mm/s; minimum sampled joint margin {margin*100:.2f}%."
+            label=QLabel(summary); label.setWordWrap(True); layout.addWidget(label)
+            zone_button=QPushButton("Show World X zone ranking")
+            zone_button.clicked.connect(self.show_zone); layout.addWidget(zone_button)
         workspace_info=result.get("inverse_workspace",{})
         map_label=QLabel(f"Inverse workspace: {workspace_info.get('samples',0):,} samples; "
             f"{workspace_info.get('source','unavailable')}; "

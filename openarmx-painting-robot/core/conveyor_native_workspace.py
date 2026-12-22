@@ -116,6 +116,10 @@ def _insertion_interval(s, now, prev, limit, following, product, conveyor, speed
     return (a,b) if a<=b else None
 
 
+def _quality(placements, route):
+    return float(np.mean([placements[i].detail.get("zone_quality",{}).get("score",0.) for i in route])) if route else 0.
+
+
 def _beam(placements, area, hits, compat, first_time, cancel, width=6):
     """Global chronological DAG beam; multiple competing histories per end.
 
@@ -123,7 +127,8 @@ def _beam(placements, area, hits, compat, first_time, cancel, width=6):
     fallback works on SciPy versions without mixed-integer programming.
     """
     width=max(1,min(width,64*1024*1024//max(1,len(area)*len(placements))))
-    paths=[]; best=None; best_key=(-1.,-math.inf,-math.inf,-math.inf,-math.inf)
+    zone_scores=any("zone_quality" in p.detail for p in placements)
+    paths=[]; best=None; best_key=(-1.,-math.inf,-math.inf,-math.inf,-math.inf,-math.inf)
     # Every state has a coverage bitmask over compressed exact sample cells.
     # Keep a diverse set of best histories for each possible final placement.
     for j,p in enumerate(placements):
@@ -139,7 +144,7 @@ def _beam(placements, area, hits, compat, first_time, cancel, width=6):
         def route_cost(v):
             score,route,_,paint=v
             span=p.end-placements[route[0]].start
-            return -score,max(0.,span-paint),span,len(route),route
+            return -score,-(_quality(placements,route) if zone_scores else 0.),max(0.,span-paint),span,len(route),route
         proposals.sort(key=route_cost)
         retained=[]; unique=set()
         for score,route,mask,paint in proposals:
@@ -150,7 +155,7 @@ def _beam(placements, area, hits, compat, first_time, cancel, width=6):
             unique.add(key)
             retained.append((score,route,mask,paint))
             span=p.end-placements[route[0]].start
-            overall=(float(area[mask].sum()),-max(0.,span-paint),-span,-p.end,-len(route))
+            overall=(float(area[mask].sum()),_quality(placements,route) if zone_scores else 0.,-max(0.,span-paint),-span,-p.end,-len(route))
             if overall>best_key:
                 best_key=overall; best=route
             if len(retained)>=width: break
@@ -215,10 +220,10 @@ def _milp(placements, area, hits, compat, fallback, cancel, seconds=5.):
     def score(route):
         covered=np.zeros(m,bool)
         for i in route: covered[hits[i]]=True
-        if not route: return (0.,-math.inf,-math.inf,-math.inf,0)
+        if not route: return (0.,-math.inf,-math.inf,-math.inf,-math.inf,0)
         span=placements[route[-1]].end-placements[route[0]].start
         paint=sum(placements[i].stroke.duration for i in route)
-        return (float(area[covered].sum()),-max(0.,span-paint),-span,
+        return (float(area[covered].sum()),_quality(placements,route),-max(0.,span-paint),-span,
                 -placements[route[-1]].end,-len(route))
     remaining=seconds-(time.monotonic()-begin)
     if chosen and remaining>.1:

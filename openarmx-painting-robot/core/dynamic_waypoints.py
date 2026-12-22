@@ -47,6 +47,7 @@ class DynamicFeasibility:
         self.cancel=cancel; self.progress=progress
         self.deadline=time.monotonic()+budget
         self.stats=Counter()
+        self.zone=None; self.feedback=None
         self.velocity=np.asarray(getattr(model,"motion_velocity",[]),float)*velocity_scale
         self.acceleration=np.asarray(getattr(model,"motion_acceleration",[]),float)*acceleration_scale
         for values,scale in ((self.velocity,velocity_scale),(self.acceleration,acceleration_scale)):
@@ -67,6 +68,8 @@ class DynamicFeasibility:
     def _solve(self,xyz,rot,deadline):
         model=self.model
         hints=self.workspace.seeds(xyz,rot[:,:,2]) if self.workspace is not None else [()]*len(xyz)
+        if self.feedback is not None:
+            hints=[list(a)+list(b) for a,b in zip(self.feedback.seeds(xyz,rot[:,:,2]),hints)]
         gpu=[]
         if getattr(self.backend,"cp",None) is not None and time.monotonic()<deadline:
             seeds=np.array([a[0] if len(a) else model.center for a in hints])
@@ -105,6 +108,7 @@ class DynamicFeasibility:
         distance=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(local,axis=0),axis=1))]
         if np.any(np.diff(distance)<=1e-8): return None
         deadline=min(self.deadline,time.monotonic()+2.)
+        best=None; successes=0
         for speed in self.speeds:
             offsets=distance/speed
             first,last=self.window(local,quat,offsets)
@@ -114,10 +118,13 @@ class DynamicFeasibility:
                 ranked,_=self.workspace.rank_starts(local,quat,offsets,starts,self.product,
                     np.linalg.inv(self.inverse),self.conveyor)
                 starts=ranked
+            if self.zone is not None:
+                ranked=self.zone.rank(first,last,starts,offsets)
+                starts=list(dict.fromkeys(ranked[:3]+starts))
             for start in starts:
                 self.cancel()
                 if time.monotonic()>=deadline:
-                    self.stats["budget_deferred"]+=1; return None
+                    self.stats["budget_deferred"]+=1; return best
                 self.stats["sparse_placements_tested"]+=1
                 xyz,rot=self._targets(local,quat,float(start),offsets)
                 joints=self._solve(xyz,rot,deadline)
@@ -126,6 +133,14 @@ class DynamicFeasibility:
                 ok,_=self.bounds(offsets,joints)
                 if ok:
                     self.stats["sparse_placements_passed"]+=1
-                    return dict(speed_mm_s=speed,start_s=float(start),controls=local,joints=joints)
+                    candidate=dict(speed_mm_s=speed,start_s=float(start),controls=local,joints=joints)
+                    if self.zone is None: return candidate
+                    from core.painting_zone import joint_quality
+                    candidate["quality"]=joint_quality(self.model,offsets,joints,self.velocity,
+                        self.acceleration,speed,self.speeds[0])["score"]
+                    if best is None or candidate["quality"]>best["quality"]: best=candidate
+                    successes+=1
+                    if successes>=3: return best
+                    break
                 self.stats["sparse_dynamic_rejected"]+=1
-        return None
+        return best

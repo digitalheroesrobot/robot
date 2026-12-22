@@ -208,8 +208,9 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
              methods=None, tilt_deg=10., progress_callback=lambda _:None, backend=None,
              reach=None, model_loader=None, anchor_budget=64, sample_budget=500_000,
              max_candidates=1800, ik_search_seconds=None, ik_workers=None, workspace_samples=None, hybrid=False, dynamic=False,
-             min_paint_speed_mm_s=50., velocity_scale=1., acceleration_scale=.8):
+             min_paint_speed_mm_s=50., velocity_scale=1., acceleration_scale=.8, zone=False, at2_seeds=()):
     started=time.monotonic()
+    dynamic=dynamic or zone
     hybrid=hybrid or dynamic
     import os
     if ik_search_seconds is None: ik_search_seconds=float(os.environ.get("OPENARMX_NATIVE_IK_SECONDS","120"))
@@ -294,6 +295,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         return inverse_map.rank_starts(local,quat,offsets,grid,wp,wr,conveyor)
 
     feasibility=None
+    zone_prior=None; joint_feedback=None
     if dynamic:
         from core.dynamic_waypoints import DynamicFeasibility
         def full_window(local,quat,offsets):
@@ -314,6 +316,16 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     if any(not np.any((labels==p)&target&(areas>0)) for p in selected):
         raise ValueError("Selected patch has no approved positive area")
     normals=cross/np.maximum(2*areas[:,None],1e-30); tree=cKDTree(points)
+    if zone:
+        from core.painting_zone import JointFeedback, scan
+        joint_feedback=JointFeedback(model,at2_seeds)
+        zone_prior=scan(points,ids,weights,normals,labels,target,surface,clearance,d,
+            wp,wr,conveyor,t1,xstep,model,inverse_map,joint_feedback,full_window,
+            cancel,progress_callback,backend)
+        feasibility.zone=zone_prior
+        feasibility.feedback=joint_feedback
+        # The zone scan has its own budget; do not consume sparse-search time.
+        feasibility.deadline=time.monotonic()+25.
     sample_groups=np.array([groups[int(labels[i])] for i in ids])
     cosine=math.cos(math.radians(tilt))
     rejected=Counter()
@@ -760,6 +772,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             passed,reason=feasibility.bounds(proposal["times_s"],detail.get("joint_positions_rad",[]))
             detail["dynamic_preview_status"]="SPLINE_BOUNDS_PASSED" if passed else "SPLINE_BOUNDS_REJECTED"
             detail["dynamic_preview_reason"]=reason
+            if passed and zone:
+                from core.painting_zone import joint_quality
+                detail["zone_quality"]=joint_quality(model,proposal["times_s"],
+                    detail["joint_positions_rad"],feasibility.velocity,feasibility.acceleration,s.relative_speed,paint)
             if not passed:
                 status="DYNAMIC_SPLINE_REJECTED"
         progress_callback(f"[NATIVE IK] Group {s.group} X={x0+conveyor*start/1000.:.5f}: "
@@ -898,6 +914,11 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
                     for k,choices in zip(ix,inverse_map.seeds(xyz,rot[:,:,2])):
                         alternatives[int(k)]=choices
                         if len(choices): knots.setdefault(int(k),choices[0])
+                if joint_feedback is not None:
+                    for k,choices in zip(ix,joint_feedback.seeds(xyz,rot[:,:,2])):
+                        k=int(k)
+                        alternatives[k]=list(choices)+list(alternatives.get(k,()))
+                        if len(choices): knots.setdefault(k,choices[0])
                 merged[(i,t)]={"knots":knots,"workspace_knots":alternatives,"gpu_knots":{},"gpu_alternatives":{},
                                   "first":knots.get(0),"last":knots.get(len(s.local)-1)}
                 # Up to three diverse seed branches per sampled knot.
@@ -935,6 +956,9 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             return merged
         def rank_starts(s,first,last,starts):
             preferred,score=guided_starts(s.local,s.quat,s.offsets,first,last,starts)
+            if zone_prior is not None:
+                preferred=zone_prior.rank(first,last,list(starts)+list(preferred),s.offsets)
+                score=0.
             if dynamic and s.preferred_start is not None and first<=s.preferred_start<=last:
                 preferred=[s.preferred_start]+[t for t in preferred if abs(t-s.preferred_start)>1e-9]
             return preferred,score
@@ -980,7 +1004,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             no_candidate_samples=int(np.sum(subset&~potential)))
     result=stats(target)
     result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",
-        coverage_version="DYNAMIC_V1" if dynamic else "HYBRID_V1" if hybrid else "V6",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
+        coverage_version="ZONE_V2" if zone else "DYNAMIC_V1" if dynamic else "HYBRID_V1" if hybrid else "V6",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
         protected_target_samples=int(np.sum(~eligible)),
         surface_coverage=[dict(surface_id=p,group_id=groups[p],**stats(target&(labels==p),fractions=False),
             generation_method=base["patch_summary"].get(p,{}).get("method","unknown"),
@@ -1008,6 +1032,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         resolution_mm=resolution,coverage_sampling=sampling,repair_sampling=report.get("sampling",{}),backend=backend.name,gpu_batches=backend.gpu_calls-gpu_before,
         elapsed_s=time.monotonic()-started,candidates=len(candidates),rejected=dict(rejected),
         reach_envelope_checked=reach is not None,reach_reason=reach_reason)
+    if zone: result["painting_zone"]=zone_prior.report
     if hybrid: result["hybrid_optimization"]=hybrid_stats
     if dynamic:
         result["dynamic_preview"]=dict(feasibility.stats, speeds_mm_s=list(feasibility.speeds),
