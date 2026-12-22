@@ -1,0 +1,27 @@
+"""Global Operator Station painting-cell configuration."""
+
+# Robots listed here are the only robots required and scheduled by the HMI.
+# Robot 2 and 3 controller filenames are reserved for the planned scripts.
+ACTIVE_ROBOTS = (1,)
+
+ROBOT_START_X = {
+    1: 0.590,
+    2: 0.254,
+    3: 0.950,
+}
+
+MEGAPOSE_ENTRY_X = 0.1
+CONVEYOR_MAX_X = 5.1
+
+ROBOT_CONTROL_SCRIPTS = {
+    1: "openarmx_csv_tcp_json_path.py",
+    2: "openarmx_robot_2_csv_tcp_json_path.py",
+    3: "openarmx_robot_3_csv_tcp_json_path.py",
+}
+
+# Robot 1 currently uses the shared product-selection CSV/JSON format.
+ROBOT_LOG_FILES = {
+    1: "/tmp/operator_station_robot1_painting.log",
+    2: "/tmp/operator_station_robot2_painting.log",
+    3: "/tmp/operator_station_robot3_painting.log",
+}
