@@ -14,6 +14,7 @@ from scipy.sparse import bsr_matrix, csr_matrix, eye, kron, vstack
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation, Slerp
 
+from AT4_Progress import NullProgress
 from Painting_Timing import (PlanRejected,
     validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path)
 from Fixed_X_Dynamics import surface_sample_validator, hole_sample_validator
@@ -122,10 +123,12 @@ class RelativeModel:
     Sample time is an extra coordinate, so the Jacobian includes the exact
     conveyor contribution and the validator measures product-relative speed.
     """
-    def __init__(self, model, offset, velocity):
+    def __init__(self, model, offset, velocity, progress=None):
         self.model,self.offset,self.velocity=model,offset,velocity
+        self.progress=progress
     def fk(self, sample):
         p,r,jac,ja=self.model.fk(sample[:-1])
+        if self.progress is not None: self.progress.advance()
         return p-self.offset-self.velocity*sample[-1],r,np.column_stack((jac,-self.velocity)),ja
 
 
@@ -339,23 +342,28 @@ def axial_recovery_reference(poses, source_times, spline, model):
     return revised,float(np.max(np.abs(rolls)))
 
 
-def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik, log=lambda _:None, *, candidate_validator=None):
+def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik, log=lambda _:None, *, candidate_validator=None, progress=None):
+    progress=progress if progress is not None else NullProgress()
     # AT2 solved joints and the original retimed C2 stroke are the reference.
     ts=np.asarray(ref["times"])
     def certify(spline, source_times=None, revised_poses=None):
-        check_bounds(spline,model,limits)
+        with progress.stage("Candidate joint dynamics validation"):
+            check_bounds(spline,model,limits)
         if source_times is None: source_times=ref.get("_at4_ordered_source_times")
         plan=dict(ref,spline=spline,times=spline.x,positions=spline(spline.x),
                   _at4_source_times=np.unique(np.r_[ts,[] if source_times is None else source_times]))
         if source_times is not None:
             plan["_at4_ordered_source_times"]=source_times
-        samples=[(float(t),np.r_[spline(t),t]) for t in sample_times(plan,np.linalg.norm(velocity))]
+        with progress.stage("Preparing dense painting validation samples"):
+            samples=[(float(t),np.r_[spline(t),t]) for t in sample_times(plan,np.linalg.norm(velocity))]
         def source_validator(i,alpha,q,p,r):
             check(i,alpha,q[:-1],p,r)
+            progress.surface_checked()
         relative=dict(plan,spline=RelativeSpline(spline))
-        validate_paint_geometry(relative,RelativeModel(model,offset,velocity),poses if revised_poses is None else revised_poses,samples,
-            sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
-            source_times=source_times)
+        with progress.stage("Painting geometry / surface / speed validation",len(samples),"FK samples"):
+            validate_paint_geometry(relative,RelativeModel(model,offset,velocity,progress),poses if revised_poses is None else revised_poses,samples,
+                sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
+                source_times=source_times)
         if candidate_validator is not None:
             candidate_validator(plan)
         return plan
@@ -692,8 +700,9 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
 
 
 def schedule_atx(prepared,model,limits,initial,settings,collision_at_x,
-                 stop=lambda:None,log=lambda _:None,ik=full_pose_ik):
+                 stop=lambda:None,log=lambda _:None,ik=full_pose_ik, *, progress=None):
     """Solve and validate the compensated trajectory at exactly the saved ATX times."""
+    progress=progress if progress is not None else NullProgress()
     conveyor,_,low,high,axis=_settings_values(settings)
     if not prepared: raise PlanRejected("No complete ATX source strokes")
     # Deterministic spray-off approach, separate from the ATX painting start.
@@ -703,15 +712,27 @@ def schedule_atx(prepared,model,limits,initial,settings,collision_at_x,
     q=np.asarray(initial,float); v=np.zeros_like(q); a=v.copy()
     phases=[]; t=0.
     stop()
-    if not collision_at_x(origin,q):
-        raise PlanRejected("AT4 spray-off initial state collision")
+    def collision(x,joints):
+        progress.collision_started()
+        try:
+            valid=collision_at_x(x,joints)
+        except BaseException:
+            progress.collision_failed()
+            raise
+        progress.collision_finished(valid)
+        return valid
+    with progress.stage("Initial moving-scene collision check",1):
+        if not collision(origin,q):
+            raise PlanRejected("AT4 spray-off initial state collision")
     log(f"[AT4] First spray X={prepared[0]['start_x']:.6f}m; approach origin X={origin:.6f}m")
-    def checked(plan,start):
-        for sample in sample_times(plan,conveyor):
-            stop()
-            x=origin+conveyor*(start+float(sample))
-            if not collision_at_x(x,plan["spline"](sample)):
-                raise PlanRejected(f"Moving scene rejected state at X={x:.6f}m, t={start+sample:.4f}s")
+    def checked(plan,start,label):
+        samples=sample_times(plan,conveyor)
+        with progress.stage(label,len(samples),"collision samples"):
+            for sample in samples:
+                stop()
+                x=origin+conveyor*(start+float(sample))
+                if not collision(x,plan["spline"](sample)):
+                    raise PlanRejected(f"Moving scene rejected state at X={x:.6f}m, t={start+sample:.4f}s")
     for item in prepared:
         stop()
         start=(item["start_x"]-origin)/conveyor
@@ -723,14 +744,16 @@ def schedule_atx(prepared,model,limits,initial,settings,collision_at_x,
         accepted_lead=[]
         def check_candidate(paint):
             s=paint["spline"]
-            lead=transfer(model,limits,q,v,a,s(0.),s(0.,1),s(0.,2),start-t)
-            checked(lead,t)
-            checked(paint,start)
+            with progress.stage(f"{label}: approach/transfer dynamics validation"):
+                lead=transfer(model,limits,q,v,a,s(0.),s(0.,1),s(0.,2),start-t)
+            checked(lead,t,f"{label}: approach/transfer collision validation")
+            checked(paint,start,f"{label}: painting collision validation")
             accepted_lead[:]=[lead]
         try:
-            paint=paint_candidate(item["ref"],item["poses"],item["check"],model,limits,
-                axis*(item["start_x"]-item["x"]),velocity,stop,ik,log,
-                candidate_validator=check_candidate)
+            with progress.stage(f"{label}: moving IK and trajectory optimization"):
+                paint=paint_candidate(item["ref"],item["poses"],item["check"],model,limits,
+                    axis*(item["start_x"]-item["x"]),velocity,stop,ik,log,
+                    candidate_validator=check_candidate,progress=progress)
             s=paint["spline"]; lead=accepted_lead[0]
         except PlanRejected as exc:
             raise PlanRejected(f"{label}: compensated trajectory rejected: {exc}; fixed ATX timing preserved") from exc
@@ -744,8 +767,9 @@ def schedule_atx(prepared,model,limits,initial,settings,collision_at_x,
     for d in (.25,.5,1.,2.,4.,8.):
         stop()
         try:
-            final=transfer(model,limits,q,v,a,q,np.zeros_like(q),np.zeros_like(q),d)
-            checked(final,t)
+            with progress.stage("Final stopping dynamics validation"):
+                final=transfer(model,limits,q,v,a,q,np.zeros_like(q),np.zeros_like(q),d)
+            checked(final,t,"Final stopping collision validation")
             return phases+[(t,final,None)],local
         except PlanRejected as exc:
             errors.append(str(exc))

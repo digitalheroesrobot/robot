@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import sys
+import threading
 import numpy as np
 
 from AT3_Scene import Session, FRAME, JOINTS
@@ -10,6 +11,7 @@ from Axial_IK import AxialIK
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Plan import model_signature
 from AT4_Planner import prepare, schedule_atx, export_csv, Cancelled, PlanRejected
+from AT4_Progress import ValidationProgress
 
 
 SIMULATION_ACCELERATION_LIMIT_RAD_S2=25.0
@@ -28,6 +30,15 @@ def simulation_limits(model, original_limits, parameter_type, runtime_mode):
 
 
 def run(directory):
+    output_lock=threading.Lock()
+    def log(message):
+        with output_lock:
+            print(message,flush=True)
+    with ValidationProgress(log) as progress:
+        _run(directory,log,progress)
+
+
+def _run(directory,log,progress):
     import rclpy
     from moveit_msgs.srv import GetStateValidity
     from rcl_interfaces.srv import GetParameters
@@ -39,7 +50,6 @@ def run(directory):
     groups=request["groups"]
     def stop():
         if (directory/"stop").exists(): raise Cancelled("AT4 cancelled")
-    def log(message): print(message,flush=True)
     rclpy.init()
     node=rclpy.create_node("at4_moving_product_simulation")
     session=None
@@ -83,23 +93,29 @@ def run(directory):
             stop()
             target=session.base.copy()
             target[:3,3]+=np.asarray(settings["axis"])*(x-settings["current_x"])
+            progress.detail(f"placing/verifying product at X={x:.6f}m")
             session.place(target)
             check=GetStateValidity.Request()
             check.group_name=GROUP_NAME
             check.robot_state=set_left_positions(session.original.robot_state,q.tolist())
+            progress.detail(f"waiting for /check_state_validity at X={x:.6f}m")
             valid=session.call(validity,check).valid
+            progress.detail(f"re-verifying planning scene at X={x:.6f}m")
             session.verify()
             return valid
         log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; approved painting max={settings['paint_speed']*1000:.3f} mm/s")
-        prepared=prepare(groups,model,limits,settings,stop,log)
-        phases,selected=schedule_atx(prepared,model,limits,initial,settings,collision_at_x,stop,log)
+        with progress.stage("Preparing ATX/AT2 source geometry"):
+            prepared=prepare(groups,model,limits,settings,stop,log)
+        phases,selected=schedule_atx(prepared,model,limits,initial,settings,collision_at_x,stop,log,progress=progress)
         settings=selected
         stop()
-        if session.call(param,req).values!=original_limits or model_signature(
-                AxialIK(session.read_description("move_group"),FRAME,TCP_LINK,JOINTS))!=signature:
-            raise PlanRejected("Live robot model/limits changed during AT4")
+        with progress.stage("Final live model and limits verification"):
+            if session.call(param,req).values!=original_limits or model_signature(
+                    AxialIK(session.read_description("move_group"),FRAME,TCP_LINK,JOINTS))!=signature:
+                raise PlanRejected("Live robot model/limits changed during AT4")
         # Restore the original scene BEFORE publishing a result.
-        session.restore()
+        with progress.stage("Restoring original planning scene"):
+            session.restore()
         report=[]
         for start,plan,item in phases:
             report.append(dict(phase="PAINT" if item else "TRANSFER",group=item["group"] if item else None,
@@ -108,12 +124,15 @@ def run(directory):
                 end_x_m=settings["current_x"]+settings["conveyor"]*(start+plan["duration"]),
                 target_mm_s=1000*item["speed"] if item else 0.,rows=item["rows"] if item else 0,
                 simulation_acceleration_limit_rad_s2=SIMULATION_ACCELERATION_LIMIT_RAD_S2))
-        export_csv(directory/"result.csv",phases,model,settings)
-        (directory/"result.json").write_text(json.dumps(report,allow_nan=False),encoding="utf-8")
+        with progress.stage("Exporting validated AT4 result"):
+            export_csv(directory/"result.csv",phases,model,settings)
+            (directory/"result.json").write_text(json.dumps(report,allow_nan=False),encoding="utf-8")
         log("[AT4] Complete sampled moving-scene preflight; original scene restored. Analysis CSV only; 25 rad/s² simulation acceleration envelope, not hardware authorization.")
     finally:
         try:
-            if session is not None: session.restore()
+            if session is not None:
+                with progress.stage("Final planning scene cleanup"):
+                    session.restore()
         finally:
             node.destroy_node()
             rclpy.shutdown()
