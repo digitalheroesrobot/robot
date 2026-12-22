@@ -1172,7 +1172,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                 os.makedirs(parent, exist_ok=True)
             temporary = self.phase_file + '.tmp'
             with open(temporary, 'w', encoding='utf-8') as stream:
-                stream.write(str(phase) + '\\n')
+                stream.write(str(phase) + '\n')
                 stream.flush()
             os.replace(temporary, self.phase_file)
         except OSError as error:
@@ -1254,7 +1254,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                     if parent:
                         os.makedirs(parent, exist_ok=True)
                     with open(self.stop_ack_file, 'w', encoding='utf-8') as stream:
-                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\\n')
+                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\n')
                         stream.flush()
                 except OSError as error:
                     self.get_logger().error(
