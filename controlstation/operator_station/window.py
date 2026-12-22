@@ -229,25 +229,27 @@ class OperatorHMI(QMainWindow):
         lamp_row.setContentsMargins(0, 4, 0, 0)
         lamp_row.setSpacing(10)
         self.robot_lamps = []
-        self.robot_states = []
         for number in (1, 2, 3):
             unit = QVBoxLayout()
-            unit.setSpacing(5)
+            unit.setSpacing(8)
+            housing = QFrame()
+            housing.setObjectName("LampHousing")
+            housing.setFixedSize(76, 76)
+            housing_layout = QVBoxLayout(housing)
+            housing_layout.setContentsMargins(9, 9, 9, 9)
+            housing_layout.setSpacing(0)
             lamp = QLabel()
             lamp.setObjectName("LampUnknown")
-            lamp.setFixedSize(48, 48)
+            lamp.setFixedSize(54, 54)
             lamp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            housing_layout.addWidget(lamp, alignment=Qt.AlignmentFlag.AlignCenter)
             label = QLabel(f"ROBOT {number}")
             label.setObjectName("RobotLabel")
-            state = QLabel("OFFLINE")
-            state.setObjectName("RobotState")
-            state.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            unit.addWidget(lamp, alignment=Qt.AlignmentFlag.AlignHCenter)
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            unit.addWidget(housing, alignment=Qt.AlignmentFlag.AlignHCenter)
             unit.addWidget(label, alignment=Qt.AlignmentFlag.AlignHCenter)
-            unit.addWidget(state, alignment=Qt.AlignmentFlag.AlignHCenter)
             lamp_row.addLayout(unit, 1)
             self.robot_lamps.append(lamp)
-            self.robot_states.append(state)
         robot_layout.addLayout(lamp_row)
         rail.addWidget(self.robot_frame, 0)
 
@@ -333,7 +335,6 @@ class OperatorHMI(QMainWindow):
         if index < 0 or index >= len(self.robot_lamps):
             return
         lamp = self.robot_lamps[index]
-        state = self.robot_states[index]
         object_name = {
             "green": "LampGreen",
             "red": "LampRed",
@@ -341,7 +342,6 @@ class OperatorHMI(QMainWindow):
         lamp.setObjectName(object_name)
         lamp.style().unpolish(lamp)
         lamp.style().polish(lamp)
-        state.setText(str(message).upper())
 
     def _line(self):
         line = QFrame()
