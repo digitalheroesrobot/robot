@@ -5291,7 +5291,7 @@ class MainWindow(QMainWindow):
                 f"Plan using configured conveyor {settings['conveyor']*1000:.3f} mm/s and "
                 f"painting maximum {settings['paint_speed']*1000:.3f} mm/s. "
                 "ATX painting starts, speed and assigned time are fixed. Apply conveyor displacement directly to AT2 poses, "
-                "solve smooth joints using 100% of the live MoveIt velocity/acceleration limits and check spray-off transfers. No X or speed search. "
+                "solve smooth joints using 100% of live MoveIt velocity limits and a 25 rad/s² simulation-only acceleration limit. Physical controller limits remain unchanged. Check spray-off transfers. No X or speed search. "
                 "The CSV includes a spray-off approach; the conveyor always moves forward. "
                 "The idle, verified simulation scene will be temporarily updated for each collision sample. "
                 "No hardware or conveyor commands. Output is a timed analysis CSV, not a controller-ready plan. "

@@ -60,6 +60,23 @@ class AT4Tests(unittest.TestCase):
         job["plan"]["sections"][0]["painting_speed_mm_s"]=speed
         return group
 
+    def test_at4_simulation_acceleration_25_preserves_live_limits(self):
+        from unittest.mock import patch
+        from AT4_Simulation import simulation_limits
+        live=np.full(7,10.); velocity=np.arange(1.,8.); jerk=np.full(7,40.)
+        with patch("AT4_Simulation.resolve_joint_limits",
+                   return_value=(velocity,live,jerk,[])) as resolve:
+            for mode in ("hardware_free","fake_hardware"):
+                limits,original=simulation_limits(self.model,[],None,mode)
+                np.testing.assert_array_equal(limits[0],velocity)
+                np.testing.assert_array_equal(limits[1],np.full(7,25.))
+                np.testing.assert_array_equal(limits[2],jerk)
+                np.testing.assert_array_equal(original,np.full(7,10.))
+                self.assertFalse(np.shares_memory(limits[1],live))
+            with self.assertRaisesRegex(PlanRejected,"verified offline runtime"):
+                simulation_limits(self.model,[],None,"real")
+            self.assertEqual(resolve.call_count,2)
+
     def test_atx_fixed_start_speed_time_and_moving_compensation(self):
         settings=dict(self.settings,paint_speed=.3,current_x=.9)
         groups=[self.atx_group(1,.72),self.atx_group(2,.82,175.)]

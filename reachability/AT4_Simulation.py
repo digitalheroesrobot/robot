@@ -12,6 +12,21 @@ from Painting_Plan import model_signature
 from AT4_Planner import prepare, schedule_atx, export_csv, Cancelled, PlanRejected
 
 
+SIMULATION_ACCELERATION_LIMIT_RAD_S2=25.0
+
+
+def simulation_limits(model, original_limits, parameter_type, runtime_mode):
+    """Hypothetical AT4 acceleration envelope; never write MoveIt settings."""
+    if runtime_mode not in ("hardware_free","fake_hardware"):
+        raise PlanRejected("AT4 simulation acceleration override requires a verified offline runtime")
+    # Verify the entire live configuration before overriding the local
+    # numerical acceleration envelope. Position, velocity and jerk stay live.
+    velocity,live_acceleration,jerk,_=resolve_joint_limits(
+        model,original_limits,parameter_type,1.,1.)
+    acceleration=np.full_like(live_acceleration,SIMULATION_ACCELERATION_LIMIT_RAD_S2,dtype=float)
+    return (velocity,acceleration,jerk),live_acceleration
+
+
 def run(directory):
     import rclpy
     from moveit_msgs.srv import GetStateValidity
@@ -44,13 +59,11 @@ def run(directory):
         req=GetParameters.Request()
         req.names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in LIMIT_KEYS]
         original_limits=session.call(param,req).values
-        # AT4 is offline-only. Use the full live MoveIt bounds, not the
-        # commissioning/AT2 scaling factors; never increase the actual limits.
-        if session.runtime_mode not in ("hardware_free","fake_hardware"):
-            raise PlanRejected("AT4 maximum-limit analysis requires a verified offline runtime")
-        limits=resolve_joint_limits(model,original_limits,ParameterType,1.,1.)[:3]
-        log("[AT4 LIMITS] simulation scales velocity=1.0, acceleration=1.0; "
-            f"velocity rad/s={limits[0].tolist()}; acceleration rad/s²={limits[1].tolist()}")
+        limits,live_acceleration=simulation_limits(model,original_limits,ParameterType,session.runtime_mode)
+        log("[AT4 LIMITS] SIMULATION ONLY; velocity uses 100% of live MoveIt limits; "
+            f"acceleration rad/s²={limits[1].tolist()} "
+            f"(live configured acceleration={live_acceleration.tolist()}, unchanged); "
+            f"velocity rad/s={limits[0].tolist()}")
         validity=node.create_client(GetStateValidity,"/check_state_validity")
         initial=session.arm.copy()
         def collision_at_x(x,q):
@@ -80,10 +93,11 @@ def run(directory):
                 stroke=item["stroke"] if item else None,start_s=float(start),end_s=float(start+plan["duration"]),
                 start_x_m=settings["current_x"]+settings["conveyor"]*start,
                 end_x_m=settings["current_x"]+settings["conveyor"]*(start+plan["duration"]),
-                target_mm_s=1000*item["speed"] if item else 0.,rows=item["rows"] if item else 0))
+                target_mm_s=1000*item["speed"] if item else 0.,rows=item["rows"] if item else 0,
+                simulation_acceleration_limit_rad_s2=SIMULATION_ACCELERATION_LIMIT_RAD_S2))
         export_csv(directory/"result.csv",phases,model,settings)
         (directory/"result.json").write_text(json.dumps(report,allow_nan=False),encoding="utf-8")
-        log("[AT4] Complete sampled moving-scene preflight; original scene restored. Analysis CSV only.")
+        log("[AT4] Complete sampled moving-scene preflight; original scene restored. Analysis CSV only; 25 rad/s² simulation acceleration envelope, not hardware authorization.")
     finally:
         try:
             if session is not None: session.restore()
