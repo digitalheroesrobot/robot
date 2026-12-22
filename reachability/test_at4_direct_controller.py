@@ -10,7 +10,8 @@ import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
 from openarmx_at4_execute import (prepare,paint_plan,PlanRejected,CollisionRejected,
-    direct_graph,verify_sibling_hardware,ACTION_TYPE,MANAGER_SERVICE_PREFIX)
+    direct_graph,verify_sibling_hardware,ACTION_TYPE,MANAGER_SERVICE_PREFIX,
+    wait_for_direct_graph,GraphNotReady)
 from openarmx_at4_replay import Sample
 
 
@@ -129,6 +130,43 @@ class SimulationGraphTests(unittest.TestCase):
     def test_namespaced_feedback_cannot_feed_robot1(self):
         graph=self.graph(); graph[3].append(("joint_state_broadcaster","/robot2"))
         with self.assertRaises(PlanRejected): direct_graph(*graph)
+
+    def test_dds_discovery_waits_for_complete_stable_graph(self):
+        now=[0.]
+        messages=[]
+        full=self.graph()
+        def inspect():
+            if now[0]<.4:
+                return direct_graph([],[],[],[])
+            if now[0]<.8:
+                return direct_graph(full[0],full[1][:-1],full[2],full[3])
+            if now[0]<1.2:
+                return direct_graph(full[0],full[1],full[2][:-1],full[3])
+            return direct_graph(*full)
+        result=wait_for_direct_graph(inspect,lambda:now.__setitem__(0,now[0]+.1),
+            clock=lambda:now[0],timeout=4.,stable_time=.75,log=messages.append)
+        self.assertEqual(result,("/robot2","/robot3"))
+        self.assertGreaterEqual(now[0],1.95)
+        self.assertIn("/move_group=0",messages[0])
+
+    def test_missing_global_manager_times_out_with_counts(self):
+        now=[0.]
+        with self.assertRaisesRegex(PlanRejected,r"not ready.*?/move_group=1; /controller_manager=0"):
+            wait_for_direct_graph(lambda:direct_graph([("move_group","/")],[],[],[]),
+                lambda:now.__setitem__(0,now[0]+.1),clock=lambda:now[0],
+                timeout=.3,log=lambda _:None)
+
+    def test_duplicate_global_manager_never_retried(self):
+        graph=self.graph()
+        graph[0].append(("controller_manager","/"))
+        with self.assertRaisesRegex(PlanRejected,r"duplicate.*?/controller_manager=2"):
+            wait_for_direct_graph(lambda:direct_graph(*graph),
+                lambda:self.fail("unsafe duplicate must not be retried"),log=lambda _:None)
+
+    def test_missing_endpoints_are_transient_not_an_authorization(self):
+        graph=self.graph(); graph[1].pop()
+        with self.assertRaises(GraphNotReady):
+            direct_graph(*graph)
 
     def test_sibling_fake_hardware_and_claims(self):
         interfaces=[f"openarmx_robot2_left_joint{i}/position" for i in range(1,8)]

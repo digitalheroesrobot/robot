@@ -37,6 +37,60 @@ ACTION_TYPE="control_msgs/action/FollowJointTrajectory"
 MANAGER_SERVICE_PREFIX="controller_manager_msgs/srv/"
 
 
+class GraphNotReady(PlanRejected):
+    """Transient discovery condition; never authorizes motion."""
+
+
+def graph_detail(nodes):
+    counts={name:nodes.count((name,"/")) for name in ("move_group","controller_manager")}
+    relevant=sorted(f"{ns.rstrip('/')}/{name}" for name,ns in nodes
+                    if name in ("move_group","controller_manager") or "trajectory_controller" in name
+                    or "reachability" in name)
+    return (f"ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID','0')}; "
+            f"/move_group={counts['move_group']}; /controller_manager={counts['controller_manager']}; "
+            f"discovered={relevant}")
+
+
+def require_robot1_nodes(nodes):
+    """Distinguish slow discovery from unsafe duplicate/mixed runtimes."""
+    nodes=list(nodes)
+    counts=[nodes.count(pair) for pair in (("move_group","/"),("controller_manager","/"))]
+    if any(c>1 for c in counts):
+        raise PlanRejected("AT4 duplicate Robot 1 simulation/MoveIt nodes; stop the extra launch. "+graph_detail(nodes))
+    if any(name in ("robot1_reachability_joint_state_publisher",
+                    "robot1_reachability_robot_state_publisher") for name,_ in nodes):
+        raise PlanRejected("Mixed hardware-free and controller simulation runtimes; stop the separate reachability launch. "+graph_detail(nodes))
+    if 0 in counts:
+        raise GraphNotReady("Waiting for Robot 1 MoveIt/controller manager. "+graph_detail(nodes))
+
+
+def wait_for_direct_graph(inspect, pump, *, clock=time.monotonic, timeout=20., stable_time=.75,
+                          log=print, check_stop=lambda:None):
+    """Wait for complete, stable DDS discovery before the first hardware query."""
+    deadline=clock()+timeout
+    candidate=None; since=None; last="Discovery has not started"; next_report=clock()
+    while True:
+        check_stop()
+        try:
+            siblings=inspect()
+        except GraphNotReady as exc:
+            candidate=None; since=None; last=str(exc)
+        else:
+            now=clock()
+            if since is None or siblings!=candidate:
+                candidate=siblings; since=now
+            last=f"Waiting for stable controller graph; known namespaces={list(siblings)}"
+            if now-since>=stable_time:
+                return siblings
+        now=clock()
+        if now>=deadline:
+            raise PlanRejected(f"AT4 Robot 1 simulation not ready after {timeout:.0f}s: {last}")
+        if now>=next_report:
+            log(f"[AT4 READINESS] {last}")
+            next_report=now+2.
+        pump()
+
+
 def direct_graph(nodes, services, actions, joint_publishers):
     """Verify exact endpoint owners and return the known sibling namespaces.
 
@@ -44,15 +98,11 @@ def direct_graph(nodes, services, actions, joint_publishers):
     global managers, unknown namespaces and cross-namespace servers fail closed.
     """
     nodes=list(nodes)
-    if nodes.count(("move_group","/"))!=1 or nodes.count(("controller_manager","/"))!=1:
-        raise PlanRejected("AT4 requires exactly one global Robot 1 MoveIt/controller manager")
-    if any(name in ("robot1_reachability_joint_state_publisher",
-                    "robot1_reachability_robot_state_publisher") for name,_ in nodes):
-        raise PlanRejected("Mixed hardware-free and controller simulation runtimes")
+    require_robot1_nodes(nodes)
     managers=[ns for name,ns in nodes if name=="controller_manager"]
     if (len(managers)!=len(set(managers)) or
             not set(managers)<={"/",*SIBLING_NAMESPACES}):
-        raise PlanRejected(f"AT4 ambiguous controller managers: {managers}")
+        raise PlanRejected(f"AT4 ambiguous controller managers: {managers}; "+graph_detail(nodes))
     siblings=tuple(ns for ns in SIBLING_NAMESPACES if ns in managers)
     # Only the shipped Robot 2/3 namespaces can coexist with Robot 1.
     manager_paths={ns:ns.rstrip("/")+"/controller_manager" for ns in managers}
@@ -70,8 +120,10 @@ def direct_graph(nodes, services, actions, joint_publishers):
             endpoint=manager+"/"+suffix
             owners=[(n,nspace) for n,nspace,path,types in services
                     if path==endpoint and MANAGER_SERVICE_PREFIX+kind in types]
+            if not owners:
+                raise GraphNotReady(f"Waiting for service {endpoint}; "+graph_detail(nodes))
             if owners!=[("controller_manager",ns)]:
-                raise PlanRejected(f"AT4 missing or ambiguous service: {endpoint}; owners={owners}")
+                raise PlanRejected(f"AT4 ambiguous service: {endpoint}; owners={owners}")
     for name,ns,endpoint,types in actions:
         if ACTION_TYPE in types and (ns not in controller_paths or
                 name!=controller_names[ns] or endpoint!=controller_paths[ns]+"/follow_joint_trajectory"):
@@ -79,8 +131,12 @@ def direct_graph(nodes, services, actions, joint_publishers):
     for ns,controller in controller_paths.items():
         endpoint=controller+"/follow_joint_trajectory"
         owners=[(n,nspace) for n,nspace,path,types in actions if path==endpoint and ACTION_TYPE in types]
-        if owners!=[(controller_names[ns],ns)] or nodes.count(owners[0])!=1:
-            raise PlanRejected(f"AT4 missing or ambiguous trajectory server: {endpoint}; owners={owners}")
+        if not owners:
+            raise GraphNotReady(f"Waiting for trajectory server {endpoint}; "+graph_detail(nodes))
+        if owners!=[(controller_names[ns],ns)] or nodes.count(owners[0])>1:
+            raise PlanRejected(f"AT4 ambiguous trajectory server: {endpoint}; owners={owners}")
+        if not nodes.count(owners[0]):
+            raise GraphNotReady(f"Waiting for controller node {owners[0]}; "+graph_detail(nodes))
     # Namespaced robot joint-state streams must not be fed into Robot 1.
     if any(ns!="/" for _,ns in joint_publishers):
         raise PlanRejected("AT4 namespaced joint publisher on Robot 1 /joint_states")
@@ -90,6 +146,7 @@ def direct_graph(nodes, services, actions, joint_publishers):
 def inspect_direct_graph(node):
     from rclpy.action.graph import get_action_server_names_and_types_by_node
     nodes=node.get_node_names_and_namespaces()
+    require_robot1_nodes(nodes)
     services=[]; actions=[]
     for name,namespace in sorted(set(nodes)):
         services.extend((name,namespace,endpoint,types) for endpoint,types in
@@ -97,7 +154,7 @@ def inspect_direct_graph(node):
         actions.extend((name,namespace,endpoint,types) for endpoint,types in
                        get_action_server_names_and_types_by_node(node,name,namespace))
     if sorted(node.get_node_names_and_namespaces())!=sorted(nodes):
-        raise PlanRejected("AT4 controller graph changed during discovery; retry")
+        raise GraphNotReady("AT4 controller graph changed during discovery; "+graph_detail(nodes))
     return direct_graph(nodes,services,actions,
                         [(p.node_name,p.node_namespace) for p in node.get_publishers_info_by_topic("/joint_states")])
 
@@ -481,7 +538,10 @@ def run(args):
     try:
         runtime=Runtime(args)
         node=runtime.node
-        siblings=inspect_direct_graph(node)
+        print(f"[AT4 READINESS] Discovering simulation controllers (up to 20s); ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID','0')}",flush=True)
+        siblings=wait_for_direct_graph(lambda:inspect_direct_graph(node),
+            lambda:rclpy.spin_once(node,timeout_sec=.1),
+            log=lambda msg:print(msg,flush=True),check_stop=check_stop)
         print(f"[AT4 EXEC] Robot 1 controller=/controller_manager; independent simulation namespaces={list(siblings)}",flush=True)
 
         class DirectMovingScene(MovingScene):
