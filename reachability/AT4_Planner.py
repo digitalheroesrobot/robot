@@ -18,7 +18,7 @@ from Painting_Timing import (PlanRejected,
     validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path)
 from Fixed_X_Dynamics import surface_sample_validator, hole_sample_validator
 from Painting_Dynamics import hole_corner_allowance
-from Waypoint_Alternatives import SurfaceConstraint, AIM_TOL_M
+from Waypoint_Alternatives import SurfaceConstraint, AIM_TOL_M, axial_roll_deg
 
 
 class Cancelled(RuntimeError):
@@ -90,6 +90,10 @@ def surface_check(section, source, transform, scale, nominal_mm, tilt, model, st
     # Optimization receives the same immutable original surface witnesses
     # used by dense certification; selected TCP alone is not enough.
     check.at4_surface_fit=(np.asarray(hits),np.asarray(distances))
+    # Axial roll recovery is appropriate only for exterior spray surfaces.
+    # Hole insertion and internal-bore routes retain exact selected orientation.
+    check.at4_allow_axial_roll=(not section.get("internal_bore",False) and
+        not any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in source))
     return check
 
 
@@ -202,7 +206,7 @@ def smooth_compensated_joints(ts,q,targets,model,stop,ik,log):
         yield np.asarray(joints)
 
 
-def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, deadline, *, source_times=None):
+def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, deadline, *, source_times=None, axial=False):
     """Whole-stroke cubic B-spline recovery at immutable ATX times.
 
     Uniform control knots prevent tiny waypoint intervals from amplifying IK
@@ -277,11 +281,15 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
             # GPU/NumPy batched FK for proposals. Full orientation Jacobian
             # includes axial roll, unlike the axial IK recovery kernel.
             p,r,jp,jr=optimizer_fk_batch(model,q,backend,stop,full_orientation=True)
-            local=np.concatenate((jp/.00005,jr/.001),axis=1)*weights[:,None,None]
+            if axial:
+                local=np.concatenate((jp/.00002,jr[:,[2,5,8],:]/.0004,jr/.15),axis=1)*weights[:,None,None]
+                pose=np.column_stack(((p-target_p)/.00002,(r[:,:,2]-target_r[:,:,2])/.0004,(r-target_r).reshape(-1,9)/.15))*weights[:,None]
+            else:
+                local=np.concatenate((jp/.00005,jr/.001),axis=1)*weights[:,None,None]
+                pose=np.column_stack(((p-target_p)/.00005,(r-target_r).reshape(-1,9)/.001))*weights[:,None]
             blocks=local[rows]*sparse.data[:,None,None]
             Jpose=bsr_matrix((blocks,sparse.indices,sparse.indptr),
-                             shape=(len(grid)*12,count*7)).tocsr()
-            pose=np.column_stack(((p-target_p)/.00005,(r-target_r).reshape(-1,9)/.001))*weights[:,None]
+                             shape=(len(grid)*local.shape[1],count*7)).tocsr()
             residual=[pose.ravel()]; jac=[Jpose]
             for D,scale,J,weight in derivatives:
                 ratio=(D@c).ravel()/scale
@@ -320,10 +328,21 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
         yield BPoly.from_power_basis(CubicHermiteSpline(breaks,curve(breaks),curve(breaks,1)))
 
 
+def axial_recovery_reference(poses, source_times, spline, model):
+    """Change only axial roll, never source TCP positions or spray directions."""
+    revised=np.asarray(poses,float).copy()
+    base=Rotation.from_quat(revised[:,3:])
+    rolls=np.array([axial_roll_deg(r,model.fk(q)[1])
+                    for r,q in zip(base.as_matrix(),spline(source_times))])
+    revised[:,3:]=(base*Rotation.from_rotvec(
+        np.column_stack((np.zeros((len(rolls),2)),np.radians(rolls))))).as_quat()
+    return revised,float(np.max(np.abs(rolls)))
+
+
 def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik, log=lambda _:None, *, candidate_validator=None):
     # AT2 solved joints and the original retimed C2 stroke are the reference.
     ts=np.asarray(ref["times"])
-    def certify(spline, source_times=None):
+    def certify(spline, source_times=None, revised_poses=None):
         check_bounds(spline,model,limits)
         if source_times is None: source_times=ref.get("_at4_ordered_source_times")
         plan=dict(ref,spline=spline,times=spline.x,positions=spline(spline.x),
@@ -334,7 +353,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         def source_validator(i,alpha,q,p,r):
             check(i,alpha,q[:-1],p,r)
         relative=dict(plan,spline=RelativeSpline(spline))
-        validate_paint_geometry(relative,RelativeModel(model,offset,velocity),poses,samples,
+        validate_paint_geometry(relative,RelativeModel(model,offset,velocity),poses if revised_poses is None else revised_poses,samples,
             sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
             source_times=source_times)
         if candidate_validator is not None:
@@ -373,6 +392,40 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 errors.append(str(exc))
                 log(f"[AT4 CONSTRAINED] candidate rejected: {exc}")
         return None
+    def axial_recovery(reverse):
+        # Solve the five spray-relevant constraints continuously, then fit
+        # the entire stroke with bounded C2 coefficients. Only nozzle roll
+        # is free; the original XYZ, axis, standoff, timing and speed remain.
+        if (ik is not full_pose_ik or not getattr(check,"at4_allow_axial_roll",False)
+                or not hasattr(model,"solve") or len(ts)>1500):
+            return None
+        source_times=ref.get("_at4_ordered_source_times")
+        if source_times is None: return None
+        q=np.empty_like(stationary)
+        previous=None
+        for i in (range(len(ts)-1,-1,-1) if reverse else range(len(ts))):
+            stop()
+            p,r=targets[i]
+            sol=model.solve(p,r,stationary[i] if previous is None else previous)
+            if sol is None:
+                log("[AT4 AXIAL] continuous axial seed unavailable")
+                return None
+            previous=q[i]=sol[0]
+        log("[AT4 AXIAL] whole-stroke nozzle roll recovery; original TCP, spray axis and timing retained")
+        for spline in optimize_fixed_time_spline(ts,targets,q,model,limits,stop,log,
+                time.monotonic()+100.,source_times=source_times,axial=True):
+            revised,roll=axial_recovery_reference(poses,source_times,spline,model)
+            try:
+                plan=certify(spline,source_times,revised)
+            except PlanRejected as exc:
+                errors.append(str(exc))
+                log(f"[AT4 AXIAL] candidate rejected: {exc}")
+                continue
+            plan["_at4_revised_poses"]=revised
+            log(f"[AT4 AXIAL] approved by unchanged dense checks; maximum axial roll adjustment {roll:.2f} deg")
+            return plan
+        return None
+
     for reverse in (False,True):
         optimization_deadline=None
         previous=None; old=None; q=np.empty_like(stationary)
@@ -402,6 +455,8 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     f"joint {joint+1}, edge {edge+1}, dt={dt[edge]*1000:.3f}ms")
                 result=certify_joints(q)
                 if result is not None: return result
+                recovered=axial_recovery(reverse)
+                if recovered is not None: return recovered
                 # A first-feasible local IK may switch branches, and densely
                 # interpolating it creates velocity spikes. Fit a bounded
                 # whole-stroke curve before retrying individual projections.
@@ -437,6 +492,8 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         except PlanRejected as exc:
             errors.append(str(exc))
             if ref.get("_at4_pose_proposal") and str(exc).startswith("Moving pose IK failed"):
+                recovered=axial_recovery(reverse)
+                if recovered is not None: return recovered
                 recovered=constrained_recovery(stationary)
                 if recovered is not None: return recovered
                 if optimization_deadline is None: optimization_deadline=time.monotonic()+60.
@@ -459,10 +516,36 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
 def transfer(model,limits,q0,v0,a0,q1,v1,a1,duration):
     if duration<=0:
         raise PlanRejected("No positive transfer time")
-    spline=BPoly.from_derivatives([0.,duration],
-                        [[q0,v0,a0],[q1,v1,a1]])
-    check_bounds(spline,model,limits)
-    ts=np.array([0.,duration])
+    spline=BPoly.from_derivatives([0.,duration],[[q0,v0,a0],[q1,v1,a1]])
+    try:
+        check_bounds(spline,model,limits)
+    except PlanRejected as original:
+        # A long single quintic amplifies nonzero spray boundary velocity
+        # and acceleration into large excursions. Local C2 entry/exit
+        # ramps isolate those derivatives from the rest-to-rest transfer.
+        # The original duration and both boundary states stay exact.
+        zeros=np.zeros_like(q0)
+        fractions=(.04,.065,.10,.15,.22,.30,.40)
+        for left in fractions:
+            for right in fractions:
+                d0,d1=duration*left,duration*right
+                p0=q0+.5*d0*v0+d0*d0*a0/12.
+                p1=q1-.5*d1*v1+d1*d1*a1/12.
+                candidate=BPoly.from_derivatives(
+                    [0.,d0,duration-d1,duration],
+                    [[q0,v0,a0],[p0,zeros,zeros],[p1,zeros,zeros],[q1,v1,a1]])
+                try:
+                    check_bounds(candidate,model,limits)
+                except PlanRejected:
+                    continue
+                spline=candidate
+                break
+            else:
+                continue
+            break
+        else:
+            raise original
+    ts=spline.x
     return dict(times=ts,positions=spline(ts),spline=spline,duration=duration,paint=False)
 
 

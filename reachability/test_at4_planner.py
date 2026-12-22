@@ -445,6 +445,47 @@ class AT4Tests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"surface witness"):
             prepare([group],self.model,self.limits,self.settings,lambda:None)
 
+    def test_transfer_isolates_nonzero_boundary_derivatives(self):
+        from AT4_Planner import check_bounds
+        q0=np.zeros(7); q1=np.zeros(7); q1[6]=2.6
+        v0=np.zeros(7); v1=np.zeros(7); a0=np.zeros(7); a1=np.zeros(7)
+        a1[6]=5.
+        plan=transfer(self.model,self.limits,q0,v0,a0,q1,v1,a1,4.)
+        self.assertGreater(len(plan["times"]),2)
+        self.assertEqual(plan["duration"],4.)
+        for order,initial,final in zip(range(3),(q0,v0,a0),(q1,v1,a1)):
+            np.testing.assert_allclose(plan["spline"](0.,order),initial,atol=1e-10)
+            np.testing.assert_allclose(plan["spline"](4.,order),final,atol=1e-10)
+        check_bounds(plan["spline"],self.model,self.limits)
+
+    def test_axial_recovery_reference_preserves_tcp_positions_and_axes(self):
+        from AT4_Planner import axial_recovery_reference
+        from scipy.spatial.transform import Rotation
+        class RollRobot(LinearRobot):
+            def fk(self,q):
+                p,_,jp,ja=super().fk(q)
+                return p,Rotation.from_euler("z",q[6]).as_matrix(),jp,ja
+        times=np.array([0.,.5,1.])
+        poses=np.c_[np.array([[0.,0.,.2],[.05,0.,.2],[.1,0.,.2]]),
+                    np.tile([0.,0.,0.,1.],(3,1))]
+        q=np.zeros((3,7)); q[:,:3]=poses[:,:3]; q[:,6]=[.1,.2,.3]
+        revised,maximum=axial_recovery_reference(poses,times,lambda t:q,RollRobot())
+        np.testing.assert_array_equal(revised[:,:3],poses[:,:3])
+        np.testing.assert_allclose(Rotation.from_quat(revised[:,3:]).as_matrix()[:,:,2],
+                                   np.tile([0.,0.,1.],(3,1)),atol=1e-12)
+        np.testing.assert_allclose(Rotation.from_quat(revised[:,3:]).as_rotvec()[:,2],q[:,6])
+        self.assertAlmostEqual(maximum,np.degrees(.3))
+        np.testing.assert_array_equal(poses[:,3:],np.tile([0.,0.,0.,1.],(3,1)))
+
+    def test_axial_recovery_disabled_for_internal_bore(self):
+        group=self.atx_group(1,.72,150.)
+        job=group["validated_job"]
+        item=prepare([group],self.model,self.limits,self.settings,lambda:None)[0]
+        self.assertTrue(item["check"].at4_allow_axial_roll)
+        job["plan"]["sections"][0]["internal_bore"]=True
+        item=prepare([group],self.model,self.limits,self.settings,lambda:None)[0]
+        self.assertFalse(item["check"].at4_allow_axial_roll)
+
     def test_unreachable_window(self):
         self.settings["x_max"]=.60
         with self.assertRaises(PlanRejected): self.inputs()
