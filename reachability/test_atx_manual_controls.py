@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 import numpy as np
 from core.trajectory_x_pose import manual_controls,manual_group_records
-from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups
+from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups,hole_plane_path
 from core.atx_catalogue import context_signature
 from test_atx_anchor_recovery import fixture
 
@@ -72,11 +72,29 @@ class ManualTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"gun/plume"):finish(None)
         with self.assertRaisesRegex(ValueError,"collides"):finish(lambda p,q:False)
         dense=finish(lambda p,q:calls.append(p) or True)
-        self.assertEqual(len(dense),13)
-        self.assertEqual(len(calls),len(dense))
+        self.assertEqual(len(dense),4)
+        self.assertGreaterEqual(len(calls),13)
+        with self.assertRaisesRegex(ValueError,"collides"):
+            finish(lambda p,q:abs(p[0]-2.)>.01)
         self.assertTrue(all(r["_atx_collision_deferred"] for r in dense))
         self.assertTrue(all(r["_hole_route"] and r["face_index"]==-1 and
             r["surface_point_source"]=="HOLE_INSERTION_PLANE" for r in dense))
+    def test_hole_smooth_controls_and_independent_dense_checks(self):
+        xyz=np.array([[0.,0.,0.],[20.,0.,0.],[30.,15.,0.],[45.,20.,0.]])
+        poses=[dict(pose_id=i,nozzle_mm=p,surface_mm=p,quat_xyzw=[0.,0.,0.,1.],
+                    face=-1,surface_id=-1) for i,p in enumerate(xyz)]
+        calls=[]
+        path=hole_plane_path(poses,5.,lambda p,q:calls.append(p) or True)
+        knots=np.array([p["nozzle_mm"] for p in path])
+        self.assertGreater(len(calls),len(path))
+        self.assertLessEqual(np.max(np.linalg.norm(np.diff(knots,axis=0),axis=1)),5.+1e-9)
+        self.assertEqual([p["atx_pose_ids"][0] for p in path if p["atx_pose_ids"]],list(range(4)))
+        np.testing.assert_array_equal(knots[[i for i,p in enumerate(path) if p["atx_pose_ids"]]],xyz)
+        np.testing.assert_allclose(knots[:,2],0.)
+        self.assertTrue(np.any(knots[:,1]<0.))  # smooth drawing, not just chords
+        # Prevent overshoot below the first segment; use the checked polyline.
+        fallback=hole_plane_path(poses,5.,lambda p,q:p[1]>=-1e-9)
+        self.assertTrue(all(p["nozzle_mm"][1]>=-1e-9 for p in fallback))
     def test_hole_cannot_bridge_failed_controls(self):
         c=self.hole_catalogue()
         for st in c["stations"]:st["solutions"]=[dict(pose_index=i) for i in [0,2,3]]

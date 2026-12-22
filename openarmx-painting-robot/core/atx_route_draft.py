@@ -355,27 +355,83 @@ def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spaci
 
 
 def hole_plane_path(poses,spacing,validator):
-    """Interpolate only consecutive drawn hole controls; no projection to the rim."""
+    """Smooth an explicit manual hole drawing, retaining its exact controls.
+
+    Dense geometry checks are independent of exported trajectory knots.
+    An open drawing stays open; no projection to the rim or inferred closure.
+    """
+    from scipy.interpolate import CubicSpline
     from scipy.spatial.transform import Slerp
     if validator is None:
         raise ValueError("Manual hole ATX requires the existing gun/plume geometry checks at Finish.")
-    path=[]
-    for a,b in zip(poses,poses[1:]):
-        pa,pb=np.asarray(a["nozzle_mm"]),np.asarray(b["nozzle_mm"])
-        rotation=Rotation.from_quat([a["quat_xyzw"],b["quat_xyzw"]])
-        count=max(1,math.ceil(np.linalg.norm(pb-pa)/min(float(spacing),1.)),
-                  math.ceil((rotation[0].inv()*rotation[1]).magnitude()/math.radians(2)))
-        for i in range(count):
-            t=i/count
-            point=(1-t)*pa+t*pb
-            q=Slerp([0.,1.],rotation)(t).as_quat()
-            path.append(dict(nozzle_mm=point,surface_mm=point.copy(),quat_xyzw=q,face=-1,
-                             surface_id=-1,atx_pose_ids=[a["pose_id"]] if i==0 else []))
-    last=poses[-1]
-    path.append(dict(last,atx_pose_ids=[last["pose_id"]]))
-    for p in path:
-        if not validator(p["nozzle_mm"],p["quat_xyzw"]):
-            raise ValueError("Manual hole ATX: interpolated gun or spray plume collides with CAD.")
+    spacing=float(spacing)
+    xyz=np.asarray([p["nozzle_mm"] for p in poses],float)
+    rotations=Rotation.from_quat([p["quat_xyzw"] for p in poses])
+    if not math.isfinite(spacing) or spacing<=0 or len(xyz)<2:
+        raise ValueError("Manual hole ATX requires positive spacing and two controls.")
+    lengths=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    arc=np.r_[0.,np.cumsum(lengths)]
+    # Repeated controls can have different nozzle orientations. In that
+    # case preserve the original segment interpolation, not a singular spline.
+    curve=(CubicSpline(arc,xyz,axis=0,bc_type="natural")
+           if len(xyz)>2 and np.all(lengths>1e-9) else None)
+
+    def checked_path(smooth):
+        path=[]
+        for k,(a,b) in enumerate(zip(poses,poses[1:])):
+            pa,pb=xyz[k:k+2]
+            rot=rotations[k:k+2]
+            angle=(rot[0].inv()*rot[1]).magnitude()
+            orientation=Slerp([0.,1.],rot)
+            def point(t):
+                return curve(arc[k]+t*lengths[k]) if smooth else (1-t)*pa+t*pb
+            # Certify the drawn curve at the existing fine geometry spacing.
+            fine=max(1,math.ceil(lengths[k]),math.ceil(angle/math.radians(2)))
+            while True:
+                grid=np.linspace(0.,1.,fine+1)
+                points=np.asarray([point(t) for t in grid])
+                if np.max(np.linalg.norm(np.diff(points,axis=0),axis=1))<=1.+1e-9:
+                    break
+                fine*=2
+            for t,p in zip(grid,points):
+                # Keep the smooth preview within one configured waypoint
+                # spacing of the drawn chord; otherwise use the original line.
+                if smooth and np.linalg.norm(p-((1-t)*pa+t*pb))>spacing+1e-9:
+                    return None
+                if not validator(p,orientation(t).as_quat()):
+                    return None
+            count=max(1,math.ceil(lengths[k]/spacing),math.ceil(angle/math.radians(2)))
+            while True:
+                grid=np.linspace(0.,1.,count+1)
+                points=np.asarray([point(t) for t in grid])
+                if np.max(np.linalg.norm(np.diff(points,axis=0),axis=1))<=spacing+1e-9:
+                    break
+                count+=1
+            # The exported chord is also checked, not just the candidate
+            # cubic. Keep the same 1 mm / 2 degree geometry-check resolution.
+            for i in range(count):
+                p0,p1=points[i:i+2]
+                t0,t1=grid[i:i+2]
+                n=max(1,math.ceil(np.linalg.norm(p1-p0)),
+                      math.ceil(angle*(t1-t0)/math.radians(2)))
+                for f in np.linspace(0.,1.,n+1):
+                    if not validator((1-f)*p0+f*p1,orientation((1-f)*t0+f*t1).as_quat()):
+                        return None
+                p=pa.copy() if i==0 else p0
+                q=np.asarray(a["quat_xyzw"]) if i==0 else orientation(t0).as_quat()
+                path.append(dict(nozzle_mm=p,surface_mm=p.copy(),quat_xyzw=q,face=-1,
+                                 surface_id=-1,atx_pose_ids=[a["pose_id"]] if i==0 else []))
+        last=poses[-1]
+        path.append(dict(last,atx_pose_ids=[last["pose_id"]]))
+        return path
+    # Use the smooth drawing when CAD permits; otherwise retain the checked
+    # straight interpolation rather than dropping controls or bypassing CAD.
+    if curve is not None:
+        path=checked_path(True)
+        if path is not None:return path
+    path=checked_path(False)
+    if path is None:
+        raise ValueError("Manual hole ATX: interpolated gun or spray plume collides with CAD.")
     return path
 
 
