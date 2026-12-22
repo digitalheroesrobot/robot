@@ -182,7 +182,7 @@ def join_strokes(strokes,search,stop,progress=lambda _:None,*,allow_partial=Fals
         return []
     points=[]
     for s in strokes:
-        points.append([dict(p,surface_id=s["surface"]) for p in s["points"]])
+        points.append([dict(p,surface_id=p.get("surface_id",s["surface"])) for p in s["points"]])
     n=len(points)
     def route(i,reverse):return points[i][::-1] if reverse else points[i]
     starts=sorted(set(np.linspace(0,n-1,min(n,8)).round().astype(int)))

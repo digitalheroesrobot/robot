@@ -47,16 +47,14 @@ def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,pr
 
 def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,gid,conveyor,
                          minimum,maximum,event,*,progress_callback):
-    from core.atx_adaptive_speed import prepare_geometry
+    from core.atx_anchor_recovery import recover_ranked_geometry
     def stop():
         if event.is_set():raise RuntimeError("ATX route draft cancelled")
-    groups=prepare_geometry(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,
-                            stop,progress_callback,allow_partial=True)
-    from core.atx_group_connection import ConnectionSearch, join_strokes
-    group=next((g for g in groups if g["group"]==gid),None)
-    if group and len(group["strokes"])>1:
-        search=ConnectionSearch(vertices,faces,labels,allowed,
-            {s["surface"] for s in group["strokes"]},profile,spacing,tilt,stop)
+    group,search=recover_ranked_geometry(catalogue,vertices,faces,labels,allowed,profile,
+                                       spacing,tilt,gid,stop,progress_callback)
+    groups=[group]
+    from core.atx_group_connection import join_strokes
+    if len(group["strokes"])>1:
         joined=join_strokes(group["strokes"],search,stop,progress_callback,allow_partial=True)
         original_ids={i for s in group["strokes"] for p in s["points"] for i in p.get("atx_pose_ids",[])}
         joined_ids={i for s in joined for p in s["points"] for i in p.get("atx_pose_ids",[])}
@@ -74,6 +72,19 @@ def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing
     if len(result["covered_pose_ids"])<result["total"]:
         progress_callback(f"[ATX CONNECT] Partial continuous route: {len(result['covered_pose_ids'])}/{result['total']} ATX anchors. "
                           "Remaining surface poses are not included.")
+    included=set(result["covered_pose_ids"])
+    selected=[p for p in catalogue["poses"] if p["group_id"]==gid]
+    result["uncovered_pose_ids"]=[p["pose_id"] for p in selected if p["pose_id"] not in included]
+    covered_surfaces={p["surface_id"] for p in selected if p["pose_id"] in included}
+    selected_surfaces={int(k) for k,g in catalogue["surface_groups"].items() if int(g)==gid}
+    result["uncovered_surface_ids"]=sorted(selected_surfaces-covered_surfaces)
+    result["surface_pose_coverage"]=[
+        dict(surface_id=patch,retained=sum(p["surface_id"]==patch and p["pose_id"] in included for p in selected),
+             total=sum(p["surface_id"]==patch for p in selected))
+        for patch in sorted(selected_surfaces)]
+    result["anchor_recovery_surfaces"]=group["anchor_recovery_surfaces"]
+    progress_callback(f"[ATX RECOVERY] Uncovered saved poses: {result['uncovered_pose_ids']}; "
+                      f"surfaces without retained anchors: {result['uncovered_surface_ids']}.")
     result["status"]="ATX_RANKED_ROUTE_DRAFT"
     return result
 

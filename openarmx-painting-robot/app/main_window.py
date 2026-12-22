@@ -6819,6 +6819,18 @@ class MainWindow(QMainWindow):
             f"Nominal spray time {result['painting_time_s']:.3f} s.\n"
             "Sampled ATX planning hypothesis: dense IK, ramps, transfers and dynamics require AT2/AT4. "
             "Save sets the configured product X; no hardware motion.")
+        coverage=result.get("surface_pose_coverage",[])
+        if coverage:
+            details="; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses" for r in coverage)
+            label.setText(label.text()+"\n"+details+" (sampled pose coverage, not coating area).")
+        missing=result.get("uncovered_pose_ids",[])
+        if missing:
+            label.setText(label.text()+f"\nPARTIAL — {len(missing)} saved poses not included; IDs: "
+                +", ".join(map(str,missing[:60]))+(" … (see recovery log)" if len(missing)>60 else ""))
+        fallback=result.get("anchor_recovery_surfaces",[])
+        if fallback:
+            label.setText(label.text()+"\nLocal anchor recovery on surfaces "+", ".join(map(str,fallback))
+                         +"; original full contour coverage is not certified.")
         label.setWordWrap(True); layout.addWidget(label)
         plot=QtInteractor(dialog); layout.addWidget(plot.interactor,1)
         xyz=preview_world_points(vertices,target)
