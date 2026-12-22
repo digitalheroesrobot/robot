@@ -196,9 +196,15 @@ class RobotEnvironmentManager(QObject):
         if self._process is None or self._process.poll() is not None:
             self._fail("The robot environment launch exited before RViz started.")
             return
-        self.state_changed.emit(
-            "STARTING", f"STARTING {self._mode} 3D VIEW...\nWaiting for RViz window embedding.", False, True
+        # Keep MoveIt readiness intact while the RViz widget is being started.
+        # The operator START button depends on this state remaining READY.
+        state = "READY" if self._moveit_ready else "STARTING"
+        message = (
+            f"{self._mode} MOVEIT READY. Starting 3D view..."
+            if self._moveit_ready
+            else f"STARTING {self._mode} 3D VIEW...\nWaiting for RViz window embedding."
         )
+        self.state_changed.emit(state, message, False, True)
         self.rviz.start()
 
     def _poll_environment(self):
