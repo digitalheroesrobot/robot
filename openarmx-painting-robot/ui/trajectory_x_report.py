@@ -145,6 +145,10 @@ class ATXPoseReport(QDialog):
             "Sparse controls only; speed and length calculated on Finish Spray Path.\n"+
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
+        if route.get("single_station"):
+            self.route_info.setText(self.route_info.text()+
+                "\nTerminal single X: configured minimum speed on Finish. "
+                "Any forward timing is provisional until AT4 passes; if it does not fit, stationary AT2 only.")
         if route.get("uncovered_surface_ids"):
             self.route_info.setText(self.route_info.text()+ "\nNo retained direct controls on surfaces: "+
                 ", ".join(map(str,route["uncovered_surface_ids"])))

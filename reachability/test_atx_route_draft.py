@@ -152,6 +152,78 @@ class RankDraftTests(unittest.TestCase):
         self.assertEqual(len(dense),len(points))
         np.testing.assert_allclose([r["nozzle_point_product"] for r in dense],[p["nozzle"] for p in points])
 
+    def test_terminal_single_station_uses_minimum_without_extrapolating_atx_passes(self):
+        from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups,SINGLE_STATION_FIELD,TIMING_FIELDS
+        from core.atx_catalogue import context_signature
+        from core.trajectory_x_pose import standard_controls
+        from test_atx_anchor_recovery import fixture as mesh_fixture
+        c,mesh=mesh_fixture()
+        source=c["poses"][0]
+        q=np.asarray(source["quat_xyzw"])
+        from scipy.spatial.transform import Rotation
+        n=-Rotation.from_quat(q).as_matrix()[:,2]
+        patch=source["surface_id"]
+        points=[dict(nozzle=np.asarray(source["nozzle_mm"])+[i,0,0],
+            surface=np.asarray(source["surface_mm"])+[i,0,0],normal=n,quat=q,face=source["face"])
+            for i in range(0,21,5)]
+        geometry=dict(strokes=[dict(patch_id=patch,surface_group_id=1,points=points,control_indices=[0,4])])
+        c.update(poses=standard_controls(geometry,{patch:1}),surface_groups={str(patch):1},
+            surface_methods={str(patch):"contour"},selected_surface_ids=[patch],
+            reach_bound_counts=[2]*3,_standard_geometry=geometry)
+        for s in c["stations"]:
+            s.update(checked_ids=[0,1],reach_bound_count=2,solutions=[])
+        c["stations"][0]["solutions"]=[dict(pose_index=i) for i in (0,1)]
+        route=select_sampled_groups(c)["groups"][0]
+        self.assertTrue(route["single_station"])
+        self.assertEqual(route["start_x_m"],route["end_x_m"])
+        profile=dict(standoff_mm=50.,spray_cone_angle_deg=50.,overlap_percent=50.)
+        signature=context_signature(*mesh,profile,5.,45.)
+        def finish(route,other=None):
+            rows=sparse_group_records(route,1.,np.eye(4),150.,signature)
+            return finish_sparse_groups(rows+([other] if other else []),*mesh,profile,5.,45.,
+                                        1.,np.eye(4),.03,50.,300.)
+        dense=finish(route)
+        self.assertTrue(all(r[SINGLE_STATION_FIELD] for r in dense))
+        self.assertEqual(group_speed(dense,50.,300.),50.)
+        self.assertEqual(confirmed_x(dense,.8),route["start_x_m"])
+        np.testing.assert_allclose([dense[0][k] for k in TIMING_FIELDS],
+                                  [route["start_x_m"]+.012,.4,.4])
+        # Insufficient range: still usable by stationary AT2, not AT4.
+        short=finish(dict(route,forward_x_limit_m=route["start_x_m"]+.001))
+        self.assertEqual(group_speed(short,50.,300.),50.)
+        self.assertTrue(all(not any(k in r for k in TIMING_FIELDS) for r in short))
+        # A group saved from a separate ATX scan must also prevent extrapolation.
+        from core.confirmed_world_x import FIELD
+        other=dict(group_id=2,stroke_id=2,timestamp=0.,t_product_s=0.,
+                   **{FIELD:route["start_x_m"]+.001})
+        conflicting=finish(route,other)[:-1]
+        self.assertTrue(all(not any(k in r for k in TIMING_FIELDS) for r in conflicting))
+
+    def test_single_station_must_follow_other_ranked_group_areas(self):
+        from core.atx_route_draft import select_sampled_groups
+        from test_atx_anchor_recovery import fixture as mesh_fixture
+        c,_=mesh_fixture()
+        poses=c["poses"]
+        poses[2]["group_id"]=poses[3]["group_id"]=2
+        for p in poses[2:]: p["surface_id"]=42
+        c["selected_group_ids"]=[1,2]
+        c["selected_surface_ids"].append(42)
+        c["surface_groups"]["42"]=2
+        c["surface_methods"]["42"]="contour"
+        def set_passes(passes):
+            for station,ids in zip(c["stations"],passes):
+                station["solutions"]=[dict(pose_index=i) for i in ids]
+            return select_sampled_groups(c)
+        earlier=set_passes([[0,1],[2,3],[2,3]])
+        self.assertEqual([r["group"] for r in earlier["groups"]],[2])
+        self.assertIn("conflicts",earlier["failed_groups"][0]["reason"])
+        overlap=set_passes([[2,3],[0,1,2,3],[]])
+        self.assertEqual([r["group"] for r in overlap["groups"]],[2])
+        self.assertIn("conflicts",overlap["failed_groups"][0]["reason"])
+        terminal=set_passes([[2,3],[2,3],[0,1]])
+        self.assertEqual([r["group"] for r in terminal["groups"]],[2,1])
+        self.assertTrue(terminal["groups"][-1]["single_station"])
+
     def test_speed_is_not_silently_changed(self):
         rows=[{SPEED_FIELD:160.},{SPEED_FIELD:160.}]
         self.assertEqual(group_speed(rows,50.,300.),160.)

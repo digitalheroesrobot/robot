@@ -677,6 +677,9 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
         if any(int(r.get("_repeat_count",1))!=1 or not r.get("spray_on",True) for r in source):
             raise PlanRejected("AT4 does not yet support repeated or explicit spray-off source strokes")
         timing=atx_timing(source,x,settings)
+        if any(r.get("_atx_single_station",False) for r in source):
+            log(f"[AT4] Group {g['group_id']}: provisional forward timing from one ATX station; "
+                "moving geometry, dynamics and collision certification required")
         target=timing["speed"]*1000.
         bounds=job["plan"].get("at2_speed_range_mm_s")
         if not (isinstance(bounds,list) and len(bounds)==2

@@ -5,6 +5,7 @@ from scipy.spatial.transform import Rotation
 
 SPEED_FIELD="_atx_target_speed_mm_s"
 TIMING_FIELDS=("_atx_end_x_m","_atx_window_s","_atx_painting_time_s")
+SINGLE_STATION_FIELD="_atx_single_station"
 
 
 def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,progress=lambda _:None):
@@ -110,7 +111,11 @@ def draft_records(result,factor,actor,spacing):
     confirm_strokes(strokes,{str(result["group"]):result["start_x_m"]})
     records=draft_route_records(strokes,factor,actor,result["speed_mm_s"],spacing)
     for row in records:
-        metadata=dict(zip((SPEED_FIELD,*TIMING_FIELDS),(result["speed_mm_s"],result["end_x_m"],result["window_s"],result["painting_time_s"])))
+        metadata={SPEED_FIELD:result["speed_mm_s"]}
+        if result.get("single_station"):
+            metadata[SINGLE_STATION_FIELD]=True
+        if not result.get("stationary_only"):
+            metadata.update(zip(TIMING_FIELDS,(result["end_x_m"],result["window_s"],result["painting_time_s"])))
         row.update(metadata)
         for guide in row.get("_standard_guide",[]):guide.update(metadata)
     return records
@@ -128,8 +133,9 @@ def group_speed(rows,minimum,maximum):
 def select_sampled_groups(catalogue, *, availability=None):
     """Select the greatest common set of passed controls over adjacent X samples.
 
-    Pure catalogue arithmetic: no new IK, CAD generation, interpolation or
-    speed search. An isolated station does not establish a moving window.
+    Pure catalogue arithmetic: no new IK, CAD generation or interpolation.
+    An isolated terminal station may retain controls for stationary AT2.
+    It does not establish a moving availability window.
     """
     from core.atx_group_availability import group_availability
     grid=catalogue["world_x_m"]
@@ -158,7 +164,7 @@ def select_sampled_groups(catalogue, *, availability=None):
         if len(exterior)>=2:runs.append(exterior)
         return runs
     stations={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
-    ready=[]; failed=[]
+    ready=[]; failed=[]; ranked=[]
     for gid,info in (group_availability(catalogue) if availability is None else availability).items():
         rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
         sets=[stations.get(i,set())&rows for i in range(len(grid))]
@@ -173,15 +179,33 @@ def select_sampled_groups(catalogue, *, availability=None):
                 seen.update((j,common) for j in range(lo,hi))
                 score=(len(common),grid[hi]-grid[lo],-grid[lo])
                 if best is None or score>best[0]:best=(score,common,lo,hi)
+        # Preserve existing positive-window selection. Only if no such
+        # route exists rank the independently passed one-station controls.
         if best is None:
-            failed.append(dict(group=gid,reason="No two or more controls share a positive sampled X window."))
+            for i,passed in enumerate(sets):
+                for common in continuous_options(frozenset(passed),rows):
+                    if len(common)<2:continue
+                    score=(len(common),0.,-grid[i])
+                    if best is None or score>best[0]:best=(score,common,i,i)
+        if best is None:
+            failed.append(dict(group=gid,reason="No two or more controls share a sampled X position."))
             continue
+        ranked.append((gid,info,rows,best))
+    for gid,info,rows,best in ranked:
         _,common,lo,hi=best
+        single=lo==hi
+        # A terminal single station cannot compete with another selected
+        # group whose interval extends to this X or starts further forward.
+        if single and any(other!=gid and grid[entry[3]]>=grid[lo]-1e-9
+                          for other,_,_,entry in ranked):
+            failed.append(dict(group=gid,reason="Single sampled X conflicts with another group's current or later X area."))
+            continue
         selected=[poses[i] for i in sorted(common)]
         all_poses=[poses[i] for i in sorted(rows)]
         patches=sorted(int(p) for p,g in catalogue["surface_groups"].items() if int(g)==gid)
         chosen={p["pose_id"] for p in selected}
         ready.append(dict(group=gid,start_x_m=grid[lo],end_x_m=grid[hi],
+            **(dict(single_station=True,forward_x_limit_m=float(grid[-1])) if single else {}),
             total=info["total"],covered_pose_ids=sorted(chosen),poses=selected,
             source_poses=all_poses,surface_methods={str(p):catalogue["surface_methods"][str(p)] for p in patches},
             uncovered_pose_ids=[p["pose_id"] for p in all_poses if p["pose_id"] not in chosen],
@@ -331,6 +355,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
     Preserve every saved control and its chosen X window. Separate checked
     bore arcs become independent spray groups, never spray-on gap bridges.
     Interpolate with existing CAD checks; no scheduler or reranking.
+    An isolated terminal station uses minimum speed, with a provisional
+    forward interval only if it fits the configured range and other groups.
     """
     from itertools import groupby
     from core.atx_catalogue import context_signature
@@ -342,6 +368,20 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         raise ValueError("Positive conveyor speed and approved 50–300 mm/s range required.")
     signature=context_signature(vertices,faces,labels,allowed,profile,spacing,tilt)
     out=[]
+    # Check saved groups too (including groups from other catalogue loads).
+    # Never infer a forward allowance from an unknown or conflicting group.
+    from core.confirmed_world_x import FIELD
+    saved_areas={}
+    for r in records:
+        key=r["group_id"]
+        route=r.get("_atx_sparse_route")
+        if route:
+            saved_areas[key]=(float(route["start_x_m"]),float(route["end_x_m"]))
+        elif key not in saved_areas and FIELD in r:
+            x=float(r[FIELD])
+            saved_areas[key]=(x,float(r.get(TIMING_FIELDS[0],x)))
+        elif key not in saved_areas:
+            saved_areas[key]=None
     # Reserve IDs across the whole input, including groups not yet expanded.
     next_group=max((int(r["group_id"]) for r in records),default=0)+1
     next_stroke=max((int(r["stroke_id"]) for r in records),default=-1)+1
@@ -366,7 +406,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # endpoint passes, not a new geometric reachability claim.
         if all("standard_stroke_index" in p for p in route["source_poses"]):
             strokes,search=standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spacing,tilt)
-        elif len(chosen)==len(route["source_poses"]):
+        elif len(chosen)==len(route["source_poses"]) and not route.get("single_station"):
             n=len(route["poses"]); ids=list(range(n))
             grid=[route["start_x_m"],route["end_x_m"]]
             cat=dict(poses=route["poses"],world_x_m=grid,selected_group_ids=[gid],
@@ -413,7 +453,14 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         retained={i for s in strokes for p in s["points"] for i in p.get("atx_pose_ids",[])}
         if not strokes or (len(strokes)!=1 and not separate_bore_arcs) or retained!=chosen:
             raise ValueError(f"Group {gid}: no continuous checked connection retaining every saved control.")
-        seconds=(route["end_x_m"]-route["start_x_m"])/conveyor
+        single=route.get("single_station",False)
+        start=float(route["start_x_m"])
+        seconds=(route["end_x_m"]-start)/conveyor
+        if single and (not math.isfinite(start) or abs(seconds)>1e-9):
+            raise ValueError(f"Group {gid}: invalid single-station metadata.")
+        terminal=single and len(strokes)==1 and all(
+            other==rows[0]["group_id"] or (area is not None and area[1]<start-1e-9)
+            for other,area in saved_areas.items())
         # Each arc keeps the original sampled availability window. This is
         # independent feasibility, not a combined conveyor timing guarantee.
         for index,stroke in enumerate(strokes):
@@ -422,12 +469,24 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             if index:
                 next_group+=1;next_stroke+=1
             length=arc(stroke["points"])
-            if length<=0 or seconds<=0:raise ValueError(f"Group {gid}: invalid length or conveyor window.")
-            speed=max(minimum,length/seconds)
-            if speed>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {speed:.3f} mm/s exceeds {maximum:.3f} mm/s.")
-            speed=min(speed,maximum)
-            dense=draft_records(dict(route,group=group_id,strokes=[stroke],speed_mm_s=speed,
-                                     window_s=seconds,painting_time_s=length/speed),
+            if length<=0 or not math.isfinite(length):raise ValueError(f"Group {gid}: invalid path length.")
+            if single:
+                speed=minimum
+                duration=length/speed
+                end=start+conveyor*duration
+                limit=float(route["forward_x_limit_m"])
+                # No claim that X beyond the station passed ATX. AT4 must
+                # validate every moving pose; if no room, retain AT2 only.
+                moving_proposal=terminal and math.isfinite(limit) and end<=limit+1e-9
+                timing=dict(end_x_m=end,window_s=duration,painting_time_s=duration,
+                            stationary_only=not moving_proposal)
+            else:
+                if seconds<=0:raise ValueError(f"Group {gid}: invalid conveyor window.")
+                speed=max(minimum,length/seconds)
+                if speed>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {speed:.3f} mm/s exceeds {maximum:.3f} mm/s.")
+                speed=min(speed,maximum)
+                timing=dict(window_s=seconds,painting_time_s=length/speed)
+            dense=draft_records(dict(route,group=group_id,strokes=[stroke],speed_mm_s=speed,**timing),
                                 factor,actor,spacing)
             for r in dense:
                 r["group_id"]=group_id;r["stroke_id"]=stroke_id
