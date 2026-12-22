@@ -1,7 +1,8 @@
 """Publish the selected product STL and three fixed robot CSV paths to RViz.
 
-The product mesh is published once as a World-frame MESH_RESOURCE marker.
-The CSV paths remain in their own robot base frames and are never shifted
+The product mesh is published as one MESH_RESOURCE marker attached to a
+dedicated TF frame whose pose is updated relative to World. The CSV paths
+remain in their own robot base frames and are never shifted
 when the product pose changes. This service is visualization-only: it does
 not register collision objects or send commands to any robot.
 """
@@ -83,10 +84,12 @@ class TrajectoryVisualizationManager(QObject):
             from visualization_msgs.msg import Marker, MarkerArray
 
             context = Context()
+            self._context = context
             rclpy.init(context=context)
             node = rclpy.create_node(
                 "operator_station_visualization", context=context
             )
+            self._node = node
             qos = QoSProfile(
                 depth=1,
                 reliability=ReliabilityPolicy.RELIABLE,
@@ -101,8 +104,6 @@ class TrajectoryVisualizationManager(QObject):
             executor = SingleThreadedExecutor(context=context)
             executor.add_node(node)
 
-            self._context = context
-            self._node = node
             self._executor = executor
             self._publishers = publishers
             self._marker_type = Marker
@@ -198,6 +199,7 @@ class TrajectoryVisualizationManager(QObject):
         """Remove the current product and all three trajectory marker sets from RViz."""
         with self._lock:
             self._product_marker = None
+            self._product_pose = None
             self._trajectory_markers = {robot: [] for robot in (1, 2, 3)}
             self._selected_product_name = None
             self._clear_pending = {robot: True for robot in (1, 2, 3)}
@@ -265,7 +267,7 @@ class TrajectoryVisualizationManager(QObject):
         return points
 
     def _make_product_marker(self, mesh_path):
-        """Create one World-frame mesh marker; RViz resolves the STL resource."""
+        """Create one mesh marker attached to the dedicated moving product TF frame."""
         marker = self._marker_type()
         marker.header.frame_id = self.PRODUCT_TF_FRAME
         marker.frame_locked = True
