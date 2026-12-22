@@ -92,6 +92,14 @@ class OperatorHMI(QMainWindow):
         language.setObjectName("Language")
         language.setMinimumHeight(54)
         header.addWidget(language)
+        # Show a thumbnail from the product dialog beside the selected product name.
+        self.product_preview = QLabel()
+        self.product_preview.setObjectName("ProductThumbnail")
+        self.product_preview.setFixedSize(76, 58)
+        self.product_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.product_preview.hide()
+        header.addWidget(self.product_preview)
+
         self.object_button = QPushButton("PRODUCT SELECT")
         self.object_button.setObjectName("ObjectSelect")
         self.object_button.setMinimumHeight(52)
@@ -403,6 +411,19 @@ class OperatorHMI(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.selected_product = dialog.selected_product_data()
             self.object_button.setText(self.selected_product["name"])
+
+            # Reuse the preview rendered in the selection dialog; do not load the STL again.
+            preview = dialog.selected_preview_pixmap
+            if preview is not None and not preview.isNull():
+                self.product_preview.setPixmap(
+                    preview.scaled(
+                        self.product_preview.size(),
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+                self.product_preview.show()
+
             # Notify the visualization service after the dialog has validated all product files.
             self.product_selected.emit(self.selected_product)
 
