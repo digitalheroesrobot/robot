@@ -29,6 +29,106 @@ ANGLE_TOL = math.radians(.1)
 SAMPLE_JOINT_TOL = 1e-7
 
 
+# The control station's normal simulation launches Robot 2 and Robot 3 as
+# independent namespaced ros2_control stacks. This exception is ONLY for the
+# direct fake-hardware executor; AT3/AT4 analysis keeps its strict graph policy.
+SIBLING_NAMESPACES=("/robot2","/robot3")
+ACTION_TYPE="control_msgs/action/FollowJointTrajectory"
+MANAGER_SERVICE_PREFIX="controller_manager_msgs/srv/"
+
+
+def direct_graph(nodes, services, actions, joint_publishers):
+    """Verify exact endpoint owners and return the known sibling namespaces.
+
+    Endpoint records are (owner_node, namespace, endpoint, types). Duplicate
+    global managers, unknown namespaces and cross-namespace servers fail closed.
+    """
+    nodes=list(nodes)
+    if nodes.count(("move_group","/"))!=1 or nodes.count(("controller_manager","/"))!=1:
+        raise PlanRejected("AT4 requires exactly one global Robot 1 MoveIt/controller manager")
+    if any(name in ("robot1_reachability_joint_state_publisher",
+                    "robot1_reachability_robot_state_publisher") for name,_ in nodes):
+        raise PlanRejected("Mixed hardware-free and controller simulation runtimes")
+    managers=[ns for name,ns in nodes if name=="controller_manager"]
+    if (len(managers)!=len(set(managers)) or
+            not set(managers)<={"/",*SIBLING_NAMESPACES}):
+        raise PlanRejected(f"AT4 ambiguous controller managers: {managers}")
+    siblings=tuple(ns for ns in SIBLING_NAMESPACES if ns in managers)
+    # Only the shipped Robot 2/3 namespaces can coexist with Robot 1.
+    manager_paths={ns:ns.rstrip("/")+"/controller_manager" for ns in managers}
+    controller_names={ns:(ns[1:]+"_" if ns!="/" else "")+"left_joint_trajectory_controller"
+                      for ns in managers}
+    controller_paths={ns:ns.rstrip("/")+"/"+name for ns,name in controller_names.items()}
+    for name,ns,endpoint,types in services:
+        if any(t.startswith(MANAGER_SERVICE_PREFIX) for t in types):
+            if (name!="controller_manager" or ns not in manager_paths or
+                    not endpoint.startswith(manager_paths[ns]+"/")):
+                raise PlanRejected(f"AT4 unexpected controller service owner: {ns}/{name} {endpoint}")
+    for ns,manager in manager_paths.items():
+        for suffix,kind in (("list_hardware_components","ListHardwareComponents"),
+                            ("list_controllers","ListControllers")):
+            endpoint=manager+"/"+suffix
+            owners=[(n,nspace) for n,nspace,path,types in services
+                    if path==endpoint and MANAGER_SERVICE_PREFIX+kind in types]
+            if owners!=[("controller_manager",ns)]:
+                raise PlanRejected(f"AT4 missing or ambiguous service: {endpoint}; owners={owners}")
+    for name,ns,endpoint,types in actions:
+        if ACTION_TYPE in types and (ns not in controller_paths or
+                name!=controller_names[ns] or endpoint!=controller_paths[ns]+"/follow_joint_trajectory"):
+            raise PlanRejected(f"AT4 unexpected trajectory action server: {ns}/{name} {endpoint}")
+    for ns,controller in controller_paths.items():
+        endpoint=controller+"/follow_joint_trajectory"
+        owners=[(n,nspace) for n,nspace,path,types in actions if path==endpoint and ACTION_TYPE in types]
+        if owners!=[(controller_names[ns],ns)] or nodes.count(owners[0])!=1:
+            raise PlanRejected(f"AT4 missing or ambiguous trajectory server: {endpoint}; owners={owners}")
+    # Namespaced robot joint-state streams must not be fed into Robot 1.
+    if any(ns!="/" for _,ns in joint_publishers):
+        raise PlanRejected("AT4 namespaced joint publisher on Robot 1 /joint_states")
+    return siblings
+
+
+def inspect_direct_graph(node):
+    from rclpy.action.graph import get_action_server_names_and_types_by_node
+    nodes=node.get_node_names_and_namespaces()
+    services=[]; actions=[]
+    for name,namespace in sorted(set(nodes)):
+        services.extend((name,namespace,endpoint,types) for endpoint,types in
+                        node.get_service_names_and_types_by_node(name,namespace))
+        actions.extend((name,namespace,endpoint,types) for endpoint,types in
+                       get_action_server_names_and_types_by_node(node,name,namespace))
+    if sorted(node.get_node_names_and_namespaces())!=sorted(nodes):
+        raise PlanRejected("AT4 controller graph changed during discovery; retry")
+    return direct_graph(nodes,services,actions,
+                        [(p.node_name,p.node_namespace) for p in node.get_publishers_info_by_topic("/joint_states")])
+
+
+def verify_sibling_hardware(namespace, components, controllers):
+    """Allow only active fake components with isolated sibling command joints."""
+    expected={f"openarmx_{namespace[1:]}_left_joint{i}" for i in range(1,8)}
+    expected_interfaces={j+"/position" for j in expected}
+    if namespace not in SIBLING_NAMESPACES or not components:
+        raise PlanRejected(f"AT4 missing sibling fake hardware: {namespace}")
+    joints=set()
+    for component in components:
+        plugin=getattr(component,"plugin_name",getattr(component,"class_type",None))
+        legacy=getattr(component,"class_type",None)
+        if (plugin not in {"fake_components/GenericSystem","mock_components/GenericSystem"} or
+                (legacy and legacy!=plugin) or getattr(getattr(component,"state",None),"label",None)!="active"):
+            raise PlanRejected(f"AT4 unverified sibling hardware: {namespace} {plugin!r}")
+        interfaces=[i.name.split("/")[0] for i in component.command_interfaces]
+        if not set(interfaces)<=expected:
+            raise PlanRejected(f"AT4 sibling hardware has foreign joints: {namespace}")
+        joints.update(interfaces)
+    if joints!=expected:
+        raise PlanRejected(f"AT4 incomplete sibling hardware: {namespace}")
+    name=namespace[1:]+"_left_joint_trajectory_controller"
+    active=[c for c in controllers if c.state=="active" and c.name==name]
+    if (len(active)!=1 or active[0].type!="joint_trajectory_controller/JointTrajectoryController" or
+            set(active[0].claimed_interfaces)!=expected_interfaces or
+            any(c.state=="active" and c.name!=name and c.claimed_interfaces for c in controllers)):
+        raise PlanRejected(f"AT4 sibling controller claims not isolated: {namespace}")
+
+
 def make_plan(times, q, v, a, *, paint=False, speed=0.):
     times = np.asarray(times, float)
     q, v, a = [np.asarray(x, float) for x in (q,v,a)]
@@ -337,7 +437,6 @@ def run(args):
     from rclpy.time import Time
     from rclpy.duration import Duration
     from rclpy.action import ActionClient
-    from rclpy.action.graph import get_action_server_names_and_types_by_node
     from rclpy.signals import SignalHandlerOptions
     from rclpy.qos import QoSProfile, DurabilityPolicy
     from rcl_interfaces.srv import GetParameters
@@ -350,7 +449,7 @@ def run(args):
     from trajectory_msgs.msg import JointTrajectoryPoint
     from visualization_msgs.msg import Marker,MarkerArray
     from moveit_msgs.srv import GetStateValidity
-    from controller_manager_msgs.srv import ListControllers
+    from controller_manager_msgs.srv import ListControllers,ListHardwareComponents
     from openarmx_validated_painting import Runtime,FRAME,TIP,GROUP,scene_fingerprints,assert_scene_unchanged
     from AT4_Scene import MovingScene,AnalysisBudget
     from AT4_Simulation import simulation_limits,limit_snapshot,verify_live_limits
@@ -381,25 +480,34 @@ def run(args):
         if stop: raise InterruptedError("AT4 simulation stopped")
     try:
         runtime=Runtime(args)
-        runtime.verify_simulation()
         node=runtime.node
-        from AT3_Scene import OFFLINE_PUBLISHERS
-        nodes=node.get_node_names_and_namespaces()
-        if nodes.count(("controller_manager","/"))!=1 or any(n in OFFLINE_PUBLISHERS for n,_ in nodes):
-            raise PlanRejected("Direct AT4 execution requires exclusive verified fake hardware")
-        # Verify exclusive position controller claims, compatible wall clock
-        # and no ambiguous controllers before creating a direct action client.
+        siblings=inspect_direct_graph(node)
+        print(f"[AT4 EXEC] Robot 1 controller=/controller_manager; independent simulation namespaces={list(siblings)}",flush=True)
+
+        class DirectMovingScene(MovingScene):
+            def graph_mode(self):
+                if inspect_direct_graph(self.node)!=siblings:
+                    raise PlanRejected("AT4 sibling simulation graph changed")
+                return "fake_hardware"
+
+        # The inherited scene transaction still verifies the live Robot 1
+        # fake hardware and all collision scene/state checks on every sample.
+        # Recheck the isolated sibling hardware at each execution gate.
+        for ns in siblings:
+            for suffix,typ in (("list_hardware_components",ListHardwareComponents),
+                               ("list_controllers",ListControllers)):
+                service=ns+"/controller_manager/"+suffix
+                runtime.clients[service]=node.create_client(typ,service)
+
         def verify_controller():
-            nodes=node.get_node_names_and_namespaces()
-            if nodes.count(("controller_manager","/"))!=1 or any(n in OFFLINE_PUBLISHERS for n,_ in nodes):
-                raise PlanRejected("AT4 fake controller graph changed")
+            if inspect_direct_graph(node)!=siblings:
+                raise PlanRejected("AT4 sibling simulation graph changed")
             runtime.verify_simulation()
-            endpoint="/left_joint_trajectory_controller/follow_joint_trajectory"
-            owners=[(name,ns) for name,ns in nodes
-                    if any(topic==endpoint and "control_msgs/action/FollowJointTrajectory" in types
-                           for topic,types in get_action_server_names_and_types_by_node(node,name,ns))]
-            if owners!=[("left_joint_trajectory_controller","/")]:
-                raise PlanRejected("Expected one verified Robot 1 action server")
+            for ns in siblings:
+                prefix=ns+"/controller_manager/"
+                components=runtime.call(prefix+"list_hardware_components",ListHardwareComponents.Request()).component
+                controllers=runtime.call(prefix+"list_controllers",ListControllers.Request()).controller
+                verify_sibling_hardware(ns,components,controllers)
             controllers=runtime.call("/controller_manager/list_controllers",ListControllers.Request()).controller
             active=[c for c in controllers if c.name=="left_joint_trajectory_controller" and c.state=="active"]
             expected={j+"/position" for j in JOINTS}
@@ -416,6 +524,8 @@ def run(args):
                 raise PlanRejected("AT4 direct execution needs the seven-joint wall-clock controller")
             if node.get_parameter("use_sim_time").value:
                 raise PlanRejected("AT4 action client clock differs from controller")
+            if inspect_direct_graph(node)!=siblings:
+                raise PlanRejected("AT4 controller graph changed during verification")
         verify_controller()
         deadline=time.monotonic()+5
         while not runtime.tf.can_transform(FRAME,"world",Time()):
@@ -431,7 +541,7 @@ def run(args):
             t=np.eye(4); t[:3,:3]=rot.as_matrix(); t[:3,3]=[x,y,z]
             return world_to_base@t
         budget=AnalysisBudget(900.)
-        session=MovingScene(node,vertices,faces,transform(args.current_x),budget)
+        session=DirectMovingScene(node,vertices,faces,transform(args.current_x),budget)
         if session.runtime_mode!="fake_hardware":
             raise PlanRejected("No actual fake controller runtime")
         description=session.read_description("move_group")

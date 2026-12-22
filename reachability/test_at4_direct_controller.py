@@ -1,6 +1,7 @@
 """ROS-free tests of the AT4 direct simulation trajectory."""
 import ast
 from dataclasses import replace
+from types import SimpleNamespace as NS
 from pathlib import Path
 import sys
 import unittest
@@ -8,7 +9,8 @@ import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
-from openarmx_at4_execute import prepare,paint_plan,PlanRejected,CollisionRejected
+from openarmx_at4_execute import (prepare,paint_plan,PlanRejected,CollisionRejected,
+    direct_graph,verify_sibling_hardware,ACTION_TYPE,MANAGER_SERVICE_PREFIX)
 from openarmx_at4_replay import Sample
 
 
@@ -76,6 +78,78 @@ class DirectControllerTests(unittest.TestCase):
         dispatch=next(n for n in ast.walk(ui) if isinstance(n,ast.FunctionDef) and n.name=="_run_at4_replay")
         self.assertIn("openarmx_at4_execute.py",ast.unparse(dispatch))
         self.assertIn("--execute-fake-hardware",ast.unparse(dispatch))
+
+
+class SimulationGraphTests(unittest.TestCase):
+    def graph(self, namespaces=("/", "/robot2", "/robot3")):
+        nodes=[]; services=[]; actions=[]
+        for ns in namespaces:
+            ctrl=(ns[1:]+"_" if ns!="/" else "")+"left_joint_trajectory_controller"
+            prefix=ns.rstrip("/")
+            nodes.extend([("move_group",ns),("controller_manager",ns),(ctrl,ns)])
+            for suffix,kind in (("list_controllers","ListControllers"),
+                                ("list_hardware_components","ListHardwareComponents")):
+                services.append(("controller_manager",ns,prefix+"/controller_manager/"+suffix,
+                                 [MANAGER_SERVICE_PREFIX+kind]))
+            actions.append((ctrl,ns,prefix+"/"+ctrl+"/follow_joint_trajectory",[ACTION_TYPE]))
+        return nodes,services,actions,[("joint_state_broadcaster","/")]
+
+    def test_normal_three_robot_launch(self):
+        self.assertEqual(direct_graph(*self.graph()),("/robot2","/robot3"))
+
+    def test_single_robot_launch(self):
+        self.assertEqual(direct_graph(*self.graph(("/",))),())
+
+    def test_duplicate_or_unknown_manager_blocked(self):
+        for duplicate in (("controller_manager","/"),("controller_manager","/robot2"),
+                          ("controller_manager","/unknown"),("move_group","/")):
+            graph=self.graph()
+            graph[0].append(duplicate)
+            with self.subTest(duplicate=duplicate),self.assertRaises(PlanRejected):
+                direct_graph(*graph)
+
+    def test_cross_namespace_service_or_action_blocked(self):
+        graph=self.graph()
+        graph[1].append(("controller_manager","/robot2","/controller_manager/list_controllers",
+                         [MANAGER_SERVICE_PREFIX+"ListControllers"]))
+        with self.assertRaises(PlanRejected):
+            direct_graph(*graph)
+        graph=self.graph()
+        graph[2].append(("robot2_left_joint_trajectory_controller","/robot2",
+                         "/left_joint_trajectory_controller/follow_joint_trajectory",[ACTION_TYPE]))
+        with self.assertRaises(PlanRejected):
+            direct_graph(*graph)
+
+    def test_missing_action_or_mixed_offline_blocked(self):
+        graph=self.graph(); graph[2].pop()
+        with self.assertRaises(PlanRejected): direct_graph(*graph)
+        graph=self.graph(); graph[0].append(("robot1_reachability_joint_state_publisher","/"))
+        with self.assertRaises(PlanRejected): direct_graph(*graph)
+
+    def test_namespaced_feedback_cannot_feed_robot1(self):
+        graph=self.graph(); graph[3].append(("joint_state_broadcaster","/robot2"))
+        with self.assertRaises(PlanRejected): direct_graph(*graph)
+
+    def test_sibling_fake_hardware_and_claims(self):
+        interfaces=[f"openarmx_robot2_left_joint{i}/position" for i in range(1,8)]
+        component=NS(class_type="fake_components/GenericSystem",state=NS(label="active"),
+                     command_interfaces=[NS(name=i) for i in interfaces])
+        controller=NS(name="robot2_left_joint_trajectory_controller",state="active",
+                      type="joint_trajectory_controller/JointTrajectoryController",
+                      claimed_interfaces=interfaces)
+        broadcaster=NS(name="joint_state_broadcaster",state="active",claimed_interfaces=[])
+        verify_sibling_hardware("/robot2",[component],[controller,broadcaster])
+        component.class_type="openarmx_hardware/RealSystem"
+        with self.assertRaisesRegex(PlanRejected,"unverified"):
+            verify_sibling_hardware("/robot2",[component],[controller])
+        component.class_type="fake_components/GenericSystem"
+        component.command_interfaces.append(NS(name="openarmx_left_joint1/position"))
+        with self.assertRaisesRegex(PlanRejected,"foreign"):
+            verify_sibling_hardware("/robot2",[component],[controller])
+        component.command_interfaces.pop()
+        broadcaster.claimed_interfaces=[interfaces[0]]
+        with self.assertRaisesRegex(PlanRejected,"claims"):
+            verify_sibling_hardware("/robot2",[component],[controller,broadcaster])
 
 
 if __name__=="__main__":
