@@ -209,7 +209,40 @@ def transfer(model,limits,q0,v0,a0,q1,v1,a1,duration):
     return dict(times=ts,positions=spline(ts),spline=spline,duration=duration,paint=False)
 
 
-def prepare(groups, model, limits, settings, stop):
+def _reference_speeds(section, plan, maximum):
+    """Legacy policy or the intersection of certified AT2 cruise and AT4 cap."""
+    from Fixed_X_Candidates import bore_speed_candidates
+    selected=section["painting_speed_mm_s"]
+    if (isinstance(selected,bool) or not isinstance(selected,(int,float))
+            or not math.isfinite(selected)):
+        raise PlanRejected("Invalid AT2/AT3 selected painting speed")
+    bounds=plan.get("at2_speed_range_mm_s")
+    internal=section["internal_bore"]
+    if bounds is None:
+        speed=selected/1000.
+        if not (0<speed<=maximum and (internal or speed==maximum)
+                and speed>=min(maximum,.05)):
+            raise PlanRejected("AT4 painting speed outside the approved policy")
+        return False,list(bore_speed_candidates(maximum*1000.)) if internal else [maximum*1000.]
+    from Adaptive_Paint_Speed import speed_range
+    try:
+        if not isinstance(bounds,list) or len(bounds)!=2:
+            raise ValueError("Expected two AT2 speed bounds")
+        lower,upper=speed_range(*bounds)
+    except (ValueError,TypeError) as exc:
+        raise PlanRejected("Invalid AT2 adaptive painting range") from exc
+    if "adaptive_min_paint_speed_mm_s" in plan or not lower<=selected<=upper:
+        raise PlanRejected("AT2 selected speed outside the certified range")
+    cap=min(selected,maximum*1000.)
+    if cap<lower:
+        raise PlanRejected(f"AT4 maximum {maximum*1000.:.1f} mm/s is below the AT2 minimum {lower:.1f} mm/s")
+    # Do not exceed either the stationary certified cruise or moving speed
+    # ceiling. Every variant requires new stationary and moving validation.
+    return True,list(dict.fromkeys([cap,cap-(cap-lower)/4,cap-(cap-lower)/2,
+                                    lower+(cap-lower)/4,lower]))
+
+
+def prepare(groups, model, limits, settings, stop, log=lambda _:None):
     """Require every original continuous stroke and its complete AT2/3 job."""
     prepared=[]
     if not groups or not np.isfinite([settings["paint_speed"],settings["nominal_mm"],settings["scale"]]).all() or min(settings["paint_speed"],settings["nominal_mm"],settings["scale"])<=0:
@@ -233,18 +266,16 @@ def prepare(groups, model, limits, settings, stop):
             poses=np.asarray(section["poses"],float)
             if len(ids)!=len(poses) or len(ids)<2:
                 raise PlanRejected("Incomplete source stroke")
-            speed=float(section["painting_speed_mm_s"])/1000.
             maximum=settings["paint_speed"]
             internal=section["internal_bore"]
-            if not (0<speed<=maximum and (internal or speed==maximum)
-                    and speed>=min(maximum,.05)):
-                raise PlanRejected("AT4 painting speed outside the approved policy")
+            adaptive,speeds=_reference_speeds(section,job["plan"],maximum)
+            if adaptive:
+                log(f"[AT4 SPEED] Group {g['group_id']} stroke {section['section']}: "
+                    f"AT2 certified {section['painting_speed_mm_s']:.1f} mm/s; "
+                    f"AT4 maximum {maximum*1000.:.1f} mm/s; "
+                    f"revalidating cruise candidates {', '.join(f'{v:.1f}' for v in speeds)} mm/s")
             check=surface_check(section,[source[i-1] for i in ids],transform,
                 settings["scale"],settings["nominal_mm"],float(job["approved_tilt_deg"]),model,stop)
-            # Only the existing bore-only discrete speed ladder is added
-            # for moving refinements; no new exterior speed reduction policy.
-            from Fixed_X_Candidates import bore_speed_candidates
-            speeds=list(bore_speed_candidates(maximum*1000.)) if internal else [maximum*1000.]
             variants=[]
             for candidate_speed_mm in speeds:
                 stop()
@@ -255,11 +286,14 @@ def prepare(groups, model, limits, settings, stop):
                 try:
                     ref=retime_paint(section["segments"][-1]["positions"],model,*limits[:2],
                         paint_speed=candidate_speed,jerk=limits[2],
-                        minimum_speed=None if internal else adaptive_minimum(candidate_speed),
-                        geometry_check=geometry,short_stroke=len(poses)<=3)
+                        minimum_speed=None if internal or adaptive else adaptive_minimum(candidate_speed),
+                        geometry_check=geometry,short_stroke=len(poses)<=3,
+                        fixed_adaptive_speed=adaptive)
                     geometry(ref)
-                except PlanRejected:
-                    if internal: continue
+                except PlanRejected as exc:
+                    if adaptive:
+                        log(f"[AT4 SPEED] {candidate_speed_mm:.1f} mm/s rejected: {exc}")
+                    if internal or adaptive: continue
                     raise
                 ref["maximum_speed"]=candidate_speed*1.05 if internal else None
                 variants.append((candidate_speed,ref))

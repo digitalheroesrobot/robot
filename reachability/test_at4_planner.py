@@ -50,6 +50,41 @@ class AT4Tests(unittest.TestCase):
     def run_schedule(self,items,collision=lambda t,q:True):
         return schedule(items,self.model,self.limits,self.initial,self.settings,collision,ik=exact_ik)
 
+    def test_at2_adaptive_speed_intersection_and_moving_revalidation(self):
+        group=self.group(1,.59,0.)
+        plan=group["validated_job"]["plan"]
+        plan["at2_speed_range_mm_s"]=[50.,300.]
+        section=plan["sections"][0]
+        for selected,expected in [(300.,.15),(175.,.15),(100.,.1),(50.,.05)]:
+            section["painting_speed_mm_s"]=selected
+            items=prepare([group],self.model,self.limits,self.settings,lambda:None)
+            speeds=[speed for speed,_ in items[0]["variants"]]
+            self.assertAlmostEqual(speeds[0],expected)
+            self.assertTrue(all(.05<=v<=expected for v in speeds))
+        section["painting_speed_mm_s"]=175.
+        items=prepare([group],self.model,self.limits,self.settings,lambda:None)
+        checked=[]
+        phases=self.run_schedule(items,lambda t,q:checked.append(t) or True)
+        self.assertEqual([item["group"] for _,_,item in phases if item],[1])
+        self.assertTrue(checked)
+        self.assertLessEqual(next(item["speed"] for _,_,item in phases if item),.15)
+
+    def test_at2_speed_policy_rejects_invalid_or_nonoverlapping_ranges(self):
+        group=self.group(1,.59,0.)
+        plan=group["validated_job"]["plan"]
+        section=plan["sections"][0]
+        for bounds,selected in [([50.,300.],301.),([49.,300.],150.),
+                                ([200.,300.],250.),([50.,300.],49.),
+                                ([50.,300.],float("nan"))]:
+            plan["at2_speed_range_mm_s"]=bounds
+            section["painting_speed_mm_s"]=selected
+            with self.assertRaises(PlanRejected):
+                prepare([group],self.model,self.limits,self.settings,lambda:None)
+        plan.pop("at2_speed_range_mm_s")
+        section["painting_speed_mm_s"]=100.
+        with self.assertRaises(PlanRejected):
+            prepare([group],self.model,self.limits,self.settings,lambda:None)
+
     def test_two_groups_motion_and_transfers(self):
         checks=[]
         result=self.run_schedule(self.inputs(),lambda t,q:checks.append((t,q.copy())) or True)

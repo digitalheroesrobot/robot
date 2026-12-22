@@ -62,7 +62,7 @@ def run(directory):
         log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; painting max={settings['paint_speed']*1000:.3f} mm/s")
         # Group strokes remain contiguous; forward conveyor determines X order.
         groups=sorted(groups,key=lambda g:g["selected_x_m"])
-        prepared=prepare(groups,model,limits,settings,stop)
+        prepared=prepare(groups,model,limits,settings,stop,log)
         phases,selected=schedule_initial_x(prepared,model,limits,initial,settings,collision_at_x,stop,log)
         settings=selected
         stop()
