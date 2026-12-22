@@ -165,6 +165,15 @@ def select_sampled_groups(catalogue):
             uncovered_surface_ids=sorted(set(patches)-{p["surface_id"] for p in selected}),
             surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p for a in selected),
                                         total=sum(a["surface_id"]==p for a in all_poses)) for p in patches]))
+    geometry=catalogue.get("_standard_geometry")
+    for route in ready:
+        if geometry is not None:
+            # Private, locally checked standard guides. Do not export as IK
+            # results or accept guides from loaded JSON.
+            route["_standard_strokes"]={i:s for i,s in enumerate(geometry["strokes"])
+                if int(s["surface_group_id"])==route["group"]}
+        route["standard_geometry_coverage"]={str(p):v for p,v in catalogue.get("standard_geometry_coverage",{}).items()
+            if str(p) in route["surface_methods"]}
     return dict(groups=sorted(ready,key=lambda r:(r["start_x_m"],r["group"])),failed_groups=failed)
 
 
@@ -185,6 +194,78 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
     for row,p in zip(records,route["poses"]):row["_atx_sparse_control_id"]=p["pose_id"]
     records[0]["_atx_sparse_route"]=dict(route,context_signature=signature)
     return records
+
+
+def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spacing,tilt):
+    """Recover exact standard guide runs, not a second ATX waypoint generator."""
+    from core.atx_group_connection import ConnectionSearch
+    from core.standard_waypoints import generate_standard_geometry
+    from itertools import groupby
+    chosen=set(route["covered_pose_ids"])
+    source=route["source_poses"]
+    patches={int(p) for p in route["surface_methods"]}
+    methods={int(p):m for p,m in route["surface_methods"].items()}
+    gid=route["group"]
+    guides=route.get("_standard_strokes")
+    if guides is None:
+        # Historical JSON contains no authoritative dense guides. Regenerate
+        # standard geometry and match the saved controls exactly before use.
+        geometry,*_=generate_standard_geometry(vertices,faces,labels,allowed,sorted(patches),
+            profile,spacing,cancel=lambda:None,progress_callback=lambda _:None,methods=methods,
+            geometry_tilt_deg=tilt,surface_groups={p:gid for p in patches})
+        from core.trajectory_x_pose import standard_controls
+        generated=standard_controls(geometry,{p:gid for p in patches})
+        # Indices of a single regenerated group may differ from a multi-group scan.
+        if len(generated)!=len(source):
+            raise ValueError(f"Group {gid}: standard guide changed; rerun ATX.")
+        remapped=[]
+        for old,new in zip(source,generated):
+            if (old["surface_id"]!=new["surface_id"] or old["face"]!=new["face"]
+                    or not np.allclose(old["nozzle_mm"],new["nozzle_mm"],atol=1e-6,rtol=0)
+                    or not np.allclose(old["surface_mm"],new["surface_mm"],atol=1e-6,rtol=0)
+                    or abs(np.dot(old["quat_xyzw"],new["quat_xyzw"]))<1-1e-9):
+                raise ValueError(f"Group {gid}: standard guide changed; rerun ATX.")
+            remapped.append(dict(new,pose_id=old["pose_id"]))
+        source=remapped
+        guides=dict(enumerate(geometry["strokes"]))
+    strokes=[]
+    for si,group in groupby(source,key=lambda p:p["standard_stroke_index"]):
+        raw=guides[si]; poses=list(group)
+        points=raw["points"]
+        matches={}
+        for p in poses:
+            j=p["standard_point_index"];q=points[j]
+            if (not np.allclose(q["nozzle"],p["nozzle_mm"],atol=1e-6,rtol=0)
+                    or not np.allclose(q["surface"],p["surface_mm"],atol=1e-6,rtol=0)
+                    or abs(np.dot(q["quat"],p["quat_xyzw"]))<1-1e-9):
+                raise ValueError(f"Group {gid}: standard guide does not match the saved pose.")
+            matches[j]=p["pose_id"]
+        internal=raw.get("pattern","").startswith("internal_")
+        if internal and any(p["pose_id"] not in chosen for p in poses):
+            if any(p["pose_id"] in chosen for p in poses):
+                raise ValueError(f"Group {gid}: partial bore cannot be interpolated safely.")
+            continue
+        # Split only at unavailable sparse controls; never use a rejected
+        # anchor as a connecting waypoint. Full checked strokes keep closure.
+        for accepted,run in groupby(poses,key=lambda p:p["pose_id"] in chosen):
+            run=list(run)
+            if not accepted:continue
+            lo,hi=run[0]["standard_point_index"],run[-1]["standard_point_index"]
+            if len(run)==len(poses) and internal:lo,hi=0,len(points)-1
+            converted=[]
+            for j in range(lo,hi+1):
+                p=points[j]
+                q=dict(nozzle_mm=np.asarray(p["nozzle"]).tolist(),surface_mm=np.asarray(p["surface"]).tolist(),
+                    quat_xyzw=np.asarray(p["quat"]).tolist(),face=int(p["face"]),
+                    surface_normal=np.asarray(p.get("surface_normal",p["normal"])).tolist(),
+                    surface_id=int(p.get("patch_id",raw["patch_id"])))
+                if j in matches:q["atx_pose_ids"]=[matches[j]]
+                converted.append(q)
+            strokes.append(dict(points=converted,surface=int(raw["patch_id"]),internal=internal))
+    search=None
+    if len(strokes)>1:
+        search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
+    return strokes,search
 
 
 def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,tilt,
@@ -223,7 +304,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # Full groups use the standard CAD generator for contour closure and
         # bore validation. Its catalogue is a projection of the actual common
         # endpoint passes, not a new geometric reachability claim.
-        if len(chosen)==len(route["source_poses"]):
+        if all("standard_stroke_index" in p for p in route["source_poses"]):
+            strokes,search=standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spacing,tilt)
+        elif len(chosen)==len(route["source_poses"]):
             n=len(route["poses"]); ids=list(range(n))
             grid=[route["start_x_m"],route["end_x_m"]]
             cat=dict(poses=route["poses"],world_x_m=grid,selected_group_ids=[gid],

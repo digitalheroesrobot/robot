@@ -78,6 +78,8 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         if key=="product_world_transform":
             current[0,3]=old[0,3] # ATX scanned absolute World X, independent of current conveyor X.
         _require(np.allclose(old,current,atol=1e-9,rtol=0),key+" differs from saved ATX")
+    # Never trust a private geometry guide from external JSON.
+    result.pop("_standard_geometry",None)
     poses=result["poses"]; n=len(poses)
     _require(n>0,"ATX contains no sparse poses")
     selected=result["selected_surface_ids"]
@@ -183,7 +185,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         from core.trajectory_x_pose import generate_sparse_controls
         regenerated,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=assignments,methods={int(k):v for k,v in methods.items()},tilt_deg=tilt_deg,
-            stop=stop,progress_callback=progress_callback)
+            stop=stop,progress_callback=progress_callback,legacy=True)
         _require(len(regenerated)==n and all(_same_pose(a,b) for a,b in zip(poses,regenerated)),
             "Legacy ATX sparse geometry does not match. Rerun ATX once with the original surface methods/settings.")
         _require(rejected==result["geometry_rejections"],"Legacy ATX geometry rejection counts changed")

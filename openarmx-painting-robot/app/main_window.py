@@ -3884,13 +3884,13 @@ class MainWindow(QMainWindow):
                 getattr(self.viewer, "_interactive_pending_spray_strokes", None),
             )
         )
+        atx_pending=bool(self._pending_atx_routes())
         can_generate_route = (
             route_page
-            and recording
-            and route_has_unfinished_samples
+            and ((recording and route_has_unfinished_samples) or atx_pending)
             and not has_uncommitted_group
         )
-        self.save_spray_group_button.setVisible(route_page and recording)
+        self.save_spray_group_button.setVisible(route_page and (recording or atx_pending))
         pending_groups = len(
             getattr(self.viewer, "_interactive_pending_spray_strokes", []) or []
         )
@@ -3906,7 +3906,7 @@ class MainWindow(QMainWindow):
         # validates the current points and reports when fewer than two
         # distinct control points are available.
         self.save_spray_group_button.setEnabled(
-            route_page and recording and not self._operation_running
+            route_page and (recording or atx_pending) and not self._operation_running
         )
         self.import_route_csv_button.setVisible(route_page)
         self.standard_waypoints_button.setVisible(route_page)
@@ -6444,6 +6444,7 @@ class MainWindow(QMainWindow):
             self._conveyor_native_snapshot=(self.current_mesh,vertices,faces,product,camera,
                 copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
             self._conveyor_native_stop=threading.Event()
+            if pose_x:self._atx_handoff=None
             self._start_operation_ui("ANALYSE TRAJECTORY X" if pose_x else "OPTIMAL PAINTING ZONE & TRAJECTORY V2" if zone else "DYNAMIC FEASIBILITY-FIRST PAINTING PLANNER" if dynamic else "HYBRID CONVEYOR-AWARE WAYPOINT OPTIMIZATION" if hybrid else "CONVEYOR-NATIVE SURFACE COVERAGE PLANNER")
             self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
             self._conveyor_native_progress.setWindowTitle(mode_title+" — Robot 1")
@@ -6593,16 +6594,19 @@ class MainWindow(QMainWindow):
                 from core.atx_route_draft import select_sampled_groups
                 from ui.trajectory_x_report import ATXPoseReport
                 selection=select_sampled_groups(result)
+                from core.atx_catalogue import context_signature
+                labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+                allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+                signature=context_signature(vertices,faces,labels,allowed,profile,
+                    float(robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(robot_settings))
+                self._atx_handoff=dict(routes=selection["groups"],failures=selection["failed_groups"],
+                    mesh=mesh,product=product.copy(),world_settings=copy.deepcopy(world_settings),
+                    robot_settings=copy.deepcopy(robot_settings),signature=signature)
                 dialog=ATXPoseReport(vertices,faces,product,camera,result,self,prepared=selection)
                 dialog.exec()
                 if dialog.selected_routes:
-                    from core.atx_catalogue import context_signature
-                    labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-                    allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
-                    signature=context_signature(vertices,faces,labels,allowed,profile,
-                        float(robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(robot_settings))
-                    self._save_atx_groups(dialog.selected_routes,product,signature,
-                                          finish=dialog.finish_requested)
+                    self._commit_atx_handoff(dialog.selected_routes,finish=dialog.finish_requested,confirmed=True)
+                self._refresh_workflow_ui()
                 return
             from ui.conveyor_native_dialog import ConveyorNativeReport
             if result.get("coverage_version") in ("HYBRID_V1","DYNAMIC_V1","ZONE_V2"):
@@ -6650,6 +6654,7 @@ class MainWindow(QMainWindow):
             self._conveyor_native_snapshot=(self.current_mesh,vertices,faces,product,camera,
                 copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
             self._conveyor_native_stop=threading.Event()
+            self._atx_handoff=None
             self._start_operation_ui("LOAD ATX RESULT")
             self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
             self._conveyor_native_progress.setWindowTitle("Load ATX result — Robot 1")
@@ -6667,6 +6672,54 @@ class MainWindow(QMainWindow):
             worker.start()
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
+
+    def _pending_atx_routes(self):
+        handoff=getattr(self,"_atx_handoff",None)
+        if (not handoff or handoff["mesh"] is not self.current_mesh or self.selected_robot!="robot1"
+                or self.active_stage!=STAGE_SPRAY_TRAJECTORY):
+            return []
+        return handoff["routes"]
+
+    def _commit_atx_handoff(self,routes=None,*,finish=False,confirmed=False):
+        """The report and normal main-window group buttons share one handoff."""
+        pending=self._pending_atx_routes()
+        if not pending:return False
+        handoff=self._atx_handoff
+        routes=list(routes if routes is not None else (pending if finish else pending[:1]))
+        try:
+            from core.atx_catalogue import context_signature
+            product=self._product_world_transform_m()
+            product[0,3]=handoff["product"][0,3]
+            settings=copy.deepcopy(self.world_robot_settings)
+            settings["product_world"]=handoff["world_settings"]["product_world"]
+            factor=float(MM_PER_UNIT[self.coordinate_unit])
+            labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+            profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(profile,float(profile["standoff_mm"]))["included_angle_deg"])
+            signature=context_signature(np.asarray(self.current_mesh.vertices,float)*factor,
+                np.asarray(self.current_mesh.faces,int),labels,allowed,profile,
+                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
+            if (settings!=handoff["world_settings"] or self.robot_settings!=handoff["robot_settings"]
+                    or not np.allclose(product,handoff["product"],atol=1e-9,rtol=0)
+                    or signature!=handoff["signature"]):
+                self._atx_handoff=None
+                raise ValueError("ATX geometry or robot settings changed; run ATX again.")
+            if not confirmed and (handoff["failures"] or any(r["uncovered_pose_ids"] or r["uncovered_surface_ids"] for r in routes)):
+                if QMessageBox.question(self,"Partial ATX availability",
+                    "Only available sparse controls will be saved. Other selected controls or surfaces "
+                    "are not certified. Continue?",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                    return False
+            self._save_atx_groups(routes,handoff["product"],signature)
+            saved={r["group"] for r in routes}
+            handoff["routes"]=[r for r in pending if r["group"] not in saved]
+            self._refresh_workflow_ui()
+            if finish:self._finish_interactive_spray_path()
+            return True
+        except Exception as exc:
+            QMessageBox.warning(self,"Save ATX group",str(exc))
+            self._refresh_workflow_ui()
+            return False
 
     def _save_atx_groups(self,results,product,signature,*,finish=False):
         """Commit sparse ATX controls to the normal route recording workflow."""
@@ -7808,8 +7861,11 @@ class MainWindow(QMainWindow):
 
     def _save_interactive_spray_group(self):
         """Commit the clicked surface points as one independent spray group."""
-        if self._operation_running or not self.viewer._interactive_spray_active:
+        if self._operation_running:return
+        if self._pending_atx_routes() and not getattr(self.viewer,"_interactive_spray_stroke_input_poses",[]):
+            self._commit_atx_handoff()
             return
+        if not self.viewer._interactive_spray_active:return
         committed = self.viewer.commit_interactive_spray_group()
         if committed < 2:
             self.status_bar.showMessage(
@@ -7832,8 +7888,11 @@ class MainWindow(QMainWindow):
 
     def _finish_interactive_spray_path(self):
         """Finalize only the groups explicitly committed with GROUP SAVE."""
-        if self._operation_running or getattr(self,"_finishing_spray_route",False) or not self.viewer._interactive_spray_active:
+        if self._operation_running or getattr(self,"_finishing_spray_route",False):return
+        if self._pending_atx_routes() and not getattr(self.viewer,"_interactive_pending_spray_strokes",[]):
+            self._commit_atx_handoff(finish=True)
             return
+        if not self.viewer._interactive_spray_active:return
         uncommitted = [
             item for item in (
                 getattr(self.viewer, "_interactive_spray_stroke_input_poses", []) or []

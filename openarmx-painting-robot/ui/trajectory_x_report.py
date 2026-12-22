@@ -44,8 +44,8 @@ class ATXPoseReport(QDialog):
                 +note.text())
         missing=surfaces_without_sparse_controls(result)
         if missing:
-            note.setText(note.text()+"\nUNCOVERED: selected surfaces without sparse controls: "
-                +", ".join(map(str,missing))+". Pose percentages exclude these surfaces.")
+            note.setText(note.text()+"\nNo direct sparse controls on surfaces: "
+                +", ".join(map(str,missing))+". Pose percentages exclude these surfaces; neighboring spray coverage is separate.")
         note.setWordWrap(True); layout.addWidget(note)
         self.station=QComboBox()
         self.stations={s["index"]:s for s in result["stations"]}
@@ -84,12 +84,12 @@ class ATXPoseReport(QDialog):
             self.route_choice.currentIndexChanged.connect(self.draw_route)
         controls=QHBoxLayout()
         if self.routes:
-            if len(self.routes)==1:
-                save=QPushButton(f"Save Group {self.routes[0]['group']}")
-                save.clicked.connect(self.save_group); controls.addWidget(save)
-            else:
-                finish=QPushButton("Finish Spray Path")
-                finish.clicked.connect(self.finish_groups); controls.addWidget(finish)
+            save=QPushButton(f"Save Group {self.routes[0]['group']}")
+            save.clicked.connect(self.save_group); controls.addWidget(save)
+            self.route_choice.currentIndexChanged.connect(
+                lambda i:save.setText(f"Save Group {self.routes[i]['group']}"))
+            finish=QPushButton("Finish Spray Path")
+            finish.clicked.connect(self.finish_groups); controls.addWidget(finish)
         for label,handler in (("Export pose CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.reject)):
             b=QPushButton(label); b.clicked.connect(handler); controls.addWidget(b)
         layout.addLayout(controls)
@@ -130,8 +130,12 @@ class ATXPoseReport(QDialog):
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
         if route.get("uncovered_surface_ids"):
-            self.route_info.setText(self.route_info.text()+"\nUncovered surfaces: "+
+            self.route_info.setText(self.route_info.text()+ "\nNo retained direct controls on surfaces: "+
                 ", ".join(map(str,route["uncovered_surface_ids"])))
+        coverage=route.get("standard_geometry_coverage",{})
+        if coverage:
+            self.route_info.setText(self.route_info.text()+"\nStandard geometry sampled coverage (before IK filtering): "+
+                "; ".join(f"Surface {p}: {v:.1f}%" for p,v in sorted(coverage.items(),key=lambda x:int(x[0]))))
         matrix=self.product.copy();matrix[0,3]=route["start_x_m"]
         self.route_plot.clear()
         xyz=preview_world_points(self.vertices,matrix)
@@ -182,7 +186,7 @@ class ATXPoseReport(QDialog):
         if not path: return
         try:
             if not path.lower().endswith(".json"):path+=".json"
-            with open(path,"w",encoding="utf-8") as f: json.dump(self.result,f,allow_nan=False,indent=2)
+            with open(path,"w",encoding="utf-8") as f: json.dump({k:v for k,v in self.result.items() if k!="_standard_geometry"},f,allow_nan=False,indent=2)
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 
     def export_csv(self):

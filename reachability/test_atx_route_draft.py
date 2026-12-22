@@ -122,6 +122,36 @@ class RankDraftTests(unittest.TestCase):
         self.assertEqual((selected["start_x_m"],selected["end_x_m"]),(.405,.5))
         self.assertEqual(selected["uncovered_pose_ids"],[1,4])
 
+    def test_new_standard_guide_materializes_exact_saved_control_indices(self):
+        from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups
+        from core.atx_catalogue import context_signature
+        from core.trajectory_x_pose import standard_controls
+        from test_atx_anchor_recovery import fixture as mesh_fixture
+        c,mesh=mesh_fixture()
+        p=c["poses"][0]
+        q=np.asarray(p["quat_xyzw"])
+        from scipy.spatial.transform import Rotation
+        n=-Rotation.from_quat(q).as_matrix()[:,2]
+        points=[dict(nozzle=np.asarray(p["nozzle_mm"])+[i,0,0],
+            surface=np.asarray(p["surface_mm"])+[i,0,0],normal=n,quat=q,face=p["face"])
+            for i in range(0,21,5)]
+        patch=p["surface_id"]
+        geometry=dict(strokes=[dict(patch_id=patch,surface_group_id=1,points=points,control_indices=[0,4])])
+        poses=standard_controls(geometry,{patch:1})
+        c.update(poses=poses,surface_groups={str(patch):1},surface_methods={str(patch):"contour"},
+            selected_surface_ids=[patch],reach_bound_counts=[2]*3,_standard_geometry=geometry)
+        for s in c["stations"]:
+            s.update(checked_ids=[0,1],reach_bound_count=2,solutions=[dict(pose_index=0),dict(pose_index=1)])
+        route=select_sampled_groups(c)["groups"][0]
+        profile=dict(standoff_mm=50.,spray_cone_angle_deg=50.,overlap_percent=50.)
+        sparse=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*mesh,profile,5.,45.))
+        from unittest.mock import patch
+        with patch("core.standard_waypoints.generate_standard_geometry",
+            side_effect=AssertionError("must reuse checked live standard guide")):
+            dense=finish_sparse_groups(sparse,*mesh,profile,5.,45.,1.,np.eye(4),.03,50.,300.)
+        self.assertEqual(len(dense),len(points))
+        np.testing.assert_allclose([r["nozzle_point_product"] for r in dense],[p["nozzle"] for p in points])
+
     def test_speed_is_not_silently_changed(self):
         rows=[{SPEED_FIELD:160.},{SPEED_FIELD:160.}]
         self.assertEqual(group_speed(rows,50.,300.),160.)

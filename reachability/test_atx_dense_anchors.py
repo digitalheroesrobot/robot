@@ -31,7 +31,7 @@ class DenseAnchorTests(unittest.TestCase):
         args=(v,f,labels,allowed,[1],self.profile,5.)
         with patch("core.trajectory_x_pose.generate",self.checked_generate):
             poses,rejected=generate_sparse_controls(*args,surface_groups={1:1},methods={1:method},
-                tilt_deg=45.,stop=lambda:None,progress_callback=lambda _:None)
+                tilt_deg=45.,stop=lambda:None,progress_callback=lambda _:None,legacy=True)
         n=len(poses)
         self.assertEqual(rejected,{})
         catalogue=dict(selected_surface_ids=[1],selected_group_ids=[1],surface_groups={"1":1},

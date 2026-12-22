@@ -75,6 +75,26 @@ class TestATX(unittest.TestCase):
         self.assertEqual(shown,controls)
         spawn.assert_not_called()
 
+    def test_atx_uses_repaired_standard_geometry_and_control_indices(self):
+        from core.trajectory_x_pose import generate_sparse_controls
+        def point(x,face):
+            return dict(nozzle=np.array([x,0.,50.]),surface=np.array([x,0.,0.]),
+                        normal=np.array([0.,0.,1.]),quat=np.array([1.,0.,0.,0.]),face=face)
+        geometry=dict(strokes=[
+            dict(patch_id=41,points=[point(0.,0),point(5.,0),point(10.,0)],control_indices=[0,2]),
+            dict(patch_id=8,points=[point(20.,1),point(25.,1),point(30.,1)],control_indices=[0,2],
+                 coverage_repair=True)],rejected={"occluded":2})
+        captured=[]
+        with patch("core.trajectory_x_pose.generate_standard_geometry",return_value=(geometry,None,None,None)) as shared:
+            poses,rejected=generate_sparse_controls(None,None,None,None,[41,8],{},5.,
+                surface_groups={41:1,8:1},methods={41:"auto",8:"auto"},tilt_deg=45.,
+                stop=lambda:None,progress_callback=lambda _:None,geometry_callback=captured.append)
+        shared.assert_called_once()
+        self.assertEqual([p["surface_id"] for p in poses],[41,41,8,8])
+        self.assertEqual([p["standard_point_index"] for p in poses],[0,2,0,2])
+        self.assertEqual(captured,[geometry])
+        self.assertEqual(rejected,{"occluded":2})
+
     def test_sparse_actual_surface_samples(self):
         class Clear:
             def visible(self,origin,targets): return [True]*len(targets)

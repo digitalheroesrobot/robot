@@ -17,6 +17,27 @@ def handler(filename,name,**namespace):
     return namespace[name]
 
 class WaypointUIWorkflowTests(unittest.TestCase):
+    def test_atx_main_buttons_dispatch_without_active_recorder(self):
+        pending=handler("app/main_window.py","_pending_atx_routes",STAGE_SPRAY_TRAJECTORY=3)
+        save=handler("app/main_window.py","_save_interactive_spray_group")
+        finish=handler("app/main_window.py","_finish_interactive_spray_path")
+        mesh=object()
+        window=SimpleNamespace(current_mesh=mesh,selected_robot="robot1",active_stage=3,
+            _operation_running=False,_atx_handoff=dict(mesh=mesh,routes=[dict(group=1)]),
+            viewer=SimpleNamespace(_interactive_spray_active=False),
+            _commit_atx_handoff=Mock())
+        window._pending_atx_routes=MethodType(pending,window)
+        save(window)
+        window._commit_atx_handoff.assert_called_once_with()
+        window._commit_atx_handoff.reset_mock()
+        finish(window)
+        window._commit_atx_handoff.assert_called_once_with(finish=True)
+        window._commit_atx_handoff.reset_mock()
+        window.current_mesh=object()
+        save(window)
+        finish(window)
+        window._commit_atx_handoff.assert_not_called()
+
     def test_atx_selection_uses_pose_runtime_not_motion_limits(self):
         pending=handler("app/main.py","_selection_pending")
         request=handler("app/main.py","request_analysis")

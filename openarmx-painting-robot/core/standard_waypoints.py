@@ -567,24 +567,12 @@ def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
 
 
 
-def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
-                        world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
-                        methods=None,geometry_tilt_deg=45.,surface_groups=None,world_x_search=None):
-    """Run geometry off the GUI thread and screen only Robot 1 in sourced ROS."""
-    # Keep all installations configured elsewhere; this workflow is Robot 1 only.
+def generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,spacing,*,
+                               cancel,progress_callback,methods=None,geometry_tilt_deg=45.,
+                               surface_groups=None,group_coverage=True):
+    """Shared checked standard geometry and coverage repair, without ROS screening."""
     selected=list(selected)
     assignments=validate_surface_groups(selected,surface_groups)
-    if "robot1" not in world_robots:
-        raise ValueError("Standard waypoint generation requires the configured Robot 1 pose.")
-    world_robots={"robot1":world_robots["robot1"]}
-    import json
-    from pathlib import Path
-    import subprocess
-    import tempfile
-    import time
-    def cancel():
-        if cancel_event.is_set():
-            raise RuntimeError("Standard waypoint generation cancelled")
     from core.fast_paint_coverage import VTKSurface
     from core.standard_coverage import optimize_coverage,refine_tcp_spacing,optimize_group_coverage
     from core.compute_backend import get_backend
@@ -604,7 +592,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     for patch,summary in result["patch_summary"].items():
         summary["groups"]=sum(s["patch_id"]==patch for s in result["strokes"])
     coverage_optimizer=optimize_coverage
-    if world_x_search is not None:
+    if group_coverage:
         from functools import partial
         coverage_optimizer=partial(optimize_group_coverage,assignments=assignments)
     repairs,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,result["strokes"],
@@ -636,6 +624,32 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
         summary["surface_group_id"]=assignments[int(patch)]
     for stroke in result["strokes"]:
         stroke["surface_group_id"]=assignments[int(stroke["patch_id"])]
+    return result,surface,clearance,coverage_optimizer
+
+
+def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
+                        world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
+                        methods=None,geometry_tilt_deg=45.,surface_groups=None,world_x_search=None):
+    """Run geometry off the GUI thread and screen only Robot 1 in sourced ROS."""
+    # Keep all installations configured elsewhere; this workflow is Robot 1 only.
+    selected=list(selected)
+    assignments=validate_surface_groups(selected,surface_groups)
+    if "robot1" not in world_robots:
+        raise ValueError("Standard waypoint generation requires the configured Robot 1 pose.")
+    world_robots={"robot1":world_robots["robot1"]}
+    import json
+    from pathlib import Path
+    import subprocess
+    import tempfile
+    import time
+    def cancel():
+        if cancel_event.is_set():
+            raise RuntimeError("Standard waypoint generation cancelled")
+    result,surface,clearance,coverage_optimizer=generate_standard_geometry(
+        vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,
+        progress_callback=progress_callback,methods=methods,geometry_tilt_deg=geometry_tilt_deg,
+        surface_groups=assignments,group_coverage=world_x_search is not None)
+    coverage=result["coverage"]
     indexes=None
     def archive_groups(groups):
         from core.standard_x_candidates import make_archive
