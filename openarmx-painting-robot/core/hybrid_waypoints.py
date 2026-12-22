@@ -20,7 +20,7 @@ def _unit(v):
 
 class HybridContours:
     def __init__(self, profile, spacing, tilt, conveyor, paint, product, window,
-                 cancel, progress, rank=None):
+                 cancel, progress, rank=None, feasibility=None):
         self.profile, self.spacing, self.tilt = profile, spacing, tilt
         self.conveyor, self.paint = conveyor, paint
         self.rotation = product[:3, :3]
@@ -28,6 +28,7 @@ class HybridContours:
         self.window, self.cancel, self.progress = window, cancel, progress
         self.stats = Counter()
         self.rank = rank
+        self.feasibility = feasibility
 
     def direction(self, patch_normal, fallback):
         # Vertical passes on exterior sidewalls; horizontal/degenerate patches
@@ -167,6 +168,9 @@ class HybridContours:
                 self.stats["workspace_ranked_sparse_paths"] += len(paths)
             for _, history, _, _, _, _ in paths:
                 self.cancel()
+                feasibility=self.feasibility(history) if self.feasibility is not None else None
+                if self.feasibility is not None and feasibility is None:
+                    continue
                 # Interpolate optimized angle field smoothly, but evaluate the
                 # actual CAD contour (never shortcut across a recess or hole).
                 axes=np.array([p["normal"] for p in history])
@@ -193,7 +197,10 @@ class HybridContours:
                         self.stats["optimized_contours"]+=1
                         self.stats["interpolated_waypoints"]+=len(dense)
                         stroke=dict(patch_id=patch,points=dense,pattern="contour",hybrid=True,
-                                    sparse_control_count=len(controls))
+                                    sparse_control_count=len(controls),
+                                    sparse_nozzles=np.array([p["nozzle"] for p in history]))
+                        if feasibility is not None:
+                            stroke["dynamic_seed"]=feasibility
                         if distance>d+1e-8:
                             stroke.update(pattern="surface_offset_repair",exterior_standoff_mm=distance,
                                           boundary_tilt_deg=self.tilt)

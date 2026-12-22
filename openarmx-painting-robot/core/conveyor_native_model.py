@@ -1,6 +1,7 @@
 """Optional read-only model acquisition; no scene or robot commands."""
 from pathlib import Path
 import subprocess
+import json
 import tempfile
 import time
 import numpy as np
@@ -12,17 +13,19 @@ from World_X_Search import hand_reach_bound
 from Compute_Backend import axial_gpu_seed_batch
 
 
-def read_model(directory, cancel_event):
+def read_model(directory, cancel_event, *, dynamic=False):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     directory=Path(directory)
     with tempfile.TemporaryDirectory(prefix="native_robot1_") as tmp:
         output=Path(tmp)/"robot.urdf"
-        command=Robot1ReachabilityRuntime(directory.parent).sourced_command(
-            ["/usr/bin/python3","-u",directory/"Native_Model.py",output])
+        limits=Path(tmp)/"limits.json"
+        args=["/usr/bin/python3","-u",directory/"Native_Model.py",output]
+        if dynamic: args.append(limits)
+        command=Robot1ReachabilityRuntime(directory.parent).sourced_command(args)
         with open(Path(tmp)/"log","w+",encoding="utf-8") as log:
             with subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT) as proc:
                 try:
-                    deadline=time.monotonic()+15.
+                    deadline=time.monotonic()+(25. if dynamic else 15.)
                     while proc.poll() is None:
                         if cancel_event.is_set(): raise RuntimeError("Native model request cancelled")
                         if time.monotonic()>deadline: raise TimeoutError("Robot 1 model request timed out")
@@ -30,8 +33,13 @@ def read_model(directory, cancel_event):
                     if proc.returncode or not output.is_file():
                         log.seek(0)
                         raise RuntimeError("Robot 1 model unavailable: "+log.read()[-250:])
-                    return AxialIK(output.read_text(encoding="utf-8"),"openarmx_body_link0",
+                    model=AxialIK(output.read_text(encoding="utf-8"),"openarmx_body_link0",
                         "openarmx_left_hand_tcp",[f"openarmx_left_joint{i}" for i in range(1,8)])
+                    if dynamic:
+                        data=json.loads(limits.read_text(encoding="utf-8"))
+                        model.motion_velocity=np.asarray(data["velocity"],float)
+                        model.motion_acceleration=np.asarray(data["acceleration"],float)
+                    return model
                 finally:
                     if proc.poll() is None:
                         proc.terminate()

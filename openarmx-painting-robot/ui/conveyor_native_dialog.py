@@ -14,7 +14,7 @@ class ConveyorNativeReport(QDialog):
     def __init__(self, vertices, faces, product, camera, result, parent=None):
         super().__init__(parent)
         self.result=result
-        self.setWindowTitle("Robot 1 — Hybrid Conveyor-Aware Waypoint Optimization"
+        self.setWindowTitle("Robot 1 — Dynamic Feasibility-First Painting Planner" if result.get("coverage_version")=="DYNAMIC_V1" else "Robot 1 — Hybrid Conveyor-Aware Waypoint Optimization"
             if result.get("coverage_version")=="HYBRID_V1" else "Robot 1 — Adaptive IK Continuation and Global Coverage Scheduling V6")
         self.resize(1200,800)
         layout=QVBoxLayout(self)
@@ -40,13 +40,20 @@ class ConveyorNativeReport(QDialog):
                 + (" Adapted to sampling budget; coverage is an estimate."
                    if sampling["coarsened"] or sampling["triangle_floor_increased"] else ""))
             label.setWordWrap(True); layout.addWidget(label)
-        if result.get("coverage_version")=="HYBRID_V1":
+        if result.get("coverage_version") in ("HYBRID_V1","DYNAMIC_V1"):
             stats=result.get("hybrid_optimization",{})
             label=QLabel(f"Hybrid: {stats.get('contours',0)} CAD contours, "
                 f"{stats.get('sparse_controls',0)} sparse controls, "
                 f"{stats.get('optimized_contours',0)} optimized strokes, "
                 f"{stats.get('interpolated_waypoints',0)} interpolated knots; "
                 f"{stats.get('catalogue_strokes',0)} added to the existing candidate catalogue.")
+            label.setWordWrap(True); layout.addWidget(label)
+        dynamics=result.get("dynamic_preview")
+        if dynamics:
+            label=QLabel(f"Dynamic preview: {dynamics.get('sparse_placements_passed',0)}/{dynamics.get('sparse_placements_tested',0)} "
+                f"sparse placements passed; {dynamics['scheduled_bounds_passed']} scheduled strokes passed dense IK and "
+                f"position/velocity/acceleration spline bounds. Speeds {dynamics['speeds_mm_s']} mm/s. "
+                "Live collision, spray geometry between joint knots, jerk, controller and transfer certification still required.")
             label.setWordWrap(True); layout.addWidget(label)
         workspace_info=result.get("inverse_workspace",{})
         map_label=QLabel(f"Inverse workspace: {workspace_info.get('samples',0):,} samples; "

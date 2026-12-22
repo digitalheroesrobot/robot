@@ -41,6 +41,9 @@ class Stroke:
     primary_patch: int | None = None
     exact_gap: float | None = None
     coverage_phase: str = ""
+    sparse_indices: tuple = ()
+    preferred_start: float | None = None
+    preferred_joints: dict | None = None
 
     @property
     def duration(self):
@@ -204,8 +207,10 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
              world_robot, motion, painting_speed_mm_s, cancel_event, *, surface_groups=None,
              methods=None, tilt_deg=10., progress_callback=lambda _:None, backend=None,
              reach=None, model_loader=None, anchor_budget=64, sample_budget=500_000,
-             max_candidates=1800, ik_search_seconds=None, ik_workers=None, workspace_samples=None, hybrid=False):
+             max_candidates=1800, ik_search_seconds=None, ik_workers=None, workspace_samples=None, hybrid=False, dynamic=False,
+             min_paint_speed_mm_s=50., velocity_scale=1., acceleration_scale=.8):
     started=time.monotonic()
+    hybrid=hybrid or dynamic
     import os
     if ik_search_seconds is None: ik_search_seconds=float(os.environ.get("OPENARMX_NATIVE_IK_SECONDS","120"))
     if ik_workers is None and "OPENARMX_NATIVE_IK_WORKERS" in os.environ:
@@ -264,6 +269,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             model=None
             reach_reason=f"Reach envelope unavailable: {exc}"
             progress_callback(reach_reason)
+    if dynamic and model is None:
+        raise RuntimeError("Dynamic planner requires live Robot 1 model and joint motion limits; no geometry-only result.")
     if reach is not None: reach_reason="Robot 1 outer reach envelope; not IK"
     inverse_map=None
     map_report={"source":"unavailable","samples":0,"gpu_batches":0}
@@ -286,6 +293,14 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         grid=np.unique(np.r_[starts,np.linspace(first,last,33)])
         return inverse_map.rank_starts(local,quat,offsets,grid,wp,wr,conveyor)
 
+    feasibility=None
+    if dynamic:
+        from core.dynamic_waypoints import DynamicFeasibility
+        def full_window(local,quat,offsets):
+            return reach_interval(local,quat,offsets,wp,wr,conveyor,t0,t1-offsets[-1],reach)
+        feasibility=DynamicFeasibility(model,wp,wr,conveyor,float(min_paint_speed_mm_s),paint,
+            float(velocity_scale),float(acceleration_scale),backend,inverse_map,full_window,cancel,progress_callback)
+        progress_callback(f"[DYNAMIC] Sparse IK first; speeds {feasibility.speeds} mm/s; live motion limits, final dense checks required.")
     surface=VTKSurface(v,f,profile,1.,solid_gun=True)
     clearance=AdjacentStandoff(v,f,labels)
     sampling={}
@@ -320,6 +335,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         if len(candidates)>=catalogue_limit:
             reject("candidate_budget"); return
         if len(local)<2: return
+        if dynamic and not min_paint_speed_mm_s-1e-8<=speed<=paint+1e-8:
+            reject("dynamic_speed_policy"); return
         offsets=_offsets(local,speed)
         if np.any(np.diff(offsets)<=1e-10) or offsets[-1]<=1e-8 or offsets[-1]>t1-t0:
             reject("time_window"); return
@@ -394,7 +411,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             _, score=guided_starts(local,quat,np.asarray(offsets),first,last,np.linspace(first,last,9))
             return score if math.isfinite(score) else 0.
         optimizer=HybridContours(profile,spacing,tilt,conveyor,paint,wp,sparse_window,cancel,progress_callback,
-            rank=sparse_rank if inverse_map is not None else None)
+            rank=sparse_rank if inverse_map is not None else None,
+            feasibility=feasibility.select if dynamic else None)
         progress_callback("[HYBRID] Optimizing sparse CAD controls, nozzle angles and vertical sweeps before interpolation")
         extra=standard_generate(v,f,labels,allowed,selected,profile,spacing,cancel=cancel,
             surface=surface,clearance=clearance,methods=methods,progress=progress_callback,
@@ -424,7 +442,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
     rejected["standard_interpolated_rejects"]+=len(blocked)
     rejected["tcp_spacing_split"]+=splits
     strokes=[s for i,s in enumerate(raw) if i not in blocked]+repairs
-    quarter_paths=[]
+    quarter_paths=[]; deferred_speeds=[]
     for i,s in enumerate(strokes):
         cancel()
         if len(candidates)>=catalogue_limit or sampled_poses>pose_limit:
@@ -432,16 +450,34 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         local,quat=_dense([p["nozzle"] for p in s["points"]],[p["quat"] for p in s["points"]],resolution)
         internal=s["patch_id"] in internal_patches
         # Preserve internal entry/withdrawal semantics: no reversal of bores.
-        for p,q in [(local,quat)] if internal else [(local,quat),(local[::-1].copy(),quat[::-1].copy())]:
-            offsets=_offsets(p,paint)
+        seed=s.get("dynamic_seed")
+        preferred_speed=float(seed["speed_mm_s"]) if seed else paint
+        speeds=(preferred_speed,) if not dynamic or internal else tuple(dict.fromkeys(
+            [preferred_speed, *feasibility.speeds]))
+        for reverse,(p,q) in enumerate([(local,quat)] if internal else [(local,quat),(local[::-1].copy(),quat[::-1].copy())]):
+            offsets=_offsets(p,preferred_speed)
             world_delta=(p[-1]-p[0])@wp[:3,:3].T+np.array([conveyor*offsets[-1],0.,0.])
             alignment=np.linalg.norm(world_delta)/(max(1e-8,np.linalg.norm(p[-1]-p[0])))
             angular=Rotation.from_quat(q[0]).inv()*Rotation.from_quat(q[-1])
             mode=("FULL_TRACKING" if internal else "ANGULAR_SWEEP" if angular.magnitude()>math.radians(15)
                 else "CONVEYOR_ASSISTED_SWEEP" if alignment<.85 else "FULL_TRACKING")
-            if s.get("hybrid"): mode="HYBRID_VERTICAL_TRACKING"
-            admit(p,q,groups[int(s["patch_id"])],mode,paint,stroke_distance(s,profile),
-                  internal=internal,circular=s["pattern"]=="planar_circle")
+            if s.get("hybrid"): mode="DYNAMIC_SPARSE_TRACKING" if dynamic else "HYBRID_VERTICAL_TRACKING"
+            for speed in speeds:
+                if speed!=preferred_speed:
+                    deferred_speeds.append((p,q,groups[int(s["patch_id"])],mode,speed,stroke_distance(s,profile),
+                        internal,s["pattern"]=="planar_circle"))
+                    continue
+                candidate=admit(p,q,groups[int(s["patch_id"])],mode,speed,stroke_distance(s,profile),
+                    internal=internal,circular=s["pattern"]=="planar_circle")
+                if candidate is None: continue
+                if s.get("hybrid") and "sparse_nozzles" in s:
+                    candidate.sparse_indices=tuple(sorted({int(np.argmin(np.linalg.norm(p-k,axis=1)))
+                        for k in s["sparse_nozzles"] if np.min(np.linalg.norm(p-k,axis=1))<1e-6}))
+                if seed and not reverse and speed==preferred_speed:
+                    candidate.preferred_start=float(seed["start_s"])
+                    candidate.preferred_joints={int(np.argmin(np.linalg.norm(p-k,axis=1))):j
+                        for k,j in zip(seed["controls"],seed["joints"])
+                        if np.min(np.linalg.norm(p-k,axis=1))<1e-6}
         # Additional contiguous halves allow the scheduler to repair time-window
         # holes without requiring an entire long pass to fit at one X interval.
         if not internal and len(local)>=8:
@@ -458,6 +494,16 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             progress_event(progress_callback,"coverage",f"Native tracking strokes {i+1}/{len(strokes)}; {len(candidates)} candidates",
                            done=i+1,total=len(strokes))
 
+    if dynamic and deferred_speeds:
+        from collections import deque
+        queues={gid:deque(item for item in deferred_speeds if item[2]==gid) for gid in sorted(set(groups.values()))}
+        extra_limit=min(catalogue_limit,len(candidates)+max(0,(catalogue_limit-len(candidates))//2))
+        while any(queues.values()) and len(candidates)<extra_limit and sampled_poses<pose_limit:
+            for queue in queues.values():
+                if not queue or len(candidates)>=extra_limit: continue
+                cancel()
+                p,q,gid,mode,speed,gap,internal,circular=queue.popleft()
+                admit(p,q,gid,mode,speed,gap,internal=internal,circular=circular)
     # Fixed-world TCP sweep: at a world station, the local nozzle moves in
     # -conveyor direction. Generate independent transverse strips across every
     # group rather than relying on the current X or one preferred station.
@@ -685,11 +731,14 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             world=s.local@wp[:3,:3].T/1000.+wp[:3,3]
             world[:,0]+=conveyor*ts/1000.
             world_q=(Rotation.from_matrix(wp[:3,:3])*Rotation.from_quat(s.quat)).as_quat()
-            proposals.append(dict(group_id=s.group,strategy=s.strategy,start_s=start,end_s=float(ts[-1]),
+            record=dict(group_id=s.group,strategy=s.strategy,start_s=start,end_s=float(ts[-1]),
                 start_x_m=float(x0+conveyor*start/1000.),end_x_m=float(x0+conveyor*ts[-1]/1000.),
                 earliest_start_s=s.earliest,latest_start_s=s.latest,reserved_before_s=reserve,
                 relative_speed_mm_s=s.relative_speed,newly_covered_mm2=gain,coverage_phase=s.coverage_phase,world_tcp_m=world,
-                world_quat_xyzw=world_q,times_s=ts,ik_status="NOT_CHECKED",ik_knots_checked=0))
+                world_quat_xyzw=world_q,times_s=ts,ik_status="NOT_CHECKED",ik_knots_checked=0)
+            if hybrid:
+                record["sparse_indices"]=list(s.sparse_indices)
+            proposals.append(record)
         return proposals
 
     # Model unavailable: retain explicitly labelled geometry-only preview.
@@ -707,6 +756,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             budget=max(4.,min(20.,remaining*.12+3.)) if progress else max(3.,min(8.,remaining*.12+2.))
         status,count=screen_proposal(proposal,model,wr,worker_backend,cancel,
             min(deadline,time.monotonic()+budget),details=detail,seed_hint=seed_hint)
+        if dynamic and status=="IK_KNOTS_PASSED":
+            passed,reason=feasibility.bounds(proposal["times_s"],detail.get("joint_positions_rad",[]))
+            detail["dynamic_preview_status"]="SPLINE_BOUNDS_PASSED" if passed else "SPLINE_BOUNDS_REJECTED"
+            detail["dynamic_preview_reason"]=reason
+            if not passed:
+                status="DYNAMIC_SPLINE_REJECTED"
         progress_callback(f"[NATIVE IK] Group {s.group} X={x0+conveyor*start/1000.:.5f}: "
             f"{status} ({count}/{len(s.local)} knots)"
             + (" [resumed exact X]" if resume else ""))
@@ -826,7 +881,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         def preseed(tasks,hints,deadline):
             if not tasks or time.monotonic()>=deadline: return hints
             use_gpu=getattr(backend,"cp",None) is not None
-            if inverse_map is None and not use_gpu: return hints
+            if inverse_map is None and not use_gpu and not dynamic: return hints
             ps=[]; rs=[]; qs=[]; keys=[]; merged={}
             for i,t in tasks:
                 s=candidates[i]; p=materialize([(s,t,0.,0.)])[0]
@@ -836,6 +891,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
                 hint=hints.get((i,t))
                 knots=(dict(hint.get("knots",{})) if isinstance(hint,dict)
                        else dict(enumerate(hint)) if hint is not None else {})
+                if dynamic and s.preferred_start is not None and abs(t-s.preferred_start)<1e-9:
+                    for k,j in (s.preferred_joints or {}).items(): knots.setdefault(k,j)
                 alternatives={}
                 if inverse_map is not None:
                     for k,choices in zip(ix,inverse_map.seeds(xyz,rot[:,:,2])):
@@ -877,14 +934,17 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
                     value["last"]=value["knots"].get(len(candidates[key[0]].local)-1)
             return merged
         def rank_starts(s,first,last,starts):
-            return guided_starts(s.local,s.quat,s.offsets,first,last,starts)
+            preferred,score=guided_starts(s.local,s.quat,s.offsets,first,last,starts)
+            if dynamic and s.preferred_start is not None and first<=s.preferred_start<=last:
+                preferred=[s.preferred_start]+[t for t in preferred if abs(t-s.preferred_start)>1e-9]
+            return preferred,score
         search_start=time.monotonic()
         progress_callback(f"[NATIVE WORKSPACE] Parallel moving IK mapping; budget {ik_search_seconds:g}s")
         ordered,diagnostics,search,workspace_records,feasible_union=map_workspace(
             candidates,weights,wp,conveyor,paint,t0,t1,xstep,screen,cancel,
             search_start+ik_search_seconds,recover=recover,preseed=preseed,split=split,
             workers=ik_workers,progress=progress_callback,coverage_repair=feedback,merge=merge,
-            rank_starts=rank_starts if inverse_map is not None else None)
+            rank_starts=rank_starts if inverse_map is not None or dynamic else None)
         search["elapsed_s"]=time.monotonic()-search_start
         proposals=materialize([p[:4] for p in ordered])
         for proposal,placement in zip(proposals,ordered):
@@ -920,7 +980,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
             no_candidate_samples=int(np.sum(subset&~potential)))
     result=stats(target)
     result.update(status="TIMED_GEOMETRY_PROPOSAL_ONLY",
-        coverage_version="HYBRID_V1" if hybrid else "V6",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
+        coverage_version="DYNAMIC_V1" if dynamic else "HYBRID_V1" if hybrid else "V6",inverse_workspace=map_report,coverage_repair=dict(coverage_stats),baseline_geometry_area_mm2=baseline_area,
         protected_target_samples=int(np.sum(~eligible)),
         surface_coverage=[dict(surface_id=p,group_id=groups[p],**stats(target&(labels==p),fractions=False),
             generation_method=base["patch_summary"].get(p,{}).get("method","unknown"),
@@ -949,6 +1009,11 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
         elapsed_s=time.monotonic()-started,candidates=len(candidates),rejected=dict(rejected),
         reach_envelope_checked=reach is not None,reach_reason=reach_reason)
     if hybrid: result["hybrid_optimization"]=hybrid_stats
+    if dynamic:
+        result["dynamic_preview"]=dict(feasibility.stats, speeds_mm_s=list(feasibility.speeds),
+            scheduled_bounds_passed=sum(p.get("dynamic_preview_status")=="SPLINE_BOUNDS_PASSED" for p in proposals),
+            velocity_rad_s=feasibility.velocity.tolist(),acceleration_rad_s2=feasibility.acceleration.tolist(),
+            status="SAMPLED_IK_AND_SPLINE_BOUNDS_ONLY")
     cancel()
     return result
 
