@@ -50,7 +50,7 @@ class ViewPane(QFrame):
 class OperatorHMI(QMainWindow):
     page_selected = Signal(str)
     product_selected = Signal(object)
-    start_requested = Signal()
+    start_requested = Signal(object)
     reset_requested = Signal()
     retry_environment = Signal()
     MENU = (("REAL", "📷"), ("SIMULATION", "🎮"), ("ANALYSIS", "📊"),
@@ -207,7 +207,7 @@ class OperatorHMI(QMainWindow):
             controls.addWidget(button)
             self.control_buttons.append(button)
         self.start_button, self.stop_button, self.reset_button = self.control_buttons
-        self.start_button.clicked.connect(self.start_requested.emit)
+        self.start_button.clicked.connect(lambda: self.start_requested.emit(self.selected_product))
         self.reset_button.clicked.connect(self.reset_requested.emit)
         controls.addStretch()
         center_layout.addLayout(controls)
@@ -451,9 +451,18 @@ class OperatorHMI(QMainWindow):
 
     def _refresh_start_enabled(self):
         if hasattr(self, "start_button"):
-            ready = bool(self.selected_product) and self._environment_ready
+            has_product = bool(self.selected_product)
+            ready = has_product and self._environment_ready
             self.start_button.setEnabled(ready)
             self.reset_button.setEnabled(ready)
+            if not has_product:
+                reason = "DISABLED: Select a product first."
+            elif not self._environment_ready:
+                reason = "DISABLED: Waiting for all robot MoveIt nodes to be ready."
+            else:
+                reason = "READY: Selected product trajectories are available."
+            self.start_button.setToolTip(reason)
+            self.reset_button.setToolTip(reason)
 
     def set_trajectory_process_state(self, state, message=""):
         if str(state).upper() == "RUNNING":
