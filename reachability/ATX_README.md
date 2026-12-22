@@ -52,6 +52,33 @@ python3 -m unittest discover -s reachability -p test_waypoint_ui_workflow.py -k 
 Live ROS simulation and GPU verification require an installed MoveIt2 runtime
 and working CuPy/CUDA respectively.
 
+## Fast Engine V2
+
+V2 is the default behind the existing ATX button. It uses the same X grid,
+coarse/detail order, ordered seed list, exact CPU FK tolerances and full-state
+MoveIt collision checks. Larger GPU seed batches (up to 128), early termination
+of the remaining seeds after a validated pass, and bounded batches of up to 32
+read-only collision requests reduce overhead. The CAD mesh is moved by pose
+only if the existing verified object and MoveIt message support it; otherwise
+the original ADD path is retained. Every station still verifies the original
+runtime, full background, joint state and CAD geometry before/after scanning.
+No collision reply is cached. AT2, AT3 and AT4 are unchanged.
+
+For A/B testing or reverting the scan implementation, start the GUI with
+`OPENARMX_ATX_ENGINE=v1` or `OPENARMX_ATX_ENGINE=v2`. The export format is
+unchanged. GPU floating-point results may differ; every proposal still passes
+the same CPU and MoveIt checks. A fixed time budget may yield more checked
+stations in the faster engine; unknown results remain unknown.
+
+Numerical benchmark with an existing local diagnostic archive (no ROS motion
+or live CAD collision verification; the collision scene is a deterministic
+fixture):
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/python3 \
+  reachability/benchmark_atx_engine.py /path/to/at4_failure.zip --backend auto
+```
+
 ## Group availability graph
 
 The result dialog opens on **Group availability vs X**. Select a group in the

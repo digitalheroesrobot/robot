@@ -54,6 +54,84 @@ def _job(task):
     return _solve(_MODEL, task)
 
 
+def _fast_batch(model, tasks, scene, pool, workers, stop):
+    """Same ordered seeds/admission as V1, but stop solving a pose upon PASS.
+
+    Each pose is independent; a round may solve/check multiple poses against
+    the SAME verified station. Never cache a collision reply or skip CPU FK.
+    """
+    count=len(tasks)
+    accepted=[None]*count
+    pending=list(range(count))
+    # V1 deduplicates within the fallback seed list (not against the first).
+    seen=[[] for _ in tasks]
+    max_seeds=max((len(t[2]) for t in tasks),default=0)
+    for seed_index in range(max_seeds):
+        stop()
+        active=[i for i in pending if seed_index<len(tasks[i][2])]
+        if not active:break
+        work=[(tasks[i][0],tasks[i][1],tasks[i][2][seed_index:seed_index+1]) for i in active]
+        values=(pool.map(_job,work,chunksize=max(1,len(work)//(workers*4)))
+                if pool else (_solve(model,t) for t in work))
+        verified=[]; indices=[]
+        for i,candidates in zip(active,values):
+            stop()
+            for candidate in candidates:
+                q=np.asarray(candidate["joints_rad"])
+                if seed_index>0:
+                    if any(np.linalg.norm(q-a)<1e-4 for a in seen[i]):continue
+                    seen[i].append(q)
+                value=_checked(model,q,tasks[i][0],tasks[i][1])
+                if value is not None:
+                    indices.append(i);verified.append(value)
+        if verified:
+            joints=[v["joints_rad"] for v in verified]
+            valid_many=getattr(scene,"valid_many",None)
+            valid=valid_many(joints) if valid_many is not None else [scene.valid(q) for q in joints]
+            if len(valid)!=len(verified):raise RuntimeError("Incomplete ATX collision batch")
+            for i,value,ok in zip(indices,verified,valid):
+                stop()
+                if ok:accepted[i]=value
+        pending=[i for i in pending if accepted[i] is None]
+        if not pending:break
+    return accepted
+
+
+def _fast_scene_class():
+    """Reuse the tested pose-only MOVE path, but keep ATX's original
+    service timeouts, runtime checks, full fingerprint and cleanup semantics.
+    AT2/AT3/AT4 use their own unmodified classes.
+    """
+    from AT3_Scene import Session
+    from AT4_Scene import MovingScene, AnalysisBudget
+    class FastATXScene(MovingScene):
+        call=Session.call
+        verify_fake=Session.verify_fake
+        fingerprint=staticmethod(Session.fingerprint)
+        def __init__(self,node,vertices,faces,base):
+            super().__init__(node,vertices,faces,base,AnalysisBudget(float("inf")))
+    return FastATXScene
+
+
+def collision_requests(node,session,client,make_request,joints,stop):
+    """Submit bounded read-only requests at one fixed, verified X station."""
+    import rclpy
+    out=[]
+    for offset in range(0,len(joints),32):
+        stop()
+        if not client.wait_for_service(timeout_sec=6.):
+            raise RuntimeError(f"Service unavailable: {client.srv_name}")
+        futures=[client.call_async(make_request(q)) for q in joints[offset:offset+32]]
+        # Drain all in-flight read-only calls before the next scene mutation.
+        for future in futures:
+            rclpy.spin_until_future_complete(node,future,timeout_sec=15.)
+            if not future.done() or future.result() is None:
+                raise RuntimeError(f"Service timeout: {client.srv_name}")
+            out.append(bool(future.result().valid))
+        stop()
+    return out
+
+
 def x_grid(lo, hi, step):
     if not np.isfinite([lo, hi, step]).all() or hi < lo or step <= 0:
         raise ValueError("Invalid configured World X range")
@@ -80,12 +158,13 @@ def intervals(grid, passed):
 
 def scan(model, poses, product, robot, lo, hi, step, scene, *,
          workers=4, backend=None, stop=lambda: None, progress=print,
-         budget_s=240., envelope=True):
+         budget_s=240., envelope=True, engine="v2"):
     """Rank full grid by conservative reach support; exact IK + scene for samples.
     
     Search best envelope stations first, then every other potentially reachable
     station in both directions. A time budget never declares untested poses bad.
     """
+    if engine not in ("v1","v2"):raise ValueError("Unknown ATX engine")
     start = time.monotonic()
     grid = x_grid(lo, hi, step)
     if not poses:
@@ -136,7 +215,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
 
     backend = backend or get_backend()
     workers = max(1,min(int(workers),8,os.cpu_count() or 1))
-    progress(f"[ATX] {len(poses)} sparse poses; {len(grid)} configured X samples; {workers} CPU IK workers; {backend.name} optional seeds")
+    progress(f"[ATX {engine.upper()}] {len(poses)} sparse poses; {len(grid)} configured X samples; {workers} CPU IK workers; {backend.name} optional seeds")
     records = {i:dict(index=i,x_m=float(grid[i]),reach_bound_count=0,checked_ids=[],solutions=[],unresolved_ids=[])
                for i,score in enumerate(scores) if not score}
     passed = [[] for _ in poses]
@@ -161,10 +240,11 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             scene.place(inv@transform)
             # Work in bounded chunks: CPU workers never access ROS; all scene
             # checks happen in the parent under the same verified placement.
-            for offset in range(0,len(ids),max(8,workers*2)):
+            chunk_size=(128 if backend.cp is not None else max(16,workers*4)) if engine=="v2" else max(8,workers*2)
+            for offset in range(0,len(ids),chunk_size):
                 stop()
                 if time.monotonic()-start >= budget_s: break
-                chunk=ids[offset:offset+max(8,workers*2)]
+                chunk=ids[offset:offset+chunk_size]
                 positions=origin[chunk]+(x-product[0,3])*axis
                 rs=rotations[chunk]
                 seeds=[hints.get(int(i),scene.arm) for i in chunk]
@@ -173,6 +253,25 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 for j,(p,r,seed) in enumerate(zip(positions,rs,seeds)):
                     proposals=([gpu[j]] if len(gpu)==len(chunk) else [])+list(model.seeds(seed,4))
                     tasks.append((p,r,proposals))
+                if engine=="v2":
+                    # A large GPU launch need not make CPU cancellation and
+                    # the existing scan budget wait for 128 difficult IK poses.
+                    cpu_chunks=max(16,workers*4)
+                    for begin in range(0,len(chunk),cpu_chunks):
+                        stop()
+                        if time.monotonic()-start >= budget_s:break
+                        part=chunk[begin:begin+cpu_chunks]
+                        values=_fast_batch(model,tasks[begin:begin+cpu_chunks],scene,pool,workers,stop)
+                        for i,value in zip(part,values):
+                            i=int(i)
+                            entry["checked_ids"].append(i)
+                            if value is None:
+                                entry["unresolved_ids"].append(i)
+                            else:
+                                entry["solutions"].append(dict(pose_index=i,**value))
+                                passed[i].append(idx)
+                                hints[i]=np.asarray(value["joints_rad"])
+                    continue
                 # First try the existing exact joint hint/GPU seed; expensive
                 # alternate branches are only needed for failed or colliding poses.
                 fast=[(p,r,seeds[:1]) for p,r,seeds in tasks]
@@ -231,6 +330,8 @@ def main():
     parser.add_argument("output",type=Path); parser.add_argument("stop",type=Path)
     args=parser.parse_args()
     request=json.loads(args.request.read_text())
+    engine=os.environ.get("OPENARMX_ATX_ENGINE","v2").lower()
+    if engine not in ("v1","v2"):raise ValueError("OPENARMX_ATX_ENGINE must be v1 or v2")
     import rclpy
     from moveit_msgs.srv import GetStateValidity
     from AT3_Scene import Session
@@ -241,11 +342,12 @@ def main():
         if args.stop.exists(): raise RuntimeError("ATX cancelled")
     try:
         product=np.asarray(request["product"]); robot=np.asarray(request["robot"])
+        scene_type=_fast_scene_class() if engine=="v2" else Session
         with np.load(args.mesh,allow_pickle=False) as mesh:
-            session=Session(node,mesh["vertices"]/1000.,mesh["faces"],np.linalg.inv(robot)@product)
+            session=scene_type(node,mesh["vertices"]/1000.,mesh["faces"],np.linalg.inv(robot)@product)
         model=AxialIK(session.read_description("move_group"),"openarmx_body_link0","openarmx_left_hand_tcp",JOINTS)
         client=node.create_client(GetStateValidity,"/check_state_validity")
-        def valid(q):
+        def make_request(q):
             req=GetStateValidity.Request()
             req.robot_state=copy.deepcopy(session.original.robot_state)
             req.robot_state.is_diff=False
@@ -254,11 +356,15 @@ def main():
             for name,value in zip(JOINTS,q): positions[list(js.name).index(name)]=float(value)
             js.position=positions
             req.group_name=""
-            return bool(session.call(client,req).valid)
+            return req
+        def valid(q):
+            return bool(session.call(client,make_request(q)).valid)
         session.valid=valid
+        if engine=="v2":
+            session.valid_many=lambda qs:collision_requests(node,session,client,make_request,qs,stop)
         result=scan(model,request["poses"],product,robot,request["lo"],request["hi"],request["step"],
                     session,workers=request["workers"],stop=stop,progress=lambda s:print(s,flush=True),
-                    budget_s=request.get("budget_s",240.))
+                    budget_s=request.get("budget_s",240.),engine=engine)
     finally:
         try:
             if session is not None: session.restore()

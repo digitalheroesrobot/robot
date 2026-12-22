@@ -51,6 +51,109 @@ class TestATX(unittest.TestCase):
                     self.assertAlmostEqual(row["joints_rad"][0],station["x_m"])
             return result["sampled_intervals"]
         self.assertEqual(run(1),run(2))
+    def test_fast_engine_exact_result_and_less_ik_work(self):
+        class BranchModel(SimModel):
+            def __init__(self):self.calls=0
+            def seeds(self,current,count):
+                for n in range(4):
+                    seed=np.zeros(7);seed[4]=n*.25
+                    yield seed
+            def solve(self,p,r,seed):
+                self.calls+=1
+                q=np.r_[p,0.,seed[4],0.,0.]
+                return q,0.,0.,0.
+        class BatchScene(Scene):
+            def __init__(self):
+                super().__init__();self.calls=0;self.batches=0
+            def valid(self,q):
+                self.calls+=1
+                return q[4]>=.25
+            def valid_many(self,qs):
+                self.batches+=1
+                return [self.valid(q) for q in qs]
+        results=[];counts=[]
+        poses=[dict(nozzle_mm=[0.,float(y),30.],quat_xyzw=[0.,0.,0.,1.]) for y in range(40)]
+        for engine in ("v1","v2"):
+            model=BranchModel();scene=BatchScene()
+            r=scan(model,poses,np.eye(4),np.eye(4),0.,.1,.05,scene,
+                workers=1,backend=ComputeBackend("cpu",log=lambda _:None),envelope=False,
+                progress=lambda _:None,engine=engine)
+            results.append(r);counts.append(model.calls)
+            self.assertTrue(r["complete"])
+            self.assertEqual(set(scene.verified),{0.,.05,.1})
+        self.assertEqual(results[0]["stations"],results[1]["stations"])
+        self.assertEqual(results[0]["sampled_intervals"],results[1]["sampled_intervals"])
+        self.assertLess(counts[1],counts[0]*.75)
+        self.assertGreater(scene.batches,0)
+
+    def test_fast_gpu_batching_same_admission_and_fallback(self):
+        from types import SimpleNamespace
+        poses=[dict(nozzle_mm=[0.,float(y),30.],quat_xyzw=[0.,0.,0.,1.]) for y in range(145)]
+        outputs=[];calls=[]
+        for engine in ("v1","v2"):
+            sizes=[]
+            def gpu(model,p,r,seeds,backend,stop):
+                sizes.append(len(p))
+                return np.column_stack((p,np.zeros((len(p),4))))
+            backend=SimpleNamespace(cp=object(),name="GPU",gpu_calls=0)
+            with patch("ATX_Pose_Feasibility.axial_gpu_seed_batch",side_effect=gpu):
+                result=scan(SimModel(),poses,np.eye(4),np.eye(4),0.,.05,.05,Scene(),
+                    workers=1,backend=backend,envelope=False,progress=lambda _:None,engine=engine)
+            outputs.append(result);calls.append(sizes)
+        self.assertEqual(outputs[0]["stations"],outputs[1]["stations"])
+        self.assertEqual(outputs[0]["sampled_intervals"],outputs[1]["sampled_intervals"])
+        self.assertIn(128,calls[1]);self.assertLess(len(calls[1]),len(calls[0]))
+        with patch("ATX_Pose_Feasibility.axial_gpu_seed_batch",return_value=[]):
+            r=scan(SimModel(),poses,np.eye(4),np.eye(4),0.,.05,.05,Scene(),
+                    workers=1,backend=backend,envelope=False,progress=lambda _:None,engine="v2")
+        self.assertEqual(r["stations"],outputs[0]["stations"])
+
+    def test_incomplete_collision_batch_never_passes(self):
+        class Missing(Scene):
+            def valid_many(self,qs):return []
+        with self.assertRaisesRegex(RuntimeError,"Incomplete ATX collision batch"):
+            scan(SimModel(),[pose(0.)],np.eye(4),np.eye(4),0.,.1,.05,Missing(),
+                 workers=1,backend=ComputeBackend("cpu",log=lambda _:None),envelope=False,
+                 progress=lambda _:None,engine="v2")
+
+    def test_collision_requests_bounded_order_and_missing_response(self):
+        from ATX_Pose_Feasibility import collision_requests
+        from types import SimpleNamespace as NS
+        class Future:
+            def __init__(self,value):self.value=value;self.ready=False
+            def done(self):return self.ready
+            def result(self):return NS(valid=self.value) if self.ready else None
+        class Client:
+            srv_name="/check_state_validity"
+            def __init__(self):self.active=0;self.max_active=0;self.sent=[]
+            def wait_for_service(self,timeout_sec):return True
+            def call_async(self,request):
+                self.sent.append(request);self.active+=1
+                self.max_active=max(self.active,self.max_active)
+                return Future(request%2==0)
+        client=Client()
+        def spin(node,future,timeout_sec):
+            self.assertEqual(timeout_sec,15.)
+            future.ready=True;client.active-=1
+        with patch.dict(sys.modules,{"rclpy":NS(spin_until_future_complete=spin)}):
+            values=collision_requests(None,None,client,lambda q:q,list(range(70)),lambda:None)
+        self.assertEqual(values,[i%2==0 for i in range(70)])
+        self.assertEqual(client.sent,list(range(70)))
+        self.assertEqual(client.max_active,32);self.assertEqual(client.active,0)
+        with patch.dict(sys.modules,{"rclpy":NS(spin_until_future_complete=lambda *a,**k:None)}):
+            with self.assertRaisesRegex(RuntimeError,"Service timeout"):
+                collision_requests(None,None,Client(),lambda q:q,[0],lambda:None)
+
+    def test_fast_scene_keeps_original_runtime_and_fingerprint_checks(self):
+        from ATX_Pose_Feasibility import _fast_scene_class
+        from AT3_Scene import Session
+        from AT4_Scene import MovingScene
+        cls=_fast_scene_class()
+        self.assertIs(cls.call,Session.call)
+        self.assertIs(cls.verify_fake,Session.verify_fake)
+        self.assertIs(cls.fingerprint,Session.fingerprint)
+        self.assertIs(cls.place,MovingScene.place)
+
     def test_budget_and_grid(self):
         result=scan(SimModel(),[pose(0)],np.eye(4),np.eye(4),0,1,.25,Scene(),
             workers=1,backend=ComputeBackend("cpu",log=lambda _:None),envelope=False,budget_s=0,progress=lambda _:None)
