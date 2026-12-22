@@ -19,6 +19,13 @@ ROBOT_CONTROL_SCRIPTS = {
     3: "openarmx_robot_3_csv_tcp_json_path.py",
 }
 
+# Robot-specific HOME scripts used by the STOP -> RESET workflow.
+ROBOT_RESET_SCRIPTS = {
+    1: "backhome.py",
+    2: "backhome2.py",
+    3: "backhome3.py",
+}
+
 # Robot 1 currently uses the shared product-selection CSV/JSON format.
 ROBOT_LOG_FILES = {
     1: "/tmp/operator_station_robot1_painting.log",
