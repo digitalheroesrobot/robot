@@ -51,7 +51,8 @@ def run(directory):
             expected[:3,3]+=np.asarray(settings["axis"])*(g["selected_x_m"]-settings["current_x"])
             if not np.allclose(expected,g["validated_job"]["robot_product_transform"],atol=1e-8,rtol=0):
                 raise PlanRejected("Confirmed group transform differs from current configured pose")
-        model=AxialIK(session.read_description("move_group"),FRAME,TCP_LINK,JOINTS)
+        description=session.read_description("move_group")
+        model=AxialIK(description,FRAME,TCP_LINK,JOINTS)
         signature=model_signature(model)
         if any(g["validated_job"]["plan"]["model_signature"]!=signature for g in groups):
             raise PlanRejected("Live Robot 1 model differs from stationary preflight; rerun AT2/AT3")
@@ -66,6 +67,18 @@ def run(directory):
             f"velocity rad/s={limits[0].tolist()}")
         validity=node.create_client(GetStateValidity,"/check_state_validity")
         initial=session.arm.copy()
+        # Exact numerical replay data, independent of ROS message serialization.
+        # Null encodes a disabled (infinite) acceleration/jerk limit.
+        def finite_limits(a):
+            return [float(v) if np.isfinite(v) else None for v in a]
+        (directory/"kinematic_model.json").write_text(json.dumps(dict(
+            schema=1,robot_description=description,frame=FRAME,tcp_link=TCP_LINK,
+            joint_names=list(JOINTS),model_signature=signature,
+            runtime_mode=session.runtime_mode,initial_joints=initial.tolist(),
+            position_lower=model.lower.tolist(),position_upper=model.upper.tolist(),
+            velocity=finite_limits(limits[0]),acceleration=finite_limits(limits[1]),
+            jerk=finite_limits(limits[2]),live_acceleration=finite_limits(live_acceleration)),
+            allow_nan=False),encoding="utf-8")
         def collision_at_x(x,q):
             stop()
             target=session.base.copy()

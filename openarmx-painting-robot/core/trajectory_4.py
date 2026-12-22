@@ -5,7 +5,36 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import zipfile
+from datetime import datetime, timezone
 import numpy as np
+
+
+
+def save_failure_bundle(root, destination=None):
+    """Private local diagnostic archive; never upload or include executables."""
+    root=Path(root)
+    destination=Path(destination) if destination is not None else Path.home()/".cache"/"openarmx"/"at4_failures"
+    destination.mkdir(mode=0o700,parents=True,exist_ok=True)
+    stamp=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    fd,tmp=tempfile.mkstemp(prefix=f"at4_failure_{stamp}_",suffix=".zip.part",dir=destination)
+    os.close(fd)
+    path=Path(tmp).with_suffix("")
+    try:
+        with zipfile.ZipFile(tmp,"w",compression=zipfile.ZIP_DEFLATED) as archive:
+            for name in ("request.json","kinematic_model.json","trace.log"):
+                file=root/name
+                if file.is_file(): archive.write(file,name)
+            archive.writestr("README.txt",
+                "AT4 numerical diagnostics ONLY; not an executable motion plan.\n"
+                "Contains selected source and AT2 pose/joint data, conveyor settings, and, if acquired,\n"
+                "the live robot kinematic description and limits. May contain proprietary robot/workpiece data.\n"
+                "No CAD mesh or planning scene is included. Share only with authorized recipients.\n"
+                "No collision or controller certification is possible from this archive alone.\n")
+        os.replace(tmp,path)
+        return path
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
 
 
 def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
@@ -48,15 +77,26 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             thread=threading.Thread(target=watch,daemon=True); thread.start()
             last=""
             try:
-                for line in process.stdout:
-                    last=line.strip()
-                    log(last)
+                with (root/"trace.log").open("w",encoding="utf-8") as trace:
+                    for line in process.stdout:
+                        trace.write(line)
+                        last=line.strip()
+                        log(last)
                 code=process.wait()
             finally:
                 done.set(); thread.join()
-        if code!=0 or not (root/"result.json").exists():
-            raise RuntimeError(last or "AT4 simulation failed; check the ROS simulation scene")
         if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
+        if code!=0 or not (root/"result.json").exists():
+            reason=last or "AT4 simulation failed; check the ROS simulation scene"
+            try:
+                bundle=save_failure_bundle(root)
+                diagnostic=f"\nAT4 diagnostic archive: {bundle}\nLocal numerical replay data; no execution file. Share only if authorized."
+                log(diagnostic)
+            except OSError as exc:
+                diagnostic=f"\nCould not save AT4 diagnostics: {exc}"
+            # Put the archive location FIRST so it remains visible even in
+            # error displays that truncate a long rejection message.
+            raise RuntimeError(diagnostic.strip()+"\n"+reason)
         return dict(phases=json.loads((root/"result.json").read_text()),csv=(root/"result.csv").read_bytes())
 
 
