@@ -1,0 +1,455 @@
+"""Publish the selected product STL and three fixed robot CSV paths to RViz.
+
+The product mesh is published once as a World-frame MESH_RESOURCE marker.
+The CSV paths remain in their own robot base frames and are never shifted
+when the product pose changes. This service is visualization-only: it does
+not register collision objects or send commands to any robot.
+"""
+
+import csv
+import math
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Signal
+
+
+class TrajectoryVisualizationManager(QObject):
+    """Own the ROS publisher that feeds the Operator Station RViz displays."""
+
+    error = Signal(str)
+    status_changed = Signal(str)
+
+    # These frames match the existing Robot 1/2/3 CSV visualization launchers.
+    ROBOT_FRAMES = {
+        1: "openarmx_body_link0",
+        2: "openarmx_robot2_body_link0",
+        3: "openarmx_robot3_body_link0",
+    }
+    ROBOT_TOPICS = {
+        1: "/paint_visualization",
+        2: "/robot2/paint_visualization",
+        3: "/robot3/paint_visualization",
+    }
+    PATH_COLORS = (
+        (1.0, 0.15, 0.10),
+        (0.10, 0.80, 1.00),
+        (0.20, 1.00, 0.25),
+        (1.00, 0.70, 0.10),
+        (0.80, 0.20, 1.00),
+    )
+    MESH_SCALE = 0.001
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._context = None
+        self._node = None
+        self._executor = None
+        self._thread = None
+        self._publish_timer = None
+        self._publishers = {}
+        self._marker_type = None
+        self._marker_array_type = None
+        self._point_type = None
+        self._lock = threading.RLock()
+        self._product_marker = None
+        self._trajectory_markers = {robot: [] for robot in (1, 2, 3)}
+        self._clear_pending = {robot: False for robot in (1, 2, 3)}
+        self._selected_product_name = None
+
+    @property
+    def selected_product_name(self):
+        return self._selected_product_name
+
+    def start(self):
+        """Start an isolated ROS context so the Qt application keeps its own event loop."""
+        if self._node is not None:
+            return True
+
+        try:
+            import rclpy
+            from rclpy.context import Context
+            from rclpy.executors import SingleThreadedExecutor
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            from geometry_msgs.msg import Point
+            from visualization_msgs.msg import Marker, MarkerArray
+
+            context = Context()
+            rclpy.init(context=context)
+            node = rclpy.create_node(
+                "operator_station_visualization", context=context
+            )
+            qos = QoSProfile(
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            )
+            publishers = {
+                robot: node.create_publisher(
+                    MarkerArray, self.ROBOT_TOPICS[robot], qos
+                )
+                for robot in (1, 2, 3)
+            }
+            executor = SingleThreadedExecutor(context=context)
+            executor.add_node(node)
+
+            self._context = context
+            self._node = node
+            self._executor = executor
+            self._publishers = publishers
+            self._marker_type = Marker
+            self._marker_array_type = MarkerArray
+            self._point_type = Point
+
+            # Re-publish periodically so RViz also receives data when it starts later.
+            self._publish_timer = node.create_timer(0.05, self._publish_all)
+            self._thread = threading.Thread(
+                target=executor.spin,
+                name="operator-station-visualization",
+                daemon=True,
+            )
+            self._thread.start()
+            self.status_changed.emit("RViz visualization publisher is ready.")
+            return True
+        except Exception as exc:
+            self._shutdown_ros_resources()
+            self.error.emit(f"Could not start the visualization publisher: {exc}")
+            return False
+
+    def load_product(self, product_data):
+        """Load one product selection and cache its three unchanged CSV paths."""
+        if self._node is None:
+            self.error.emit("The ROS visualization publisher is not running.")
+            return False
+
+        try:
+            name = str(product_data["name"])
+            mesh_path = Path(product_data["mesh"]).expanduser().resolve()
+            if not mesh_path.is_file():
+                raise FileNotFoundError(f"Product STL does not exist: {mesh_path}")
+
+            # Validate and cache each robot path without applying product/world transforms.
+            points_by_robot = {}
+            trajectory_paths = product_data["trajectories"]
+            for robot in (1, 2, 3):
+                csv_path = Path(trajectory_paths[robot]).expanduser().resolve()
+                if not csv_path.is_file():
+                    raise FileNotFoundError(
+                        f"Robot {robot} trajectory CSV does not exist: {csv_path}"
+                    )
+                points_by_robot[robot] = self._read_csv_points(csv_path)
+
+            with self._lock:
+                self._selected_product_name = name
+                self._product_marker = self._make_product_marker(mesh_path)
+                self._trajectory_markers = {
+                    robot: self._make_trajectory_markers(robot, points_by_robot[robot])
+                    for robot in (1, 2, 3)
+                }
+                # Remove markers from the previously selected product/path set.
+                self._clear_pending = {robot: True for robot in (1, 2, 3)}
+
+            self.status_changed.emit(
+                f"Loaded {name}: STL and three robot CSV trajectories."
+            )
+            return True
+        except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
+            self.error.emit(f"Product visualization could not be loaded: {exc}")
+            return False
+
+    def update_product_pose(self, position, rpy_degrees):
+        """Update only the World-frame STL pose; robot CSV paths stay unchanged."""
+        try:
+            xyz = tuple(float(value) for value in position)
+            rpy = tuple(float(value) for value in rpy_degrees)
+            if len(xyz) != 3 or len(rpy) != 3:
+                raise ValueError("Product position and RPY must each contain three values.")
+            if not all(math.isfinite(value) for value in xyz + rpy):
+                raise ValueError("Product pose contains a non-finite value.")
+            quaternion = self._quaternion_from_rpy(*rpy)
+        except (TypeError, ValueError, OverflowError) as exc:
+            self.error.emit(f"Invalid World product pose: {exc}")
+            return False
+
+        with self._lock:
+            if self._product_marker is None:
+                self.error.emit("Select a product before updating its pose.")
+                return False
+            marker = self._product_marker
+            marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = xyz
+            (
+                marker.pose.orientation.x,
+                marker.pose.orientation.y,
+                marker.pose.orientation.z,
+                marker.pose.orientation.w,
+            ) = quaternion
+        return True
+
+    def clear(self):
+        """Remove the current product and all three trajectory marker sets from RViz."""
+        with self._lock:
+            self._product_marker = None
+            self._trajectory_markers = {robot: [] for robot in (1, 2, 3)}
+            self._selected_product_name = None
+            self._clear_pending = {robot: True for robot in (1, 2, 3)}
+        self._publish_all()
+
+    @staticmethod
+    def _read_csv_points(csv_path):
+        """Read TCP waypoints in meters, preserving their source robot-base coordinates."""
+        points = []
+        with csv_path.open("r", newline="", encoding="utf-8-sig") as stream:
+            sample = stream.read(4096)
+            stream.seek(0)
+            try:
+                dialect = csv.Sniffer().sniff(sample, delimiters=",;\\t")
+            except csv.Error:
+                dialect = csv.excel
+            reader = csv.DictReader(stream, dialect=dialect)
+            if not reader.fieldnames:
+                raise ValueError(f"CSV header is missing: {csv_path}")
+            columns = {
+                str(name).strip().lower(): name for name in reader.fieldnames
+                if name is not None
+            }
+            required = {"x", "y", "z", "qx", "qy", "qz", "qw", "group_id"}
+            missing = required - set(columns)
+            if missing:
+                raise ValueError(
+                    f"{csv_path.name} is missing columns: {', '.join(sorted(missing))}"
+                )
+
+            for row_number, row in enumerate(reader, start=2):
+                if not row or not row.get(columns["x"]):
+                    continue
+                try:
+                    xyz = tuple(
+                        float(row[columns[axis]]) for axis in ("x", "y", "z")
+                    )
+                    quaternion = tuple(
+                        float(row[columns[axis]])
+                        for axis in ("qx", "qy", "qz", "qw")
+                    )
+                    group_id = str(row[columns["group_id"]]).strip()
+                except (TypeError, ValueError, KeyError) as exc:
+                    raise ValueError(
+                        f"Invalid waypoint at {csv_path.name}:{row_number}: {exc}"
+                    ) from exc
+                if not all(math.isfinite(value) for value in xyz + quaternion):
+                    raise ValueError(
+                        f"Non-finite waypoint at {csv_path.name}:{row_number}"
+                    )
+                if not group_id:
+                    raise ValueError(
+                        f"Empty group_id at {csv_path.name}:{row_number}"
+                    )
+                points.append({
+                    "position": xyz,
+                    "orientation": TrajectoryVisualizationManager._normalize_quaternion(
+                        quaternion
+                    ),
+                    "group_id": group_id,
+                })
+
+        if not points:
+            raise ValueError(f"CSV contains no trajectory points: {csv_path}")
+        return points
+
+    def _make_product_marker(self, mesh_path):
+        """Create one World-frame mesh marker; RViz resolves the STL resource."""
+        marker = self._marker_type()
+        marker.header.frame_id = "world"
+        marker.ns = "operator_station_product"
+        marker.id = 0
+        marker.type = self._marker_type.MESH_RESOURCE
+        marker.action = self._marker_type.ADD
+        marker.mesh_resource = mesh_path.as_uri()
+        marker.mesh_use_embedded_materials = False
+        marker.pose.orientation.w = 1.0
+        marker.scale.x = self.MESH_SCALE
+        marker.scale.y = self.MESH_SCALE
+        marker.scale.z = self.MESH_SCALE
+        marker.color.r = 0.65
+        marker.color.g = 0.68
+        marker.color.b = 0.72
+        marker.color.a = 1.0
+        return marker
+
+    def _make_trajectory_markers(self, robot, points):
+        """Build path markers in the robot's own base frame, with no World compensation."""
+        grouped = {}
+        for point in points:
+            grouped.setdefault(point["group_id"], []).append(point)
+
+        markers = []
+        frame_id = self.ROBOT_FRAMES[robot]
+        for group_index, (group_id, group_points) in enumerate(grouped.items()):
+            red, green, blue = self.PATH_COLORS[group_index % len(self.PATH_COLORS)]
+            namespace = f"operator_station_robot{robot}_{group_index}"
+
+            line = self._marker_type()
+            line.header.frame_id = frame_id
+            line.ns = namespace + "_path"
+            line.id = group_index
+            line.type = self._marker_type.LINE_STRIP
+            line.action = self._marker_type.ADD
+            line.scale.x = 0.002
+            line.color.r, line.color.g, line.color.b, line.color.a = (
+                red, green, blue, 1.0
+            )
+
+            waypoints = self._marker_type()
+            waypoints.header.frame_id = frame_id
+            waypoints.ns = namespace + "_waypoints"
+            waypoints.id = group_index
+            waypoints.type = self._marker_type.SPHERE_LIST
+            waypoints.action = self._marker_type.ADD
+            waypoints.scale.x = 0.006
+            waypoints.scale.y = 0.006
+            waypoints.scale.z = 0.006
+            waypoints.color.r = 0.0
+            waypoints.color.g = 1.0
+            waypoints.color.b = 0.0
+            waypoints.color.a = 1.0
+
+            for item in group_points:
+                point = self._point_type()
+                point.x, point.y, point.z = item["position"]
+                line.points.append(point)
+
+                waypoint = self._point_type()
+                waypoint.x, waypoint.y, waypoint.z = item["position"]
+                waypoints.points.append(waypoint)
+
+            markers.extend((line, waypoints))
+
+            # Limit orientation arrows to about 30 per group to keep RViz responsive.
+            arrow_step = max(1, len(group_points) // 30)
+            for point_index in range(0, len(group_points), arrow_step):
+                item = group_points[point_index]
+                arrow = self._marker_type()
+                arrow.header.frame_id = frame_id
+                arrow.ns = namespace + "_tcp_orientation"
+                arrow.id = point_index
+                arrow.type = self._marker_type.ARROW
+                arrow.action = self._marker_type.ADD
+                arrow.pose.position.x, arrow.pose.position.y, arrow.pose.position.z = (
+                    item["position"]
+                )
+                correction = (
+                    0.0, -math.sin(math.pi / 4.0), 0.0, math.cos(math.pi / 4.0)
+                )
+                orientation = self._quaternion_multiply(
+                    item["orientation"], correction
+                )
+                (
+                    arrow.pose.orientation.x,
+                    arrow.pose.orientation.y,
+                    arrow.pose.orientation.z,
+                    arrow.pose.orientation.w,
+                ) = self._normalize_quaternion(orientation)
+                arrow.scale.x = 0.025
+                arrow.scale.y = 0.0025
+                arrow.scale.z = 0.0025
+                arrow.color.r = red
+                arrow.color.g = green
+                arrow.color.b = blue
+                arrow.color.a = 1.0
+                markers.append(arrow)
+
+        return markers
+
+    def _publish_all(self):
+        """Publish cached markers; the timer also serves late-starting RViz subscribers."""
+        if self._node is None:
+            return
+        with self._lock:
+            stamp = self._node.get_clock().now().to_msg()
+            for robot in (1, 2, 3):
+                array = self._marker_array_type()
+                if self._clear_pending[robot]:
+                    delete = self._marker_type()
+                    delete.action = self._marker_type.DELETEALL
+                    array.markers.append(delete)
+                    self._clear_pending[robot] = False
+
+                if robot == 1 and self._product_marker is not None:
+                    self._product_marker.header.stamp = stamp
+                    array.markers.append(self._product_marker)
+
+                for marker in self._trajectory_markers[robot]:
+                    marker.header.stamp = stamp
+                    array.markers.append(marker)
+
+                self._publishers[robot].publish(array)
+
+    def _shutdown_ros_resources(self):
+        """Stop the executor and release only this service's ROS context."""
+        if self._publish_timer is not None:
+            self._publish_timer.cancel()
+            self._publish_timer = None
+        if self._executor is not None:
+            try:
+                self._executor.shutdown(timeout_sec=2.0)
+            except Exception:
+                pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+        if self._node is not None:
+            try:
+                self._node.destroy_node()
+            except Exception:
+                pass
+        if self._context is not None:
+            try:
+                import rclpy
+                rclpy.shutdown(context=self._context)
+            except Exception:
+                pass
+
+        self._publishers = {}
+        self._executor = None
+        self._node = None
+        self._thread = None
+        self._context = None
+        self._marker_type = None
+        self._marker_array_type = None
+        self._point_type = None
+        self._product_marker = None
+        self._trajectory_markers = {robot: [] for robot in (1, 2, 3)}
+
+    def stop(self):
+        self._shutdown_ros_resources()
+
+    @staticmethod
+    def _quaternion_from_rpy(roll_degrees, pitch_degrees, yaw_degrees):
+        roll, pitch, yaw = map(
+            math.radians, (roll_degrees, pitch_degrees, yaw_degrees)
+        )
+        cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+        cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+        cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+        return TrajectoryVisualizationManager._normalize_quaternion((
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy,
+        ))
+
+    @staticmethod
+    def _quaternion_multiply(first, second):
+        ax, ay, az, aw = first
+        bx, by, bz, bw = second
+        return (
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        )
+
+    @staticmethod
+    def _normalize_quaternion(quaternion):
+        norm = math.sqrt(sum(value * value for value in quaternion))
+        if not math.isfinite(norm) or norm < 1e-12:
+            raise ValueError("Invalid zero-length quaternion.")
+        return tuple(value / norm for value in quaternion)
