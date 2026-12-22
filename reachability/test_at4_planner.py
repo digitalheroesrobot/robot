@@ -138,6 +138,37 @@ class AT4Tests(unittest.TestCase):
             schedule_atx(items,self.model,self.limits,self.initial,settings,
                 lambda x,q:x<.72,ik=exact_ik)
 
+    def test_clustered_waypoints_and_redundant_branch_jump_at_300(self):
+        g=self.atx_group(1,.72,300.)
+        job=g["validated_job"]; section=job["plan"]["sections"][0]
+        q=np.zeros((21,7)); q[:,0]=np.linspace(0.,.15,21)
+        # Two almost coincident CAD targets, but discontinuous redundant IK.
+        q[11,0]=q[10,0]+1e-6
+        q[:,1]=.01; q[:,2]=.2
+        q[11,6]=.6
+        poses=np.c_[q[:,:3],np.tile([0.,0.,0.,1.],(len(q),1))]
+        for row,pose in zip(job["source_records"],poses):
+            row.update(nozzle_point_product=pose[:3],surface_point_product=pose[:3]+[0,0,.05])
+        section.update(poses=poses,segments=[dict(kind="paint",positions=q)])
+        items=prepare([g],self.model,self.limits,self.settings,lambda:None)
+        logs=[]
+        def unstable_ik(model,p,r,seed):
+            solved=exact_ik(model,p,r,seed)
+            # A discrete IK branch change at the clustered target, even
+            # when all local seed variants are attempted.
+            if abs(p[0]-q[11,0]*1.1)<1e-9: solved[6]=.6
+            return solved
+        phases,chosen=schedule_atx(items,self.model,self.limits,self.initial,self.settings,
+            lambda x,q:True,ik=unstable_ik,log=logs.append)
+        start,plan,item=next(phase for phase in phases if phase[2])
+        self.assertEqual(item["speed"],.3)
+        self.assertAlmostEqual(plan["duration"],.5)
+        self.assertAlmostEqual(chosen["current_x"]+.03*start,.72)
+        self.assertTrue(any("global fixed-time spline" in line for line in logs))
+        from AT4_Planner import check_bounds
+        check_bounds(plan["spline"],self.model,self.limits)
+        self.assertAlmostEqual(plan["spline"](.5)[0],.165,places=5)
+
     def test_atx_bad_duration_preserves_detailed_failure(self):
         g=self.atx_group(1,.72)
         for r in g["validated_job"]["source_records"]:
@@ -217,6 +248,16 @@ class AT4Tests(unittest.TestCase):
             _continuation_ik(self.model,np.zeros(3),np.eye(3),stationary,predicted,
                 None,lambda:None,lambda *_: (_ for _ in ()).throw(PlanRejected("no pose")),
                 lambda _:None)
+
+    def test_continuation_prefers_velocity_feasible_branch(self):
+        previous=np.zeros(7)
+        predicted=np.ones(7)*.2
+        def solve(model,p,r,seed):
+            return exact_ik(model,p,r,seed)
+        q=_continuation_ik(self.model,np.array([.01,0,0]),np.eye(3),
+            previous,predicted,previous,lambda:None,solve,lambda _:None,
+            step_budget=np.full(7,.02))
+        np.testing.assert_allclose(q,[.01,0,0,0,0,0,0])
 
     def test_initial_collision_blocks_before_ik(self):
         ik=Mock(side_effect=AssertionError("IK must not start"))

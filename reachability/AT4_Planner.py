@@ -3,12 +3,14 @@ import csv
 import math
 import os
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-from scipy.interpolate import BPoly, CubicSpline
+from scipy.interpolate import BPoly, BSpline, CubicSpline, CubicHermiteSpline
 from scipy.optimize import least_squares
+from scipy.sparse import bsr_matrix, csr_matrix, eye, kron, vstack
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation, Slerp
 
@@ -38,7 +40,9 @@ def sample_times(plan, conveyor):
         n = max(1, math.ceil((b-a)*abs(conveyor)/.001))
         if len(result)+n>30000: raise PlanRejected("AT4 phase exceeds dense simulation sample budget")
         result.extend(np.linspace(a, b, n+1)[:-1])
-    return np.r_[result, base[-1]]
+    samples=np.unique(np.r_[result, base[-1], plan.get("_at4_source_times",[])])
+    if len(samples)>30000: raise PlanRejected("AT4 phase exceeds dense simulation sample budget")
+    return samples
 
 
 def surface_check(section, source, transform, scale, nominal_mm, tilt, model, stop):
@@ -122,21 +126,34 @@ class RelativeSpline:
         return np.r_[self.spline(t,order),1. if order==1 else t if order==0 else 0.]
 
 
-def _continuation_ik(model, position, rotation, stationary, predicted, previous, stop, ik, log):
+def _continuation_ik(model, position, rotation, stationary, predicted, previous, stop, ik, log, *, step_budget=None):
     """Try local AT2-derived seeds first; optional CUDA proposals never certify IK."""
-    seeds=[predicted, stationary]
+    seeds=[predicted]
     if previous is not None:
-        seeds.extend([previous, (predicted+stationary)/2])
-    tested=[]
+        seeds.extend([previous, (predicted+previous)/2])
+    seeds.append(stationary)
+    tested=[]; closest=None; best_ratio=np.inf
     for seed in seeds:
         stop()
         seed=np.clip(seed,model.lower,model.upper)
         if any(np.array_equal(seed,other) for other in tested): continue
         tested.append(seed)
         try:
-            return ik(model,position,rotation,seed)
+            candidate=ik(model,position,rotation,seed)
+            if step_budget is None or previous is None:
+                return candidate
+            ratio=float(np.max(np.abs(candidate-previous)/step_budget))
+            if ratio<=1.:
+                return candidate
+            if ratio<best_ratio:
+                closest,best_ratio=candidate,ratio
         except PlanRejected:
             pass
+    # Keep the least discontinuous feasible seed for global optimization if
+    # no local branch meets the necessary velocity condition. Never certify it
+    # on IK alone, and avoid expensive GPU retries for every tiny CAD interval.
+    if closest is not None:
+        return closest
     if ik is full_pose_ik and hasattr(model,"chain") and hasattr(model,"seeds"):
         from Compute_Backend import get_backend, axial_gpu_seeds
         backend=get_backend()
@@ -179,12 +196,103 @@ def smooth_compensated_joints(ts,q,targets,model,stop,ik,log):
         yield np.asarray(joints)
 
 
+def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, deadline):
+    """Whole-stroke cubic B-spline recovery at immutable ATX times.
+
+    Uniform control knots prevent tiny waypoint intervals from amplifying IK
+    noise. Bounded spline coefficients plus dynamic penalties guide proposals;
+    the original dense position, velocity, acceleration, jerk, TCP, surface
+    and moving-scene certificates still decide acceptance.
+    """
+    from Compute_Backend import get_backend, optimizer_fk_batch
+    ts=np.asarray(ts,float)
+    seed=np.asarray(seed,float)
+    if len(ts)>1500 or len(ts)<4:
+        return
+    backend=get_backend()
+    xyz=np.asarray([p for p,_ in targets])
+    rotations=np.asarray([r for _,r in targets])
+    duration=ts[-1]
+    # Include intermediate task-space targets to avoid fitting only the knots.
+    grid=np.unique(np.r_[ts,np.linspace(0.,duration,min(1500,max(50,int(duration/.008)+1)))])
+    target_p=np.column_stack([np.interp(grid,ts,xyz[:,j]) for j in range(3)])
+    target_r=Slerp(ts,Rotation.from_matrix(rotations))(grid).as_matrix()
+    seed_grid=np.column_stack([np.interp(grid,ts,seed[:,j]) for j in range(7)])
+    counts=list(dict.fromkeys(min(100,max(4,int(np.ceil(duration/step))+3))
+                              for step in (.12,.06,.035)))
+    low=model.lower+1e-8; high=model.upper-1e-8
+    for count in counts:
+        stop()
+        if time.monotonic()>=deadline: return
+        knots=np.r_[[0.]*4,np.linspace(0.,duration,count-2)[1:-1],[duration]*4]
+        basis=BSpline(knots,np.eye(count),3)
+        B=basis(grid); sparse=csr_matrix(B)
+        rows=np.repeat(np.arange(len(grid)),np.diff(sparse.indptr))
+        dynamic_grid=np.unique(np.r_[grid,np.linspace(0.,duration,count*5)])
+        derivatives=[]
+        for order,limit,weight in zip((1,2,3),limits,(40.,65.,25.)):
+            if not np.isfinite(limit).any(): continue
+            D=basis(dynamic_grid,order)
+            scale=np.tile(np.where(np.isfinite(limit),limit,np.inf),len(dynamic_grid))
+            J=kron(csr_matrix(D),eye(7),format="csr")
+            derivatives.append((D,scale,J,weight))
+        initial=np.clip(np.linalg.lstsq(B,seed_grid,rcond=None)[0],low,high)
+        Jref=kron(sparse,eye(7),format="csr")*.03
+        cache={}
+        trial_deadline=min(deadline,time.monotonic()+max(4.,(deadline-time.monotonic())/max(1,len(counts)-counts.index(count))))
+        def evaluate(flat):
+            stop()
+            if time.monotonic()>trial_deadline:
+                raise TimeoutError("fixed-time spline optimization budget")
+            if "x" in cache and np.array_equal(flat,cache["x"]):
+                return cache["res"],cache["jac"]
+            c=flat.reshape(count,7); q=B@c
+            # GPU/NumPy batched FK for proposals. Full orientation Jacobian
+            # includes axial roll, unlike the axial IK recovery kernel.
+            p,r,jp,_=optimizer_fk_batch(model,q,backend,stop)
+            delta=1e-6
+            shifted=q[:,None,:]+delta*np.eye(7)[None,:,:]
+            _,rr,_,_=optimizer_fk_batch(model,shifted.reshape(-1,7),backend,stop)
+            jr=((rr.reshape(-1,7,3,3)-r[:,None,:,:])/delta).reshape(-1,7,9).transpose(0,2,1)
+            local=np.concatenate((jp/.00005,jr/.001),axis=1)
+            blocks=local[rows]*sparse.data[:,None,None]
+            Jpose=bsr_matrix((blocks,sparse.indices,sparse.indptr),
+                             shape=(len(grid)*12,count*7)).tocsr()
+            pose=np.column_stack(((p-target_p)/.00005,(r-target_r).reshape(-1,9)/.001))
+            residual=[pose.ravel()]; jac=[Jpose]
+            for D,scale,J,weight in derivatives:
+                ratio=(D@c).ravel()/scale
+                residual.append(weight*np.sign(ratio)*np.maximum(np.abs(ratio)-.85,0.))
+                jac.append(J.multiply((weight*(np.abs(ratio)>.85)/scale)[:,None]))
+                # Mild preference for slow-changing redundant joints.
+                residual.append(.08*ratio); jac.append(J.multiply((.08/scale)[:,None]))
+            residual.append(((q-seed_grid)*.03).ravel()); jac.append(Jref)
+            cache.update(x=flat.copy(),res=np.concatenate(residual),jac=vstack(jac,format="csr"))
+            return cache["res"],cache["jac"]
+        log(f"[AT4 SMOOTH] global fixed-time spline: {count} control points ({backend.name})")
+        try:
+            fit=least_squares(lambda z:evaluate(z)[0],initial.ravel(),jac=lambda z:evaluate(z)[1],
+                bounds=(np.tile(low,count),np.tile(high,count)),max_nfev=80,
+                ftol=1e-7,xtol=1e-8,gtol=1e-7)
+            coeff=fit.x.reshape(count,7)
+        except TimeoutError:
+            if "x" not in cache: continue
+            coeff=cache["x"].reshape(count,7)
+        curve=BSpline(knots,coeff,3)
+        # Preserve the exact cubic on its own regular knot intervals. All
+        # original source times are separately included in dense validation.
+        # Do not subdivide into nearly coincident source-time polynomial
+        # intervals: cancellation in derivative coefficients can amplify noise.
+        breaks=np.unique(knots)
+        yield BPoly.from_power_basis(CubicHermiteSpline(breaks,curve(breaks),curve(breaks,1)))
+
+
 def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik, log=lambda _:None, *, candidate_validator=None):
     # AT2 solved joints and the original retimed C2 stroke are the reference.
     ts=np.asarray(ref["times"])
     def certify(spline):
         check_bounds(spline,model,limits)
-        plan=dict(ref,spline=spline,positions=spline(ts))
+        plan=dict(ref,spline=spline,times=spline.x,positions=spline(spline.x),_at4_source_times=ts)
         samples=[(float(t),np.r_[spline(t),t]) for t in sample_times(plan,np.linalg.norm(velocity))]
         def source_validator(i,alpha,q,p,r):
             check(i,alpha,q[:-1],p,r)
@@ -209,14 +317,17 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
     targets=[(p+offset+velocity*t,r) for (p,r),t in zip(reference_fk,ts)]
     errors=[]
     for reverse in (False,True):
+        optimization_deadline=None
         previous=None; old=None; q=np.empty_like(stationary)
         try:
             for i in (range(len(ts)-1,-1,-1) if reverse else range(len(ts))):
                 stop()
                 joint=stationary[i]; p,r=targets[i]
                 seed=joint if previous is None else previous+joint-old
+                dt=None if previous is None else abs(ts[i]-ts[i+(1 if reverse else -1)])
+                budget=None if dt is None else np.maximum(dt*limits[0],1e-8)
                 previous=_continuation_ik(model,p,r,joint,seed,
-                                          previous,stop,ik,log)
+                                          previous,stop,ik,log,step_budget=budget)
                 q[i]=previous; old=joint
             if ref.get("_at4_pose_proposal"):
                 def certify_joints(joints):
@@ -227,8 +338,26 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                         except PlanRejected as exc:
                             errors.append(str(exc))
                     return None
+                dt=np.diff(ts)
+                ratios=np.abs(np.diff(q,axis=0))/(dt[:,None]*limits[0])
+                edge,joint=np.unravel_index(np.argmax(ratios),ratios.shape)
+                log(f"[AT4 IK] peak knot velocity ratio={ratios[edge,joint]:.2f}; "
+                    f"joint {joint+1}, edge {edge+1}, dt={dt[edge]*1000:.3f}ms")
                 result=certify_joints(q)
                 if result is not None: return result
+                # A first-feasible local IK may switch branches, and densely
+                # interpolating it creates velocity spikes. Fit a bounded
+                # whole-stroke curve before retrying individual projections.
+                if any(e.startswith(("Position limit","Velocity limit","Acceleration limit","Jerk limit"))
+                       for e in errors):
+                    if optimization_deadline is None: optimization_deadline=time.monotonic()+30.
+                    global_seed=stationary if reverse and ratios[edge,joint]>2. else q
+                    for spline in optimize_fixed_time_spline(ts,targets,global_seed,model,limits,stop,log,
+                                                           optimization_deadline):
+                        try:
+                            return certify(spline)
+                        except PlanRejected as exc:
+                            errors.append(str(exc))
                 # The painting parameters never change. Only redundant joint
                 # configurations are smoothed and exactly reprojected.
                 for candidate in smooth_compensated_joints(ts,q,targets,model,stop,ik,log):
@@ -242,8 +371,16 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             return certify(spline)
         except PlanRejected as exc:
             errors.append(str(exc))
+            if ref.get("_at4_pose_proposal") and str(exc).startswith("Moving pose IK failed"):
+                if optimization_deadline is None: optimization_deadline=time.monotonic()+30.
+                for spline in optimize_fixed_time_spline(ts,targets,stationary,model,limits,stop,log,
+                                                       optimization_deadline):
+                    try:
+                        return certify(spline)
+                    except PlanRejected as rejected:
+                        errors.append(str(rejected))
             if not reverse: log(f"[AT4 IK] Forward continuation rejected: {exc}; trying reverse")
-    raise PlanRejected("Both AT2-joint continuation directions rejected: "+"; ".join(errors))
+    raise PlanRejected("Both AT2-joint continuation directions rejected: "+"; ".join(dict.fromkeys(errors)))
 
 
 def transfer(model,limits,q0,v0,a0,q1,v1,a1,duration):

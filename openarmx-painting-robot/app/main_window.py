@@ -5275,15 +5275,13 @@ class MainWindow(QMainWindow):
             base=self._get_selected_robot_product_transform()
             robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
             scale=_unit_scale_to_meters(self.coordinate_unit)
-            tuning=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
             settings=dict(conveyor=motion["workspace_conveyor_speed_mm_s"]/1000.,
                 current_x=float((robot@base)[0,3]),axis=robot[:3,:3].T@np.array([1.,0.,0.]),
                 x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
                 paint_speed=float(self.robot_settings["at2_max_paint_speed_mm_s"])/1000.,
                 atx_min_speed=float(self.robot_settings["at2_min_paint_speed_mm_s"])/1000.,
                 nominal_mm=float(self.sprayer_profile["standoff_mm"]),scale=scale,
-                velocity_scale=float(tuning.value("painting_motion/velocity_scale",1.)),
-                acceleration_scale=float(tuning.value("painting_motion/acceleration_scale",.8)))
+                velocity_scale=1.,acceleration_scale=1.)
             groups=copy.deepcopy(state["report"]["groups"])
             vertices=np.asarray(self.current_mesh.vertices,float).copy()*scale
             faces=np.asarray(self.current_mesh.faces,int).copy()
@@ -5293,7 +5291,7 @@ class MainWindow(QMainWindow):
                 f"Plan using configured conveyor {settings['conveyor']*1000:.3f} mm/s and "
                 f"painting maximum {settings['paint_speed']*1000:.3f} mm/s. "
                 "ATX painting starts, speed and assigned time are fixed. Apply conveyor displacement directly to AT2 poses, "
-                "solve smooth joints and check spray-off transfers. No X or speed search. "
+                "solve smooth joints using 100% of the live MoveIt velocity/acceleration limits and check spray-off transfers. No X or speed search. "
                 "The CSV includes a spray-off approach; the conveyor always moves forward. "
                 "The idle, verified simulation scene will be temporarily updated for each collision sample. "
                 "No hardware or conveyor commands. Output is a timed analysis CSV, not a controller-ready plan. "

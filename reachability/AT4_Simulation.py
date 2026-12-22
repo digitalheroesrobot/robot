@@ -44,8 +44,13 @@ def run(directory):
         req=GetParameters.Request()
         req.names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in LIMIT_KEYS]
         original_limits=session.call(param,req).values
-        limits=resolve_joint_limits(model,original_limits,ParameterType,
-                     settings["velocity_scale"],settings["acceleration_scale"])[:3]
+        # AT4 is offline-only. Use the full live MoveIt bounds, not the
+        # commissioning/AT2 scaling factors; never increase the actual limits.
+        if session.runtime_mode not in ("hardware_free","fake_hardware"):
+            raise PlanRejected("AT4 maximum-limit analysis requires a verified offline runtime")
+        limits=resolve_joint_limits(model,original_limits,ParameterType,1.,1.)[:3]
+        log("[AT4 LIMITS] simulation scales velocity=1.0, acceleration=1.0; "
+            f"velocity rad/s={limits[0].tolist()}; acceleration rad/s²={limits[1].tolist()}")
         validity=node.create_client(GetStateValidity,"/check_state_validity")
         initial=session.arm.copy()
         def collision_at_x(x,q):
