@@ -17,6 +17,9 @@ COLUMNS = ("t", "world_x_m", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id")
 JOINTS = tuple(f"openarmx_left_joint{i}" for i in range(1, 8))
 SCOPE = "PAINT_ONLY_SIMULATION"
 TOPIC = "/openarmx/at4_replay"
+RVIZ_TOPIC = "/paint_visualization"
+REPLAY_MARKER_IDS = (1, 2)
+REPLAY_MARKER_NS = "at4_replay"
 
 
 @dataclass(frozen=True)
@@ -144,6 +147,9 @@ def ros_replay(samples, conveyor_mm_s, product_pose, mesh):
     tcp = node.create_publisher(PoseStamped, TOPIC+"/tcp_pose", qos)
     status = node.create_publisher(String, TOPIC+"/status", qos)
     marker = node.create_publisher(MarkerArray, TOPIC+"/markers", qos)
+    # The Control Station already subscribes to this MarkerArray topic.
+    # Distinct marker IDs/namespaces prevent interference with the static path.
+    rviz_marker = node.create_publisher(MarkerArray, RVIZ_TOPIC, qos)
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"reachability"))
     from Axial_IK import AxialIK
     client = node.create_client(GetParameters, "/move_group/get_parameters")
@@ -180,8 +186,9 @@ def ros_replay(samples, conveyor_mm_s, product_pose, mesh):
     print("[AT4 REPLAY] Live FK/URDF bounds verified; no IK performed.", flush=True)
     quat = Rotation.from_euler("xyz", product_pose[2:], degrees=True).as_quat()
     last = None
+    last_visual_t = -float("inf")
     def emit(t, x, sample):
-        nonlocal last
+        nonlocal last, last_visual_t
         stamp = node.get_clock().now().to_msg()
         p = PoseStamped()
         p.header.frame_id, p.header.stamp = "world", stamp
@@ -190,20 +197,28 @@ def ros_replay(samples, conveyor_mm_s, product_pose, mesh):
         product.publish(p)
         m = Marker()
         m.header, m.pose = p.header, p.pose
-        m.ns, m.id, m.type, m.action = "at4_replay", 1, Marker.MESH_RESOURCE, Marker.ADD
+        m.ns, m.id, m.type, m.action = REPLAY_MARKER_NS, REPLAY_MARKER_IDS[0], Marker.MESH_RESOURCE, Marker.ADD
         m.mesh_resource = mesh.resolve().as_uri()
         m.scale.x = m.scale.y = m.scale.z = .001  # CAD STL millimetres
         m.color.r, m.color.g, m.color.b, m.color.a = .25, .85, .75, .7
         arm = Marker()
         arm.header.frame_id, arm.header.stamp = "openarmx_body_link0", stamp
-        arm.ns, arm.id, arm.type = "at4_replay", 2, Marker.LINE_STRIP
+        arm.ns, arm.id, arm.type = REPLAY_MARKER_NS, REPLAY_MARKER_IDS[1], Marker.LINE_STRIP
         arm.action = Marker.ADD if sample is not None else Marker.DELETE
         arm.pose.orientation.w = 1.
         arm.scale.x = .025
         arm.color.r, arm.color.g, arm.color.b, arm.color.a = .1, .8, 1., 1.
         if sample is not None:
             arm.points = [Point(x=float(v[0]), y=float(v[1]), z=float(v[2])) for v in skeletons[sample]]
-        marker.publish(MarkerArray(markers=[m, arm]))
+        # Bound RViz traffic (dense controller samples can exceed 250 Hz).
+        # Publish every group/gap transition even between visual frame ticks.
+        key = ("PAINT_SAMPLE", sample.group) if sample is not None else ("UNVALIDATED_GAP", None)
+        if t-last_visual_t >= 1/30 or key != last or sample is samples[-1]:
+            m.lifetime.sec = arm.lifetime.sec = 1
+            frame = MarkerArray(markers=[m, arm])
+            marker.publish(frame)
+            rviz_marker.publish(frame)
+            last_visual_t = t
         event = dict(time_s=t, world_x_m=x, group_id=None, state="UNVALIDATED_GAP")
         if sample is not None:
             q = JointState()
@@ -222,13 +237,22 @@ def ros_replay(samples, conveyor_mm_s, product_pose, mesh):
             print(f"[AT4 REPLAY] {event}", flush=True)
             last = key
     try:
-        print(f"[AT4 REPLAY] Read-only preview topics: {TOPIC}/*; no controller commands.", flush=True)
+        print(f"[AT4 REPLAY] Read-only preview topics: {TOPIC}/*; RViz markers: {RVIZ_TOPIC}; no controller commands.", flush=True)
         replay(samples, conveyor_mm_s, emit, stopped=lambda: not rclpy.ok())
     finally:
         if rclpy.ok():
-            cleanup = Marker()
-            cleanup.action = Marker.DELETEALL
-            marker.publish(MarkerArray(markers=[cleanup]))
+            # Never DELETEALL on the shared topic: other publishers own the
+            # permanent product and CSV trajectory markers.
+            cleanup = []
+            for marker_id in REPLAY_MARKER_IDS:
+                item = Marker()
+                item.header.frame_id = "openarmx_body_link0"
+                item.header.stamp = node.get_clock().now().to_msg()
+                item.ns, item.id, item.action = REPLAY_MARKER_NS, marker_id, Marker.DELETE
+                cleanup.append(item)
+            frame = MarkerArray(markers=cleanup)
+            marker.publish(frame)
+            rviz_marker.publish(frame)
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

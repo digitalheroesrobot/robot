@@ -2215,12 +2215,12 @@ class PaintingWorkPage(QFrame):
         )
         if self._is_at4_csv(path):
             self._log("AT4 compensated CSV loaded. Use RUN ORIGINAL CSV for timed simulation replay.")
-        elif self._environment_mode == "real":
-            self._start_csv_visualization(
-                path, register_collision=False, mesh_path=self.product_stl_path
-            )
-        else:
-            self._start_csv_visualization(path, register_collision=False, mesh_path=self.product_stl_path)
+        # Both AT2 and AT4 TCP columns are already in Robot 1 base-frame metres.
+        # The existing RViz visualizer reads those columns without transforming
+        # them; world_x_m is extra metadata, not a second TCP X offset.
+        # Never register collision geometry from the CSV-only display.
+        self._start_csv_visualization(path, register_collision=False,
+                                      mesh_path=self.product_stl_path)
         self._refresh_controls()
 
     def open_robot2_csv(self):

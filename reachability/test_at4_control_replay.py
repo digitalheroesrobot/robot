@@ -1,4 +1,5 @@
 """Regression: direct AT4 export -> controller replay, no IK or ROS requirement."""
+import ast
 import csv
 import json
 from pathlib import Path
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"openarmx-control"/"scripts"))
-from openarmx_at4_replay import COLUMNS, load_pair, replay
+from openarmx_at4_replay import COLUMNS, RVIZ_TOPIC, REPLAY_MARKER_NS, REPLAY_MARKER_IDS, load_pair, replay
 
 
 class ReplayTests(unittest.TestCase):
@@ -80,6 +81,30 @@ class ReplayTests(unittest.TestCase):
         self.write()
         with self.assertRaisesRegex(ValueError,"sample count"):
             load_pair(self.csv,30.)
+
+    def test_control_station_starts_display_for_at4(self):
+        source = Path(__file__).resolve().parents[1]/"controlstation/control_station/pages/painting_work.py"
+        tree = ast.parse(source.read_text())
+        fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "open_csv")
+        # It must run unconditionally after successful load, not only in the
+        # non-AT4 branch, and must not write to the collision scene.
+        calls = [n.value for n in fn.body if isinstance(n, ast.Expr)
+                 and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)
+                 and n.value.func.attr == "_start_csv_visualization"]
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(any(k.arg == "register_collision" and isinstance(k.value, ast.Constant)
+                            and k.value.value is False for k in calls[0].keywords))
+
+    def test_rviz_replay_has_independent_marker_ids(self):
+        self.assertEqual(RVIZ_TOPIC, "/paint_visualization")
+        self.assertEqual(REPLAY_MARKER_NS, "at4_replay")
+        self.assertEqual(len(set(REPLAY_MARKER_IDS)), 2)
+        source = Path(__file__).resolve().parents[1]/"openarmx-control/scripts/openarmx_at4_replay.py"
+        tree = ast.parse(source.read_text())
+        self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr == "DELETEALL" for n in ast.walk(tree)))
+        self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)
+                            and isinstance(n.func.value,ast.Name) and n.func.value.id == "rviz_marker"
+                            and n.func.attr == "publish" for n in ast.walk(tree)))
 
     def test_stop(self):
         with self.assertRaises(InterruptedError):
