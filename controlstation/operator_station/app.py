@@ -35,11 +35,11 @@ def main():
         #RightSection { background:#07121A; border:1px solid #24404C; }
         #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
         #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
-        #LampUnknown { background:#65717B; border:3px solid #A3ADB5; border-radius:24px; }
-        #LampGreen { background:#27C46B; border:3px solid #8AF0B2; border-radius:24px; }
-        #LampRed { background:#D9434E; border:3px solid #FF9AA1; border-radius:24px; }
-        #RobotLabel { color:#E5F7FA; font-size:13px; font-weight:800; }
-        #RobotState { color:#B8CBD4; font-size:14px; font-weight:800; letter-spacing:0.3px; }
+        #LampHousing { background:qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #56616A, stop:0.18 #303A42, stop:0.55 #171F26, stop:1 #080D12); border:2px solid #65727C; border-bottom:3px solid #05090D; border-radius:12px; }
+        #LampUnknown { background:qradialgradient(cx:0.34,cy:0.28,r:0.82, fx:0.34,fy:0.28, stop:0 #D5DADD, stop:0.22 #929DA4, stop:0.62 #59636A, stop:1 #252C32); border:4px solid #11181E; border-top:3px solid #A4ADB3; border-radius:26px; }
+        #LampGreen { background:qradialgradient(cx:0.34,cy:0.28,r:0.82, fx:0.34,fy:0.28, stop:0 #E8FFF0, stop:0.16 #8FFFB6, stop:0.48 #22D66E, stop:0.78 #087B3C, stop:1 #064323); border:4px solid #101A19; border-top:3px solid #C4FFDA; border-radius:26px; }
+        #LampRed { background:qradialgradient(cx:0.34,cy:0.28,r:0.82, fx:0.34,fy:0.28, stop:0 #FFF0F0, stop:0.16 #FF9DA2, stop:0.48 #F04450, stop:0.78 #A51F2C, stop:1 #58121B); border:4px solid #1C1518; border-top:3px solid #FFD0D2; border-radius:26px; }
+        #RobotLabel { color:#E5EDF2; font-size:13px; font-weight:900; letter-spacing:1px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
         #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
         #MetricValue { color:#F0FFFC; font-family:monospace; font-size:27px; font-weight:900; }
