@@ -42,6 +42,10 @@ class RankDraftTests(unittest.TestCase):
         self.assertFalse(has_standard_drafts(final))
         self.assertEqual(confirmed_x(final,.8),.405)
         self.assertEqual(group_speed(final,50.,300.),result["speed_mm_s"])
+        for row in final:
+            self.assertEqual(row["_atx_end_x_m"],result["end_x_m"])
+            self.assertEqual(row["_atx_window_s"],result["window_s"])
+            self.assertEqual(row["_atx_painting_time_s"],result["painting_time_s"])
         self.assertEqual(len(ordered_groups(final)),1)
         # Editing a finished waypoint must not substitute a new speed or X.
         final[2]["nozzle_point_product"]+=np.array([.1,0,0])

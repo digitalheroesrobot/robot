@@ -50,6 +50,54 @@ class AT4Tests(unittest.TestCase):
     def run_schedule(self,items,collision=lambda t,q:True):
         return schedule(items,self.model,self.limits,self.initial,self.settings,collision,ik=exact_ik)
 
+    def atx_group(self,gid,x,speed=200.,window=None):
+        group=self.group(gid,x,.01*gid)
+        job=group["validated_job"]
+        duration=150./speed
+        window=duration if window is None else window
+        for row in job["source_records"]:
+            row.update(_atx_target_speed_mm_s=speed,_atx_end_x_m=x+.03*window,
+                       _atx_window_s=window,_atx_painting_time_s=duration)
+        job["plan"]["at2_speed_range_mm_s"]=[speed,speed]
+        job["plan"]["sections"][0]["painting_speed_mm_s"]=speed
+        return group
+
+    def test_atx_fixed_start_speed_time_and_moving_compensation(self):
+        settings=dict(self.settings,paint_speed=.3,current_x=.9)
+        groups=[self.atx_group(1,.72),self.atx_group(2,.82,175.)]
+        items=prepare(groups,self.model,self.limits,settings,lambda:None)
+        checked=[]
+        with patch("AT4_Planner.initial_x_candidates",side_effect=AssertionError("Unexpected X search")):
+            phases,chosen=schedule_initial_x(items,self.model,self.limits,self.initial,settings,
+                lambda x,q:checked.append(x) or True,ik=exact_ik)
+        painting=[(t,p,i) for t,p,i in phases if i]
+        for (t,p,i),g in zip(painting,groups):
+            x=g["selected_x_m"]
+            self.assertAlmostEqual(chosen["current_x"]+.03*t,x)
+            self.assertAlmostEqual(i["speed"],g["validated_job"]["source_records"][0]["_atx_target_speed_mm_s"]/1000)
+            self.assertAlmostEqual(p["duration"],.15/i["speed"])
+            self.assertAlmostEqual(p["spline"](p["duration"])[0],.15+.03*p["duration"])
+        for (t,a,_),(u,b,_) in zip(phases,phases[1:]):
+            self.assertAlmostEqual(t+a["duration"],u)
+            for n in range(3):
+                np.testing.assert_allclose(a["spline"](a["duration"],n),b["spline"](0.,n),atol=1e-8)
+        self.assertTrue(checked)
+
+    def test_atx_stale_or_incomplete_timing_rejected(self):
+        settings=dict(self.settings,paint_speed=.3)
+        g=self.atx_group(1,.72)
+        with self.assertRaises(PlanRejected):
+            prepare([g],self.model,self.limits,dict(settings,conveyor=.04),lambda:None)
+        g["validated_job"]["source_records"][0].pop("_atx_window_s")
+        with self.assertRaisesRegex(PlanRejected,"metadata incomplete"):
+            prepare([g],self.model,self.limits,settings,lambda:None)
+
+    def test_atx_conflicting_windows_do_not_shift_or_drop(self):
+        settings=dict(self.settings,paint_speed=.3)
+        items=prepare([self.atx_group(1,.72),self.atx_group(2,.725)],self.model,self.limits,settings,lambda:None)
+        with self.assertRaises(PlanRejected):
+            schedule_initial_x(items,self.model,self.limits,self.initial,settings,lambda x,q:True,ik=exact_ik)
+
     def test_at2_adaptive_speed_intersection_and_moving_revalidation(self):
         group=self.group(1,.59,0.)
         plan=group["validated_job"]["plan"]

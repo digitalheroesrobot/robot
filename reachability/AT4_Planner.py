@@ -13,7 +13,7 @@ from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
 from Painting_Timing import (PlanRejected, adaptive_minimum, retime_paint,
-    validate_bounds, validation_samples, validate_paint_geometry)
+    validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path)
 from Fixed_X_Dynamics import surface_sample_validator, hole_sample_validator
 from Painting_Dynamics import hole_corner_allowance
 from Waypoint_Alternatives import SurfaceConstraint, AIM_TOL_M
@@ -242,6 +242,48 @@ def _reference_speeds(section, plan, maximum):
                                     lower+(cap-lower)/4,lower]))
 
 
+def atx_timing(source, x, settings):
+    """Read immutable ATX timing; never infer a missing window from AT2."""
+    keys=("_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s")
+    if not any(any(k in r for k in keys) for r in source):
+        return None
+    try:
+        values=np.asarray([[r[k] for k in keys] for r in source],float)
+    except (KeyError,ValueError,TypeError) as exc:
+        raise PlanRejected("ATX timing metadata incomplete; reload ATX result and regenerate ranked route") from exc
+    if not len(values) or not np.isfinite(values).all() or not np.allclose(values,values[0],atol=1e-9,rtol=0):
+        raise PlanRejected("Inconsistent ATX timing within group")
+    speed,end,window,nominal=values[0]
+    conveyor=settings["conveyor"]
+    if not (max(50.,settings.get("atx_min_speed",.05)*1000)<=speed<=300 and speed<=settings["paint_speed"]*1000+1e-8
+            and conveyor>0 and settings["x_min"]<=x<end<=settings["x_max"]+1e-9
+            and 0<nominal<=window+1e-8 and math.isclose((end-x)/conveyor,window,abs_tol=1e-7)):
+        raise PlanRejected("ATX window, conveyor or speed policy changed; regenerate ranked route")
+    return dict(speed=speed/1000.,end_x=end,window=window,nominal=nominal)
+
+
+def fixed_cruise_reference(points, model, limits, duration, speed, geometry):
+    """Use AT2 solved joints at the assigned time; spray-off phases match C2 endpoints."""
+    q=clean_positions(points)
+    if len(q)<2 or duration<=0: raise PlanRejected("Invalid ATX timed stroke")
+    xyz=np.asarray([model.fk(v)[0] for v in q])
+    ds=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    if np.any(ds<1e-8): raise PlanRejected("Degenerate AT2 TCP stroke")
+    ts=np.r_[0.,np.cumsum(ds)]/sum(ds)*duration
+    errors=[]
+    for bounded in (False,True):
+        try:
+            path=_bounded_joint_path(ts,q) if bounded else CubicSpline(ts,q,axis=0,bc_type="natural")
+            spline=path if bounded else BPoly.from_power_basis(path)
+            check_bounds(spline,model,limits)
+            ref=dict(times=ts,positions=spline(ts),spline=spline,duration=duration,
+                     paint=True,cruise_speed=speed,ramp=0.,speed_profile="ATX_FIXED_CRUISE")
+            geometry(ref)
+            return ref
+        except PlanRejected as exc: errors.append(str(exc))
+    raise PlanRejected("ATX fixed-time cruise rejected: "+"; ".join(errors))
+
+
 def prepare(groups, model, limits, settings, stop, log=lambda _:None):
     """Require every original continuous stroke and its complete AT2/3 job."""
     prepared=[]
@@ -257,8 +299,19 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             raise PlanRejected("Confirmed X mismatch")
         if any(int(r.get("_repeat_count",1))!=1 or not r.get("spray_on",True) for r in source):
             raise PlanRejected("AT4 does not yet support repeated or explicit spray-off source strokes")
+        timing=atx_timing(source,x,settings)
+        if timing:
+            # Allocate the saved product-relative painting time by original stroke length.
+            lengths=[]
+            for section in sections:
+                ids=section["source_rows"]
+                if any(not isinstance(i,int) or not 1<=i<=len(source) for i in ids):
+                    raise PlanRejected("Invalid source row mapping")
+                p=np.asarray([source[i-1]["nozzle_point_product"] for i in ids],float)
+                lengths.append(float(np.linalg.norm(np.diff(p,axis=0),axis=1).sum())*settings["scale"])
+            if not lengths or min(lengths)<=0: raise PlanRejected("Degenerate ATX source stroke")
         covered=[]
-        for section in sections:
+        for section_index,section in enumerate(sections):
             stop()
             ids=section["source_rows"]; covered.extend(ids)
             if any(not isinstance(i,int) or not 1<=i<=len(source) for i in ids):
@@ -269,6 +322,13 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             maximum=settings["paint_speed"]
             internal=section["internal_bore"]
             adaptive,speeds=_reference_speeds(section,job["plan"],maximum)
+            if timing:
+                target=timing["speed"]*1000.
+                bounds=job["plan"].get("at2_speed_range_mm_s")
+                if not (bounds and np.allclose(bounds,[target,target],rtol=0,atol=1e-7)
+                        and math.isclose(section["painting_speed_mm_s"],target,abs_tol=1e-7)):
+                    raise PlanRejected("AT2 must pass at the exact ATX speed")
+                speeds=[target]
             if adaptive:
                 log(f"[AT4 SPEED] Group {g['group_id']} stroke {section['section']}: "
                     f"AT2 certified {section['painting_speed_mm_s']:.1f} mm/s; "
@@ -284,7 +344,12 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                     validate_paint_geometry(ref,model,poses,list(validation_samples(ref)),
                         sample_validator=check,maximum_speed=candidate_speed*1.05 if internal else None)
                 try:
-                    ref=retime_paint(section["segments"][-1]["positions"],model,*limits[:2],
+                    if timing:
+                        duration=timing["nominal"]*lengths[section_index]/sum(lengths)
+                        ref=fixed_cruise_reference(section["segments"][-1]["positions"],model,limits,
+                            duration,candidate_speed,geometry)
+                    else:
+                        ref=retime_paint(section["segments"][-1]["positions"],model,*limits[:2],
                         paint_speed=candidate_speed,jerk=limits[2],
                         minimum_speed=None if internal or adaptive else adaptive_minimum(candidate_speed),
                         geometry_check=geometry,short_stroke=len(poses)<=3,
@@ -300,9 +365,12 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             if not variants:
                 raise PlanRejected(f"Group {g['group_id']}: no valid reference timing at approved speeds")
             prepared.append(dict(group=g["group_id"],stroke=section["section"],x=x,
-                                 variants=variants,poses=poses,check=check,rows=len(ids)))
+                                 variants=variants,poses=poses,check=check,rows=len(ids),
+                                 atx=timing,first=section_index==0))
         if covered!=list(range(1,len(source)+1)):
             raise PlanRejected("AT4 must cover every original source waypoint exactly once")
+    if any(item["atx"] for item in prepared) and not all(item["atx"] for item in prepared):
+        raise PlanRejected("ATX and legacy groups cannot share a fixed-window schedule; analyse separately")
     return prepared
 
 
@@ -387,7 +455,19 @@ def schedule(prepared, model, limits, initial, settings, collision, stop=lambda:
         for speed,ref in item["variants"]:
             candidate=dict(item,speed=speed)
             duration=ref["duration"]
-            if conveyor==0:
+            if item.get("atx"):
+                timing=item["atx"]
+                earliest=(x-current)/conveyor
+                latest=(timing["end_x"]-current)/conveyor-duration
+                if item["first"]:
+                    starts=[earliest] if earliest>=t+.25-1e-9 and earliest<=latest+1e-9 else []
+                else:
+                    first=max(t+.25,earliest)
+                    starts=_grid_candidates(first,latest,resolution/conveyor,[first,latest],12) if first<=latest+1e-9 else []
+                if not starts:
+                    reject("ATX fixed window",PlanRejected(f"Group {item['group']} cannot fit assigned time and spray-off transfer in confirmed X window"))
+                    continue
+            elif conveyor==0:
                 if not low<=current<=high: raise PlanRejected("Stationary product is outside configured work area")
                 if abs(current-x)>1e-8:
                     raise PlanRejected("Zero conveyor speed cannot reach a different confirmed X")
@@ -476,6 +556,19 @@ def schedule_initial_x(prepared,model,limits,initial,settings,collision_at_x,
     World X, independent of the hypothetical schedule's time origin.
     """
     conveyor,current,low,high,_,_=_settings_values(settings)
+    if prepared and all(item.get("atx") for item in prepared):
+        # One deterministic spray-off pre-roll, not a search of painting X.
+        # The first spray starts at its exact ATX X, independent of UI placement.
+        first=prepared[0]["x"]
+        origin=max(low,first-conveyor*4.)
+        local=dict(settings,current_x=origin)
+        log(f"[AT4 ATX] fixed first painting X={first:.6f}m; spray-off pre-roll from X={origin:.6f}m; no X search")
+        if not collision_at_x(origin,np.asarray(initial)):
+            raise PlanRejected("ATX spray-off initial state collision")
+        phases=schedule(prepared,model,limits,initial,local,
+            lambda t,q:collision_at_x(origin+conveyor*t,q),stop,log,ik,
+            max_attempts=max(60,12*len(prepared)))
+        return phases,local
     candidates=initial_x_candidates(prepared,settings)
     log(f"[AT4 X SEARCH] configured X={current:.6f}m; {len(candidates)} initial placements; "
         f"window {low:.6f}..{high:.6f}m; forward speed={conveyor*1000:.3f} mm/s")

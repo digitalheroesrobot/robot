@@ -4,6 +4,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 SPEED_FIELD="_atx_target_speed_mm_s"
+TIMING_FIELDS=("_atx_end_x_m","_atx_window_s","_atx_painting_time_s")
 
 
 def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,progress=lambda _:None):
@@ -75,8 +76,9 @@ def draft_records(result,factor,actor,spacing):
     confirm_strokes(strokes,{str(result["group"]):result["start_x_m"]})
     records=draft_route_records(strokes,factor,actor,result["speed_mm_s"],spacing)
     for row in records:
-        row[SPEED_FIELD]=result["speed_mm_s"]
-        for guide in row.get("_standard_guide",[]):guide[SPEED_FIELD]=result["speed_mm_s"]
+        metadata=dict(zip((SPEED_FIELD,*TIMING_FIELDS),(result["speed_mm_s"],result["end_x_m"],result["window_s"],result["painting_time_s"])))
+        row.update(metadata)
+        for guide in row.get("_standard_guide",[]):guide.update(metadata)
     return records
 
 

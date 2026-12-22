@@ -656,7 +656,8 @@ class MainWindow(QMainWindow):
         motion=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
         return (route_signature(records),
             tuple((r.get(FIELD),r.get(BATCH),r.get("_standard_world_x_candidate_archive_id"),
-                   r.get("surface_group_id"),r.get("_atx_target_speed_mm_s")) for r in records),
+                   r.get("surface_group_id"),r.get("_atx_target_speed_mm_s"),
+                   r.get("_atx_end_x_m"),r.get("_atx_window_s"),r.get("_atx_painting_time_s")) for r in records),
             (str(self.coordinate_unit),float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["waypoint_spacing_mm"]),float(self.robot_settings["at2_min_paint_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),fixed_x_tilt_limit(self.robot_settings),
             json.dumps(self.sprayer_profile,sort_keys=True,allow_nan=False),
             float(motion.value("painting_motion/velocity_scale",1.)),
@@ -5293,6 +5294,10 @@ class MainWindow(QMainWindow):
                 velocity_scale=float(tuning.value("painting_motion/velocity_scale",1.)),
                 acceleration_scale=float(tuning.value("painting_motion/acceleration_scale",.8)))
             groups=copy.deepcopy(state["report"]["groups"])
+            atx=any("_atx_target_speed_mm_s" in r for r in self.viewer._interactive_spray_records)
+            if atx:
+                settings["paint_speed"]=float(self.robot_settings["at2_max_paint_speed_mm_s"])/1000.
+                settings["atx_min_speed"]=float(self.robot_settings["at2_min_paint_speed_mm_s"])/1000.
             vertices=np.asarray(self.current_mesh.vertices,float).copy()*scale
             faces=np.asarray(self.current_mesh.faces,int).copy()
         except Exception as exc:
@@ -5300,8 +5305,9 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self,"Analyse Trajectory 4",
                 f"Plan using configured conveyor {settings['conveyor']*1000:.3f} mm/s and "
                 f"painting maximum {settings['paint_speed']*1000:.3f} mm/s. "
-                "AT4 may select a different initial product World X upstream or downstream within the configured area; "
-                "the CSV starts at that selected placement and the conveyor always moves forward. "
+                + ("ATX group painting starts, speeds and assigned times are fixed. The CSV includes a spray-off pre-roll upstream; no painting X search. "
+                   if atx else "AT4 may select a different initial product World X within the configured area; ")
+                + "The conveyor always moves forward. "
                 "The idle, verified simulation scene will be temporarily updated for each collision sample. "
                 "No hardware or conveyor commands. Output is a timed analysis CSV, not a controller-ready plan. "
                 + (f"If every stroke passes, save robot1_conveyor_compensated.csv in {export_directory}. "

@@ -25,7 +25,8 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             raise TypeError(f"Unsupported AT4 source metadata: {type(value).__name__}")
         # Only serialize fields consumed by the new planner, not VTK/UI objects.
         fields=("nozzle_point_product","quaternion_product_xyzw","surface_point_product",
-            "surface_point_source","_hole_route","_repeat_count","spray_on","face_index")
+            "surface_point_source","_hole_route","_repeat_count","spray_on","face_index",
+            "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s")
         jobs=[]
         for g in groups:
             j=g["validated_job"]
@@ -69,3 +70,4 @@ def save_at4_csv(path, data):
         os.replace(tmp,path)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
+
