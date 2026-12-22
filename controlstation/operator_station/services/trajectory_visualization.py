@@ -196,6 +196,54 @@ class TrajectoryVisualizationManager(QObject):
             self._product_pose = (xyz, quaternion)
         return True
 
+    def update_megapose_pose(self, pose):
+        """Start internal conveyor animation when a new object crosses the entry point."""
+        try:
+            object_id = int(pose["object_id"])
+            x = float(pose["x"])
+            y = float(pose["y"])
+            z = float(pose["z"])
+            rpy = tuple(float(pose[key]) for key in ("roll", "pitch", "yaw"))
+            velocity = tuple(float(value) for value in pose["velocity"])
+            if len(velocity) != 3:
+                raise ValueError("MegaPose velocity must contain three values.")
+            if not all(math.isfinite(value) for value in (x, y, z) + rpy + velocity):
+                raise ValueError("MegaPose pose contains non-finite values.")
+            observed_time = float(pose["monotonic_timestamp"])
+            if not math.isfinite(observed_time):
+                raise ValueError("MegaPose timestamp is not finite.")
+            quaternion = self._quaternion_from_rpy(*rpy)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            self.error.emit(f"Invalid MegaPose visualization pose: {exc}")
+            return False
+
+        with self._lock:
+            if self._product_marker is None:
+                return False
+            if object_id != self._last_megapose_object_id:
+                self._last_megapose_object_id = object_id
+                self._last_megapose_x = x
+                return True
+
+            previous_x = self._last_megapose_x
+            self._last_megapose_x = x
+            if previous_x is None or not (previous_x < self.MEGAPOSE_ENTRY_X <= x):
+                return True
+
+            self._product_pose = ((self.MEGAPOSE_ENTRY_X, y, z), quaternion)
+            self._conveyor_motion_x = self.MEGAPOSE_ENTRY_X
+            self._conveyor_motion_y = y
+            self._conveyor_motion_z = z
+            self._conveyor_motion_quaternion = quaternion
+            self._conveyor_motion_last_time = time.monotonic()
+            self._conveyor_motion_active = True
+
+        self.status_changed.emit(
+            f"Object {object_id} entered at X={self.MEGAPOSE_ENTRY_X:.3f} m; "
+            "internal conveyor motion started."
+        )
+        return True
+
     def clear(self):
         """Remove the current product and all three trajectory marker sets from RViz."""
         with self._lock:
