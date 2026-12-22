@@ -17,6 +17,23 @@ def handler(filename,name,**namespace):
     return namespace[name]
 
 class WaypointUIWorkflowTests(unittest.TestCase):
+    def test_atx_selection_uses_pose_runtime_not_motion_limits(self):
+        pending=handler("app/main.py","_selection_pending")
+        request=handler("app/main.py","request_analysis")
+        finish=handler("app/main_window.py","_conveyor_native_runtime_finished")
+        worker=Mock()
+        window=SimpleNamespace(_operation_running=True,_standard_pending_worker=None,
+            _conveyor_native_pending_worker=worker,status_bar=Mock(),
+            _conveyor_native_stop=threading.Event(),_conveyor_native_progress=Mock(),
+            _conveyor_native_failed=Mock(),_worker=None)
+        monitor=SimpleNamespace(window=window,stopping=False,retry_worker=None,
+            pending_analysis=None,_begin_recovery=Mock())
+        monitor._selection_pending=MethodType(pending,monitor)
+        request(monitor,"pose_x")
+        monitor._begin_recovery.assert_called_once_with("trajectory")
+        finish(window,dict(trajectory_ready=True,trajectory_reason="ready",workspace_ready=False),target="trajectory")
+        worker.start.assert_called_once()
+
     def test_dynamic_selection_uses_workspace_recovery(self):
         pending=handler("app/main.py","_selection_pending")
         request=handler("app/main.py","request_analysis")

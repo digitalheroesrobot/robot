@@ -87,7 +87,7 @@ class RuntimeReadinessMonitor(QObject):
         # before their actual workers begin. Only these can request recovery
         # while that operation is marked active.
         return ((mode=="standard_waypoints" and self.window._standard_pending_worker is not None)
-                or (mode=="dynamic_waypoints" and self.window._conveyor_native_pending_worker is not None))
+                or (mode in ("dynamic_waypoints","pose_x") and self.window._conveyor_native_pending_worker is not None))
 
     def request_analysis(self, mode):
         """Queue one requested analysis; resume automatically only if verified."""
@@ -131,6 +131,8 @@ class RuntimeReadinessMonitor(QObject):
                 self.window._standard_runtime_finished(result)
             elif mode=="dynamic_waypoints":
                 self.window._conveyor_native_runtime_finished(result)
+            elif mode=="pose_x":
+                self.window._conveyor_native_runtime_finished(result,target="trajectory")
             elif mode is not None:
                 target="workspace" if mode=="workspace" else "trajectory"
                 if result[target+"_ready"] and not self.window._operation_running:

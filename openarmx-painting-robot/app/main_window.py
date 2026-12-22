@@ -2170,6 +2170,12 @@ class MainWindow(QMainWindow):
         self.zone_waypoints_button.clicked.connect(lambda: self._generate_conveyor_native_waypoints(zone=True))
         self.zone_waypoints_button.hide()
         action_layout.addWidget(self.zone_waypoints_button)
+        self.atx_button = QPushButton("ANALYSE TRAJECTORY X")
+        self.atx_button.setObjectName("SecondaryButton")
+        self.atx_button.setToolTip("Robot 1: independent collision-checked sparse nozzle poses over the configured World X range.")
+        self.atx_button.clicked.connect(lambda: self._generate_conveyor_native_waypoints(pose_x=True))
+        self.atx_button.hide()
+        action_layout.addWidget(self.atx_button)
         self.conveyor_overlay_button = QPushButton("SHOW GENERATED WAYPOINTS")
         self.conveyor_overlay_button.setObjectName("SecondaryButton")
         self.conveyor_overlay_button.clicked.connect(self._toggle_conveyor_waypoints)
@@ -3907,6 +3913,9 @@ class MainWindow(QMainWindow):
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.zone_waypoints_button.setVisible(route_page and self.selected_robot=="robot1")
         self.zone_waypoints_button.setEnabled(route_page and self.selected_robot=="robot1"
+            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
+        self.atx_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.atx_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.conveyor_overlay_button.setVisible(route_page and self.selected_robot=="robot1"
             and getattr(self,"_conveyor_overlay_result",None) is not None)
@@ -6363,7 +6372,7 @@ class MainWindow(QMainWindow):
         self._zone_feedback=[combined[i] for i in np.linspace(
             0,len(combined)-1,min(256,len(combined)),dtype=int)]
 
-    def _generate_conveyor_native_waypoints(self, *, hybrid=False, dynamic=False, zone=False):
+    def _generate_conveyor_native_waypoints(self, *, hybrid=False, dynamic=False, zone=False, pose_x=False):
         """Scheduled geometry preview, never replacing or appending to an existing route."""
         dynamic=dynamic or zone
         if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
@@ -6379,7 +6388,7 @@ class MainWindow(QMainWindow):
             if not self.world_robot_settings.get("product_world_configured"):
                 raise ValueError("Confirm the product World pose in World Robot Settings first.")
             motion=workspace_motion_settings(self.world_robot_settings)
-            if motion["workspace_conveyor_speed_mm_s"]<=0:
+            if not pose_x and motion["workspace_conveyor_speed_mm_s"]<=0:
                 raise ValueError("Conveyor is stopped. Use Generate Standard Waypoints for stationary painting.")
             factor=float(MM_PER_UNIT[self.coordinate_unit])
             vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
@@ -6395,7 +6404,7 @@ class MainWindow(QMainWindow):
                 parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
             dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
                 world_product=product,camera=camera,robot_bases={"robot1":robot},robot="robot1")
-            mode_title="Optimal Painting Zone & Trajectory V2" if zone else "Dynamic feasibility-first planner" if dynamic else "Hybrid conveyor-aware waypoints" if hybrid else "Conveyor-native waypoints"
+            mode_title="Analyse Trajectory X" if pose_x else "Optimal Painting Zone & Trajectory V2" if zone else "Dynamic feasibility-first planner" if dynamic else "Hybrid conveyor-aware waypoints" if hybrid else "Conveyor-native waypoints"
             dialog.setWindowTitle(mode_title+" — select surfaces and groups")
             if dialog.exec()!=QDialog.Accepted:
                 return
@@ -6405,7 +6414,7 @@ class MainWindow(QMainWindow):
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
-            self._clear_conveyor_overlay()
+            if not pose_x: self._clear_conveyor_overlay()
             tuning=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
             maximum=float(self.robot_settings["painting_speed_mm_s"])
             minimum=float(self.robot_settings["at2_min_paint_speed_mm_s"])
@@ -6416,12 +6425,21 @@ class MainWindow(QMainWindow):
             self._conveyor_native_snapshot=(self.current_mesh,vertices,faces,product,camera,
                 copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
             self._conveyor_native_stop=threading.Event()
-            self._start_operation_ui("OPTIMAL PAINTING ZONE & TRAJECTORY V2" if zone else "DYNAMIC FEASIBILITY-FIRST PAINTING PLANNER" if dynamic else "HYBRID CONVEYOR-AWARE WAYPOINT OPTIMIZATION" if hybrid else "CONVEYOR-NATIVE SURFACE COVERAGE PLANNER")
+            self._start_operation_ui("ANALYSE TRAJECTORY X" if pose_x else "OPTIMAL PAINTING ZONE & TRAJECTORY V2" if zone else "DYNAMIC FEASIBILITY-FIRST PAINTING PLANNER" if dynamic else "HYBRID CONVEYOR-AWARE WAYPOINT OPTIMIZATION" if hybrid else "CONVEYOR-NATIVE SURFACE COVERAGE PLANNER")
             self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
             self._conveyor_native_progress.setWindowTitle(mode_title+" — Robot 1")
-            self._conveyor_native_progress.stage.setText("Preparing surface coverage and time-window candidates…")
+            self._conveyor_native_progress.stage.setText("Preparing sparse CAD poses…" if pose_x else "Preparing surface coverage and time-window candidates…")
             self._conveyor_native_progress.show()
-            self._worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
+            if pose_x:
+                from core.trajectory_x_pose import generate_and_scan
+                worker=OperationWorker(generate_and_scan,vertices,faces,labels,allowed,selected,profile,
+                    float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
+                    self._conveyor_native_stop,directory=self.project_root.parent/"reachability",
+                    surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
+                    tilt_deg=fixed_x_tilt_limit(self.robot_settings),
+                    progress_callback=lambda line:self._worker.progress.emit(line))
+            else:
+                worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                 maximum,self._conveyor_native_stop,
                 surface_groups=dialog.selected_painting_groups(),methods=dialog.selected_methods(),
@@ -6436,20 +6454,20 @@ class MainWindow(QMainWindow):
             worker.succeeded.connect(self._conveyor_native_completed)
             worker.failed.connect(self._conveyor_native_failed)
             worker.finished.connect(self._on_worker_thread_finished)
-            if dynamic:
+            if dynamic or pose_x:
                 # Same supervisor as Standard Waypoints. Do not race the ROS
                 # launch or use a stale readiness label. Preserve this selection.
                 self._conveyor_native_pending_worker=worker
                 self._conveyor_native_progress.stage.setText("Verifying Robot 1 MoveIt readiness…")
-                self._conveyor_native_progress.update_progress("[MOVEIT] Verifying or recovering live Robot 1 model and motion limits.")
-                self.runtime_recovery_requested.emit("dynamic_waypoints")
+                self._conveyor_native_progress.update_progress("[MOVEIT] Verifying Robot 1 model and collision services." if pose_x else "[MOVEIT] Verifying or recovering live Robot 1 model and motion limits.")
+                self.runtime_recovery_requested.emit("pose_x" if pose_x else "dynamic_waypoints")
             else:
                 self._worker=worker
                 worker.start()
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
 
-    def _conveyor_native_runtime_finished(self,result):
+    def _conveyor_native_runtime_finished(self,result,*,target="workspace"):
         worker=self._conveyor_native_pending_worker
         if worker is None:
             return
@@ -6459,13 +6477,13 @@ class MainWindow(QMainWindow):
             worker.deleteLater()
             self._conveyor_native_failed("MoveIt verification cancelled.")
             return
-        if result.get("workspace_ready") is not True:
-            reason=result.get("workspace_reason","MoveIt readiness not verified.")
+        if result.get(target+"_ready") is not True:
+            reason=result.get(target+"_reason","MoveIt readiness not verified.")
             self._conveyor_native_progress.update_progress("[MOVEIT] BLOCKED: "+reason)
             worker.deleteLater()
             self._conveyor_native_failed(reason)
             return
-        self._conveyor_native_progress.update_progress("[MOVEIT] READY: "+result["workspace_reason"])
+        self._conveyor_native_progress.update_progress("[MOVEIT] READY: "+result[target+"_reason"])
         self._worker=worker
         worker.start()
 
@@ -6510,6 +6528,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self,"Conveyor-native waypoints","Product or robot changed; run again.")
             return
         try:
+            if result.get("status")=="ATX_POSE_FEASIBILITY_ONLY":
+                from ui.trajectory_x_report import ATXPoseReport
+                ATXPoseReport(vertices,faces,product,camera,result,self).exec()
+                return
             from ui.conveyor_native_dialog import ConveyorNativeReport
             if result.get("coverage_version") in ("HYBRID_V1","DYNAMIC_V1","ZONE_V2"):
                 self._conveyor_overlay_result=(result,product.copy(),mesh)

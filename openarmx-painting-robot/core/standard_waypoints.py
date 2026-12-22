@@ -158,7 +158,7 @@ def _chains(segments, tol):
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None):
+             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None, independent_poses=False):
     """Slice approved patches; verified planar circular hole arcs may stay connected.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -182,6 +182,9 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
     if d<50.:
         raise ValueError("Standard surface waypoints require the existing 50 mm minimum standoff")
     footprint=2*d*math.tan(math.radians(angle/2))
+    if independent_poses:
+        # Direct sparse CAD samples, never a 5 mm trajectory resampling.
+        spacing=max(20.,6*spacing,footprint)
     pitch=footprint*(1-overlap/100)
     if pitch<.01:
         raise ValueError("Spray pass spacing too small")
@@ -322,6 +325,9 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                 elif line%2:
                     # Only open contour passes use a serpentine traversal.
                     chain=[(b,a,k) for a,b,k in reversed(chain)]
+                if independent_poses:
+                    chain=[(a,b,k) for a,b,k in chain if np.linalg.norm(b-a)>tol]
+                    if not chain: continue
                 lengths=np.array([np.linalg.norm(b-a) for a,b,k in chain])
                 path=np.r_[0.,np.cumsum(lengths)]
                 if path[-1]<tol:
@@ -338,12 +344,18 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     n=max(n,int(math.ceil(path[-1]/circular_segment_step(level,spacing)))+1)
                 elif method=="cylindrical_circle" and np.linalg.norm(chain[0][0]-chain[-1][1])<=tol:
                     n=max(n,13)
+                distances=np.linspace(0.,path[-1],n)
+                if independent_poses:
+                    # Keep native contour vertices plus sparse CAD samples on
+                    # long edges, without interpolating a waypoint trajectory.
+                    distances=np.unique(np.r_[distances,path])
+                    n=len(distances)
                 if count+n>max_points:
                     raise ValueError("Standard waypoint budget exceeded; select fewer patches")
                 count+=n; current=[]; prior=None
                 def flush():
                     nonlocal current,prior,circle_reference
-                    if len(current)>=2:
+                    if len(current)>=(1 if independent_poses else 2):
                         if any(p["face"]>=0 for p in current):
                             strokes.append(dict(patch_id=patch,points=current,pattern=method,
                                                 circle_radius_mm=level if method=="planar_circle" else None))
@@ -352,7 +364,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     elif current:
                         rejected["isolated"]+=len(current)
                     current=[]; prior=None
-                for sample_index,distance in enumerate(np.linspace(0.,path[-1],n),1):
+                for sample_index,distance in enumerate(distances,1):
                     cancel()
                     now=time.monotonic()
                     if now-last_update>=.5:
@@ -361,6 +373,8 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                     k=min(len(chain)-1,int(np.searchsorted(path,distance,side="right")-1))
                     a,b,face=chain[k]
                     point=a+(b-a)*((distance-path[k])/lengths[k])
+                    if independent_poses and face<0:
+                        flush(); continue
                     if face<0:
                         normal=pattern["normal"].copy()
                     else:
@@ -370,6 +384,12 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                             normal=cross[face].copy()
                     normal/=np.linalg.norm(normal)
                     nozzle=point+d*normal
+                    if independent_poses:
+                        facet=cross[face]/norms[face]
+                        if np.dot(normal,facet)<math.cos(math.radians(geometry_tilt_deg))-1e-9:
+                            rejected["incidence"]+=1; flush(); continue
+                        if hasattr(surface,"closest_point") and surface.closest_point(nozzle)[2]<d-1e-6:
+                            rejected["full_mesh_standoff"]+=1; flush(); continue
                     visible=(surface.clear_to_plane(nozzle,point,patch_faces) if face<0 and hasattr(surface,"clear_to_plane")
                              else surface.visible(nozzle,[point])[0])
                     if not visible:
