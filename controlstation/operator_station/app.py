@@ -35,12 +35,12 @@ def main():
         #RightSection { background:#07121A; border:1px solid #24404C; }
         #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
         #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
-        #LampHousing { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #263541, stop:0.45 #18232D, stop:1 #101820); border:2px solid #526371; border-radius:15px; }
-        #LampHousingGreen { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #244638, stop:0.45 #173326, stop:1 #10251C); border:2px solid #00D957; border-radius:15px; }
-        #LampHousingRed { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4A292F, stop:0.45 #351C22, stop:1 #241319); border:2px solid #F51F38; border-radius:15px; }
-        #LampUnknown { background:qradialgradient(cx:0.42, cy:0.38, radius:0.9, fx:0.42, fy:0.38, stop:0 #8999A3, stop:0.7 #687782, stop:1 #56636C); border:4px solid #AAB6BE; border-radius:27px; }
-        #LampGreen { background:qradialgradient(cx:0.42, cy:0.38, radius:0.9, fx:0.42, fy:0.38, stop:0 #43FF8C, stop:0.62 #00D957, stop:1 #00A944); border:4px solid #A1FFC1; border-radius:27px; }
-        #LampRed { background:qradialgradient(cx:0.42, cy:0.38, radius:0.9, fx:0.42, fy:0.38, stop:0 #FF6677, stop:0.62 #F51F38, stop:1 #B90D27); border:4px solid #FFADB6; border-radius:27px; }
+        #LampHousing { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #344957, stop:0.22 #263744, stop:0.62 #17232D, stop:1 #080E14); border:3px solid #718491; border-radius:15px; }
+        #LampHousingGreen { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #35634B, stop:0.22 #244A36, stop:0.62 #173326, stop:1 #091A12); border:3px solid #20F477; border-radius:15px; }
+        #LampHousingRed { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #63343D, stop:0.22 #49252D, stop:0.62 #351C22, stop:1 #1B0D12); border:3px solid #FF4057; border-radius:15px; }
+        #LampUnknown { background:qradialgradient(cx:0.34, cy:0.28, radius:1.0, fx:0.34, fy:0.28, stop:0 #B8C7D0, stop:0.18 #9AAAB4, stop:0.58 #687782, stop:0.86 #4C5B65, stop:1 #34424B); border:4px solid #D0D9DE; border-radius:27px; }
+        #LampGreen { background:qradialgradient(cx:0.34, cy:0.28, radius:1.0, fx:0.34, fy:0.28, stop:0 #8BFFB7, stop:0.16 #42FF8D, stop:0.52 #00D957, stop:0.84 #00A944, stop:1 #006B2D); border:4px solid #C2FFD7; border-radius:27px; }
+        #LampRed { background:qradialgradient(cx:0.34, cy:0.28, radius:1.0, fx:0.34, fy:0.28, stop:0 #FFB0B9, stop:0.16 #FF687A, stop:0.52 #F51F38, stop:0.84 #C90F2B, stop:1 #79091C); border:4px solid #FFD0D5; border-radius:27px; }
         #RobotLabel { color:#F0F6FA; font-size:13px; font-weight:900; letter-spacing:1.2px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
         #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
