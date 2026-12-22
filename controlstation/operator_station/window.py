@@ -229,6 +229,7 @@ class OperatorHMI(QMainWindow):
         lamp_row.setContentsMargins(0, 4, 0, 0)
         lamp_row.setSpacing(10)
         self.robot_lamps = []
+        self.robot_lamp_housings = []
         for number in (1, 2, 3):
             unit = QVBoxLayout()
             unit.setSpacing(8)
@@ -250,6 +251,7 @@ class OperatorHMI(QMainWindow):
             unit.addWidget(label, alignment=Qt.AlignmentFlag.AlignHCenter)
             lamp_row.addLayout(unit, 1)
             self.robot_lamps.append(lamp)
+            self.robot_lamp_housings.append(housing)
         robot_layout.addLayout(lamp_row)
         rail.addWidget(self.robot_frame, 0)
 
@@ -335,13 +337,22 @@ class OperatorHMI(QMainWindow):
         if index < 0 or index >= len(self.robot_lamps):
             return
         lamp = self.robot_lamps[index]
+        housing = self.robot_lamp_housings[index]
+        normalized_status = str(status).strip().lower()
         object_name = {
             "green": "LampGreen",
             "red": "LampRed",
-        }.get(status, "LampUnknown")
+        }.get(normalized_status, "LampUnknown")
+        housing_name = {
+            "green": "LampHousingGreen",
+            "red": "LampHousingRed",
+        }.get(normalized_status, "LampHousing")
         lamp.setObjectName(object_name)
-        lamp.style().unpolish(lamp)
-        lamp.style().polish(lamp)
+        housing.setObjectName(housing_name)
+        for widget in (lamp, housing):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
 
     def _line(self):
         line = QFrame()
