@@ -1671,13 +1671,21 @@ class OpenArmXCSVTcpJsonPath(Node):
             'PLAN_COMPLETED',
             'Initial approach and one integrated Remaining trajectory are ready.'
         )
-        self._write_control_phase('APPROACH_EXECUTING')
+        self._write_control_phase(
+            'APPROACH_EXECUTING'
+            if self._planned_approach_trajectory is not None
+            else 'WAITING_FOR_TRIGGER'
+        )
         if not self.execute_initial_approach():
             self._emit_status('JOB_EXECUTION_FAILED','Initial approach failed; Remaining was not started.')
             return False
         if not self.wait_for_paint_trigger():
             return False
-        self._write_control_phase('PAINT_EXECUTING')
+        self._write_control_phase(
+            'PAINT_EXECUTING'
+            if self._planned_remaining_trajectory is not None
+            else 'COMPLETED'
+        )
         if not self.execute_remaining_trajectory():
             self._emit_status('JOB_EXECUTION_FAILED','Integrated Remaining execution failed.')
             return False
