@@ -1213,6 +1213,12 @@ class PaintingWorkPage(QFrame):
     def product_arrived(self, automatic=False):
         """Generate and execute the existing product-specific trajectory workflow."""
 
+        if self._is_at4_csv(self._source_csv_path or self.csv_path):
+            self._product_wait_armed = False
+            QMessageBox.warning(self, "AT4 replay", "Use RUN ORIGINAL CSV. AT4 samples cannot be transformed or sent to the legacy IK controller.")
+            self._refresh_controls()
+            return
+
         if not self._product_wait_armed and not automatic:
             QMessageBox.warning(
                 self, translate("PRODUCT WAIT MODE REQUIRED"),
@@ -2207,7 +2213,9 @@ class PaintingWorkPage(QFrame):
             f"{translate('CSV LOADED')}: {path} "
             f"({total} {translate('WAYPOINTS')}, {group_count} {translate('GROUPS')})"
         )
-        if self._environment_mode == "real":
+        if self._is_at4_csv(path):
+            self._log("AT4 compensated CSV loaded. Use RUN ORIGINAL CSV for timed simulation replay.")
+        elif self._environment_mode == "real":
             self._start_csv_visualization(
                 path, register_collision=False, mesh_path=self.product_stl_path
             )
@@ -2386,6 +2394,8 @@ class PaintingWorkPage(QFrame):
                 "Analyse Trajectory 2 sidecars are for stationary Robot 1; no legacy controller fallback.")
             return
         try:
+            if self._is_at4_csv(csv_path):
+                raise ValueError("AT4 exports are for Robot 1 simulation replay only.")
             self._validate_csv(csv_path)
             settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
             settings.beginGroup("robot2")
@@ -2587,6 +2597,8 @@ class PaintingWorkPage(QFrame):
                 "Analyse Trajectory 2 sidecars are for stationary Robot 1; no legacy controller fallback.")
             return
         try:
+            if self._is_at4_csv(csv_path):
+                raise ValueError("AT4 exports are for Robot 1 simulation replay only.")
             self._validate_csv(csv_path)
             settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
             settings.beginGroup("robot3")
@@ -4084,6 +4096,65 @@ class PaintingWorkPage(QFrame):
         else:
             self.run_original_csv3()
 
+    @staticmethod
+    def _is_at4_csv(path):
+        if path is None or not Path(path).is_file():
+            return False
+        with Path(path).open(newline="", encoding="utf-8-sig") as stream:
+            return "world_x_m" in (csv.DictReader(stream).fieldnames or [])
+
+    def _run_at4_replay(self, source_csv):
+        """AT4 painting-only samples must never reach a legacy IK or hardware controller."""
+        if self._environment_mode != "simulation" or not self._process_active("environment_process"):
+            QMessageBox.warning(self, "AT4 replay", "Start the simulation environment. AT4 exports are not hardware execution plans.")
+            return
+        if self._conveyor_sequence is not None or self._conveyor_job_config is not None:
+            QMessageBox.warning(self, "AT4 replay", "Stop the legacy conveyor sequence first.")
+            return
+        for attr in ("painting_process", "robot2_painting_process", "robot3_painting_process",
+                     "home_process", "robot2_home_process", "robot3_home_process",
+                     "zero_calibration_process", "conveyor_motion_process"):
+            if self._process_active(attr) or terminal_process_group_exists(self._process_groups.get(attr)) or attr in self._stopping:
+                QMessageBox.warning(self, "AT4 replay", f"Wait for {attr} to finish.")
+                return
+        try:
+            if not Path(str(source_csv)+".joints.json").is_file():
+                raise ValueError("Keep the matching exported .csv.joints.json beside the AT4 CSV.")
+            mesh = self.product_stl_path
+            if mesh is None or not mesh.is_file():
+                raise ValueError("Load the corresponding product STL.")
+            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+            settings.sync()
+            speed = float(settings.value("conveyor/speed_mm_s", 30.0))
+            pose = [float(settings.value(f"pump_paint_sim/world_product_pose/{k}", d))
+                    for k,d in (("y",.005),("z",1.2),("roll",-71.85),("pitch",-23.82),("yaw",180.))]
+            if not all(math.isfinite(v) for v in [speed,*pose]) or speed <= 0:
+                raise ValueError("Invalid conveyor settings or product pose.")
+            script = self.PAINT_DIR / "openarmx_at4_replay.py"
+            if not script.is_file():
+                raise ValueError("AT4 replay script missing; update the repository.")
+        except (OSError, TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "AT4 replay", str(exc))
+            return
+        if QMessageBox.question(self, "AT4 — simulation replay",
+                "Replay solved Robot 1 joint samples and conveyor timing without IK. "
+                "This is an isolated visualization; approaches and transfers are not certified. "
+                "No actuator or spray commands will be sent. Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        args = ["python3", str(script), "--csv", str(source_csv), "--conveyor-mm-s", str(speed),
+                "--replay-simulation", "--mesh", str(mesh), "--product-pose", *map(str,pose)]
+        command = ("source /opt/ros/humble/setup.bash && source ~/openarmx_ws/install/setup.bash && "
+                   "unset GTK_PATH && exec " + " ".join(map(shlex.quote,args)))
+        self._conveyor_preview_only = True
+        self._painting_cycle_completed = False
+        self._painting_completion_signal_received = False
+        self._painting_stop_requested = False
+        self._painting_result_recorded = True
+        self._validated_real_motion = False
+        self._launch_managed_process("painting_process",command,self.PAINT_DIR,"AT4 SIMULATION REPLAY")
+        self._refresh_controls()
+
     def run_original_csv(self):
         """Run the loaded source CSV unchanged, without waiting for MegaPose."""
         if self._product_wait_armed or self._product_arrival_pending:
@@ -4115,6 +4186,14 @@ class PaintingWorkPage(QFrame):
                 translate("CSV FILE INVALID"),
                 translate(f"The original CSV failed validation: {exc}"),
             )
+            return
+
+        try:
+            if self._is_at4_csv(source_csv):
+                self._run_at4_replay(source_csv)
+                return
+        except (OSError, UnicodeError, csv.Error) as exc:
+            QMessageBox.warning(self, "AT4 replay", str(exc))
             return
 
         # Standalone Robot 1 uses the validated controller in either environment.
@@ -4443,6 +4522,16 @@ class PaintingWorkPage(QFrame):
                 self, translate("HOME MOTION IN PROGRESS"),
                 translate("Wait for the home motion to finish before starting painting."),
             )
+            return
+
+        try:
+            if self._is_at4_csv(self._source_csv_path or self.csv_path):
+                self._run_at4_replay(self._source_csv_path or self.csv_path)
+                return
+            if any(self._is_at4_csv(p) for p in (self.robot2_csv_path,self.robot3_csv_path)):
+                raise ValueError("AT4 replay is Robot 1 only; no legacy conveyor fallback.")
+        except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+            QMessageBox.warning(self,"AT4 replay",str(exc))
             return
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
@@ -4876,6 +4965,8 @@ class PaintingWorkPage(QFrame):
                 paths=[self.csv_path]
                 if self._conveyor_sequence is None and self._conveyor_job_config is None and self._source_csv_path is not None:
                     paths.append(self._source_csv_path)
+                if any(self._is_at4_csv(p) for p in paths):
+                    raise ValueError("AT4 exports require RUN ORIGINAL CSV in simulation replay mode.")
                 if any(Path(str(p)+suffix).is_file() for p in paths for suffix in (".plan.json",".joints.json")):
                     raise ValueError("Analyse Trajectory 2 CSV requires its matching validated joint plan and RUN ORIGINAL CSV.")
                 with self.csv_path.open(newline="",encoding="utf-8-sig") as stream:
