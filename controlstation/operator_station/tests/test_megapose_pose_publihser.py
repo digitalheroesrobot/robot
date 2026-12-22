@@ -72,13 +72,13 @@ def main():
     parser = argparse.ArgumentParser(
         description="Write synthetic MegaPose poses to the live Control Station pose bridge."
     )
-    parser.add_argument("--start-x", type=float, default=0.0)
-    parser.add_argument("--end-x", type=float, default=5.1)
-    parser.add_argument("--speed", type=float, default=0.10,
+    parser.add_argument("--start-x", type=float, default=-0.5)
+    parser.add_argument("--end-x", type=float, default=2.0)
+    parser.add_argument("--speed", type=float, default=0.03,
                         help="Conveyor velocity in m/s.")
-    parser.add_argument("--rate", type=float, default=10.0,
+    parser.add_argument("--rate", type=float, default=1.0,
                         help="Pose update rate in Hz.")
-    parser.add_argument("--object-id", type=int, default=1)
+    parser.add_argument("--object-id", type=int, default=1001)
     parser.add_argument("--y", type=float, default=0.005)
     parser.add_argument("--z", type=float, default=1.2)
     parser.add_argument("--roll", type=float, default=126.2)
@@ -88,8 +88,8 @@ def main():
 
     if args.speed <= 0.0 or args.rate <= 0.0:
         parser.error("--speed and --rate must be greater than zero.")
-    if args.end_x < args.start_x:
-        parser.error("--end-x must be greater than or equal to --start-x.")
+    if args.end_x <= args.start_x:
+        parser.error("--end-x must be greater than --start-x.")
 
     signal.signal(signal.SIGINT, stop_publisher)
     signal.signal(signal.SIGTERM, stop_publisher)
@@ -103,27 +103,35 @@ def main():
     )
 
     sequence = 0
+    object_id = args.object_id
     x = args.start_x
     interval = 1.0 / args.rate
     next_publish = time.monotonic()
 
     while RUNNING:
         now = time.monotonic()
-        elapsed = max(0.0, now - next_publish + interval)
-        x = min(args.end_x, x + args.speed * elapsed)
-        current_velocity = args.speed if x < args.end_x else 0.0
-        publish_pose(args, sequence, x, current_velocity)
+        elapsed = max(0.0, now - next_publish)
+        x += args.speed * elapsed
+        if x >= args.end_x:
+            object_id += 1
+            x = args.start_x
+
+        publish_args = argparse.Namespace(**vars(args))
+        publish_args.object_id = object_id
+        publish_pose(publish_args, sequence, x, args.speed)
         print(
-            f"[FAKE MEGAPOSE] seq={sequence} object_id={args.object_id} "
-            f"x={x:.4f} m velocity={current_velocity:.3f} m/s",
+            f"[FAKE MEGAPOSE] seq={sequence} object_id={object_id} "
+            f"x={x:.4f} m velocity={args.speed:.3f} m/s",
             flush=True,
         )
         sequence += 1
 
-        if x >= args.end_x:
-            break
         next_publish += interval
-        time.sleep(max(0.0, next_publish - time.monotonic()))
+        delay = next_publish - time.monotonic()
+        if delay > 0.0:
+            time.sleep(delay)
+        else:
+            next_publish = time.monotonic()
 
     print("[FAKE MEGAPOSE] Publisher stopped.", flush=True)
     return 0
