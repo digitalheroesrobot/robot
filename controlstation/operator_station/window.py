@@ -50,6 +50,7 @@ class ViewPane(QFrame):
 class OperatorHMI(QMainWindow):
     page_selected = Signal(str)
     product_selected = Signal(object)
+    start_requested = Signal()
     retry_environment = Signal()
     MENU = (("REAL", "📷"), ("SIMULATION", "🎮"), ("ANALYSIS", "📊"),
             ("ADMIN", "🛠️"), ("GUIDE", "📘"))
@@ -59,6 +60,7 @@ class OperatorHMI(QMainWindow):
         self.setWindowTitle("Painting Robot Control System")
         self.setMinimumSize(1280, 720)
         self.selected_product = ""
+        self._environment_ready = False
         self.active_page = "REAL"
         self.expanded_view = None
         self._shutdown_callback = None
@@ -200,9 +202,11 @@ class OperatorHMI(QMainWindow):
             button.setObjectName(name)
             button.setMinimumSize(230, 68)
             button.setEnabled(False)
-            button.setToolTip("Control function will be connected in a later stage.")
+            button.setToolTip("Select a product and wait for the robot environment to be ready.")
             controls.addWidget(button)
             self.control_buttons.append(button)
+        self.start_button, self.stop_button, self.reset_button = self.control_buttons
+        self.start_button.clicked.connect(self.start_requested.emit)
         controls.addStretch()
         center_layout.addLayout(controls)
 
@@ -426,6 +430,7 @@ class OperatorHMI(QMainWindow):
 
             # Notify the visualization service after the dialog has validated all product files.
             self.product_selected.emit(self.selected_product)
+            self._refresh_start_enabled()
 
     def set_environment_widget(self, widget):
         self._environment_widget = widget
@@ -433,12 +438,30 @@ class OperatorHMI(QMainWindow):
         widget.hide()
 
     def set_environment_state(self, state, message, retry=False, show_rviz=False):
+        self._environment_ready = str(state).upper() == "READY"
+        self._refresh_start_enabled()
         self.trajectory_pane.view.setText(message)
         self.trajectory_pane.retry_button.setVisible(bool(retry) and not show_rviz)
         widget = getattr(self, "_environment_widget", None)
         if widget is not None:
             widget.setVisible(bool(show_rviz))
         self.trajectory_pane.view.setVisible(not show_rviz)
+
+    def _refresh_start_enabled(self):
+        if hasattr(self, "start_button"):
+            self.start_button.setEnabled(
+                bool(self.selected_product) and self._environment_ready
+            )
+
+    def set_trajectory_process_state(self, state, message=""):
+        if str(state).upper() == "RUNNING":
+            self.start_button.setText("RUNNING...")
+            self.start_button.setEnabled(False)
+        else:
+            self.start_button.setText("START")
+            self._refresh_start_enabled()
+        if message:
+            self.start_button.setToolTip(message)
 
     def _select_page(self, page):
         self.active_page = page
