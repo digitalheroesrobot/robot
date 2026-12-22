@@ -208,7 +208,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm, wo
              methods=None, tilt_deg=10., progress_callback=lambda _:None, backend=None,
              reach=None, model_loader=None, anchor_budget=64, sample_budget=500_000,
              max_candidates=1800, ik_search_seconds=None, ik_workers=None, workspace_samples=None, hybrid=False, dynamic=False,
-             min_paint_speed_mm_s=50., velocity_scale=1., acceleration_scale=.8, zone=False, at2_seeds=()):
+             min_paint_speed_mm_s=30., velocity_scale=1., acceleration_scale=.8, zone=False, at2_seeds=()):
     started=time.monotonic()
     dynamic=dynamic or zone
     hybrid=hybrid or dynamic

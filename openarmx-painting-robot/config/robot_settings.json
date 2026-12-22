@@ -2,6 +2,6 @@
   "painting_speed_mm_s": 150.0,
   "waypoint_spacing_mm": 5.0,
   "fixed_x_max_tilt_deg": 45.0,
-  "at2_min_paint_speed_mm_s": 50.0,
+  "at2_min_paint_speed_mm_s": 30.0,
   "at2_max_paint_speed_mm_s": 300.0
 }

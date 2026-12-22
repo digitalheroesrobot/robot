@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 DEFAULT_ROBOT_SETTINGS = {
     "painting_speed_mm_s": 150.0,
-    "at2_min_paint_speed_mm_s": 50.0,
+    "at2_min_paint_speed_mm_s": 30.0,
     "at2_max_paint_speed_mm_s": 300.0,
     "waypoint_spacing_mm": 5.0,
     "fixed_x_max_tilt_deg": 45.0,
@@ -29,10 +29,10 @@ def fixed_x_tilt_limit(settings: dict) -> float:
 
 
 def at2_speed_range(settings):
-    lower=float(settings.get("at2_min_paint_speed_mm_s",50.))
+    lower=float(settings.get("at2_min_paint_speed_mm_s",30.))
     upper=float(settings.get("at2_max_paint_speed_mm_s",300.))
-    if not 50 <= lower <= upper <= 300:
-        raise ValueError("AT2 minimum and maximum must be within 50–300 mm/s, in order.")
+    if not 30 <= lower <= upper <= 300:
+        raise ValueError("AT2 minimum and maximum must be within 30–300 mm/s, in order.")
     return lower,upper
 
 
@@ -108,7 +108,7 @@ class RobotSettingsDialog(QDialog):
         for spin,value,label in zip((self.at2_min_spin,self.at2_max_spin),
                                     at2_speed_range(self.settings),
                                     ("AT2 minimum painting speed","AT2 maximum painting speed")):
-            spin.setRange(50.,300.)
+            spin.setRange(30.,300.)
             spin.setDecimals(1)
             spin.setSuffix(" mm/s")
             spin.setValue(value)

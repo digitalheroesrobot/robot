@@ -17,8 +17,8 @@ def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,pr
     moving trajectory certificate. AT2 must independently validate cruise.
     """
     from core.atx_adaptive_speed import fragment_candidates
-    if not all(math.isfinite(v) for v in (conveyor,minimum,maximum)) or not (conveyor>0 and 50<=minimum<=maximum<=300):
-        raise ValueError("Positive conveyor speed and approved 50–300 mm/s range required.")
+    if not all(math.isfinite(v) for v in (conveyor,minimum,maximum)) or not (conveyor>0 and 30<=minimum<=maximum<=300):
+        raise ValueError("Positive conveyor speed and approved 30–300 mm/s range required.")
     g=next((g for g in groups if g["group"]==gid),None)
     if not g or not g["strokes"]:raise ValueError("No CAD strokes for selected ATX group.")
     def options(candidates):
@@ -364,8 +364,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
     from core.atx_group_connection import ConnectionSearch,join_strokes,arc
     from core.standard_drafts import expand_standard_drafts
     from core.confirmed_world_x import BATCH
-    if not (math.isfinite(conveyor) and conveyor>0 and 50<=minimum<=maximum<=300):
-        raise ValueError("Positive conveyor speed and approved 50–300 mm/s range required.")
+    if not (math.isfinite(conveyor) and conveyor>0 and 30<=minimum<=maximum<=300):
+        raise ValueError("Positive conveyor speed and approved 30–300 mm/s range required.")
     signature=context_signature(vertices,faces,labels,allowed,profile,spacing,tilt)
     out=[]
     # Check saved groups too (including groups from other catalogue loads).

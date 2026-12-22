@@ -7443,7 +7443,7 @@ class MainWindow(QMainWindow):
                     )
             distance_mm = distance_units * mm_factor
             from core.atx_route_draft import group_speed
-            try:atx_speed=group_speed(group_records,50.,300.)
+            try:atx_speed=group_speed(group_records,30.,300.)
             except ValueError:atx_speed=None
             effective_speed=atx_speed if atx_speed is not None else min([speed]+[float(r["_analysed_bore_speed_mm_s"])
                     for r in group_records if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"

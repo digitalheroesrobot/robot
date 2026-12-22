@@ -70,7 +70,7 @@ def load_pair(path, conveyor_mm_s):
                 raise ValueError("Invalid or repeated AT4 group ID")
             seen.add(gid)
             speed, = numbers([g["velocity"]], 1)
-            if not 50 <= speed * 1000 <= 300:
+            if not 30 <= speed * 1000 <= 300:
                 raise ValueError(f"Group {gid}: invalid painting speed")
             ts, xs, qs = (g[k] for k in ("time_s", "world_x_m", "joints"))
             if not all(isinstance(v, list) for v in (ts, xs, qs)) or not len(ts) == len(xs) == len(qs) >= 2:

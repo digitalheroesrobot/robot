@@ -4,8 +4,8 @@ import math
 
 def speed_range(minimum, maximum):
     if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x)
-           for x in (minimum, maximum)) or not 50 <= minimum <= maximum <= 300:
-        raise ValueError("AT2 painting speed range must satisfy 50 <= minimum <= maximum <= 300 mm/s")
+           for x in (minimum, maximum)) or not 30 <= minimum <= maximum <= 300:
+        raise ValueError("AT2 painting speed range must satisfy 30 <= minimum <= maximum <= 300 mm/s")
     return float(minimum), float(maximum)
 
 

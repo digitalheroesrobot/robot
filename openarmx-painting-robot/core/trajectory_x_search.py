@@ -214,7 +214,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             group_kwargs=dict(kwargs)
             if confirmed_only:
                 from core.atx_route_draft import group_speed
-                speed=group_speed(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",50.) or 50.,
+                speed=group_speed(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",30.) or 30.,
                                   kwargs.get("fixed_x_paint_speed_mm_s",300.) or 300.)
                 if speed is not None:
                     group_kwargs.update(fixed_x_min_paint_speed_mm_s=speed,fixed_x_paint_speed_mm_s=speed)

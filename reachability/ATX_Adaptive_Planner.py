@@ -129,7 +129,7 @@ def schedule(request,model,limits,initial,collision,*,stop=lambda:None,log=print
     minimum=settings["min_speed"]; maximum=settings["max_speed"]
     axis=np.asarray(settings["axis"],float)
     if not (np.isfinite([conveyor,low,high,minimum,maximum]).all() and conveyor>0 and low<high
-            and .05<=minimum<=maximum<=.3 and np.isclose(np.linalg.norm(axis),1.)):
+            and .03<=minimum<=maximum<=.3 and np.isclose(np.linalg.norm(axis),1.)):
         raise PlanRejected("Invalid approved moving painting settings")
     backend=backend or get_backend()
     start_time=time.monotonic()

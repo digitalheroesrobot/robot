@@ -17,8 +17,8 @@ from Compute_Backend import axial_gpu_seed_batch
 
 
 def speed_choices(minimum, maximum):
-    if not (math.isfinite(minimum) and math.isfinite(maximum) and 50<=minimum<=maximum<=300):
-        raise ValueError("Dynamic preview needs approved painting speed range 50–300 mm/s")
+    if not (math.isfinite(minimum) and math.isfinite(maximum) and 30<=minimum<=maximum<=300):
+        raise ValueError("Dynamic preview needs approved painting speed range 30–300 mm/s")
     return tuple(sorted({float(maximum),float(minimum),max(minimum,maximum*.75),
                          max(minimum,maximum*.5)},reverse=True))
 

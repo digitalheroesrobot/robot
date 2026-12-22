@@ -587,7 +587,7 @@ def atx_timing(source, x, settings):
         raise PlanRejected("Inconsistent ATX timing within group")
     speed,end,window,nominal=values[0]
     conveyor=settings["conveyor"]
-    if not (max(50.,settings.get("atx_min_speed",.05)*1000)<=speed<=300 and speed<=settings["paint_speed"]*1000+1e-8
+    if not (max(30.,settings.get("atx_min_speed",.03)*1000)<=speed<=300 and speed<=settings["paint_speed"]*1000+1e-8
             and conveyor>0 and settings["x_min"]<=x<end<=settings["x_max"]+1e-9
             and 0<nominal<=window+1e-8 and math.isclose((end-x)/conveyor,window,abs_tol=1e-7)):
         raise PlanRejected("ATX window, conveyor or speed policy changed; regenerate ranked route")
