@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from .window import OperatorHMI
 from .services.robot_environment_manager import RobotEnvironmentManager
+from .services.robot_status_monitor import RobotStatusMonitor
 from .widgets.rviz_embed import RvizRenderPanelWidget
 
 
@@ -35,6 +36,8 @@ def main():
         #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
         #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
         #LampUnknown { background:#65717B; border:3px solid #A3ADB5; border-radius:24px; }
+        #LampGreen { background:#27C46B; border:3px solid #8AF0B2; border-radius:24px; }
+        #LampRed { background:#D9434E; border:3px solid #FF9AA1; border-radius:24px; }
         #RobotLabel { color:#E5F7FA; font-size:13px; font-weight:800; }
         #RobotState { color:#B8CBD4; font-size:14px; font-weight:800; letter-spacing:0.3px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
@@ -54,6 +57,12 @@ def main():
     window.set_environment_widget(rviz_widget)
     environment = RobotEnvironmentManager(rviz_widget, window)
     environment.state_changed.connect(window.set_environment_state)
+    status_monitor = RobotStatusMonitor(window)
+    status_monitor.status_changed.connect(window.set_robot_status)
+    window.page_selected.connect(status_monitor.set_requested_mode)
+    environment.state_changed.connect(status_monitor.set_environment_state)
+    status_monitor.start()
+    app.aboutToQuit.connect(status_monitor.stop)
     window.page_selected.connect(
         lambda page: environment.activate(page)
         if page in ("REAL", "SIMULATION") else environment.deactivate()
