@@ -92,8 +92,30 @@ def main():
         if state == "FAILED":
             QMessageBox.critical(window, "TRAJECTORY EXECUTION FAILED", message)
 
+    def on_home_process_state(state, message):
+        window.set_reset_process_state(state, message)
+        if state == "FAILED":
+            QMessageBox.critical(window, "RETURN TO HOME FAILED", message)
+
+    def request_return_home():
+        if window.active_page == "REAL":
+            answer = QMessageBox.warning(
+                window,
+                "REAL ROBOT HOME MOTION",
+                "RESET will move the real left arm to its home position using backhome.py.\n\n"
+                "Make sure the robot workspace is clear and it is safe to move.\n\n"
+                "Continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        trajectory_runner.return_home()
+
     trajectory_runner.state_changed.connect(on_trajectory_process_state)
+    trajectory_runner.home_state_changed.connect(on_home_process_state)
     window.start_requested.connect(trajectory_runner.start)
+    window.reset_requested.connect(request_return_home)
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
 
