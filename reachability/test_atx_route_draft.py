@@ -85,6 +85,39 @@ class RankDraftTests(unittest.TestCase):
         self.assertEqual(calls[0]["fixed_x_min_paint_speed_mm_s"],out["speed_mm_s"])
         self.assertIsNone(report["groups"][0]["selected_x_m"])
 
+    def test_automatic_groups_preserve_partial_failures_and_timing(self):
+        from unittest.mock import patch
+        from threading import Event
+        from core.atx_route_draft import prepare_groups
+        from core.trajectory_csv_import import append_route_records
+        r=fixture();route=rank_group(r["groups"],r["catalogue"],1,.03,50.,300.)
+        other=dict(route,group=2,start_x_m=.6,end_x_m=.695)
+        catalogue=dict(poses=[],selected_group_ids=[3,2,1])
+        def recover(*args,**kwargs):
+            gid=args[8]
+            if gid==3:raise ValueError("No common window")
+            return other if gid==2 else route
+        with patch("core.atx_route_draft.prepare_ranked_group",side_effect=recover) as mock:
+            batch=prepare_groups(catalogue,None,None,None,None,None,5.,45.,.03,50.,300.,Event(),
+                                 progress_callback=lambda _:None)
+        self.assertEqual(mock.call_count,3)
+        self.assertEqual([g["group"] for g in batch["groups"]],[1,2])
+        self.assertEqual(batch["failed_groups"],[dict(group=3,reason="No common window")])
+        merged=[]
+        for g in batch["groups"]:
+            merged=append_route_records(merged,draft_records(g,1.,np.eye(4),5.),gap_s=.01)
+        dense=expand_standard_drafts(merged,1.,np.eye(4),5.)
+        self.assertEqual(set(row["group_id"] for row in dense),{1,2})
+        for gid,x in ((1,.405),(2,.6)):
+            rows=[row for row in dense if row["group_id"]==gid]
+            self.assertTrue(all(row["spray_on"] for row in rows))
+            self.assertEqual(confirmed_x(rows,.8),x)
+            self.assertEqual(group_speed(rows,50.,300.),route["speed_mm_s"])
+        stop=Event();stop.set()
+        with self.assertRaises(RuntimeError):
+            prepare_groups(catalogue,None,None,None,None,None,5.,45.,.03,50.,300.,stop,
+                           progress_callback=lambda _:None)
+
     def test_speed_is_not_silently_changed(self):
         rows=[{SPEED_FIELD:160.},{SPEED_FIELD:160.}]
         self.assertEqual(group_speed(rows,50.,300.),160.)

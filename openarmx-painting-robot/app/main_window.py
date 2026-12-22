@@ -2192,11 +2192,6 @@ class MainWindow(QMainWindow):
         self.atx_speed_button.clicked.connect(self._plan_atx_adaptive_speed)
         self.atx_speed_button.hide()
         action_layout.addWidget(self.atx_speed_button)
-        self.atx_rank_button=QPushButton("ATX RANK 1 SPRAY GROUP")
-        self.atx_rank_button.setObjectName("SecondaryButton")
-        self.atx_rank_button.clicked.connect(self._select_atx_rank_group)
-        self.atx_rank_button.hide()
-        action_layout.addWidget(self.atx_rank_button)
         self.conveyor_overlay_button = QPushButton("SHOW GENERATED WAYPOINTS")
         self.conveyor_overlay_button.setObjectName("SecondaryButton")
         self.conveyor_overlay_button.clicked.connect(self._toggle_conveyor_waypoints)
@@ -3945,8 +3940,6 @@ class MainWindow(QMainWindow):
         self.atx_speed_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY)
             and getattr(self,"_atx_catalogue_context",None) is not None)
-        self.atx_rank_button.setVisible(route_page and self.selected_robot=="robot1")
-        self.atx_rank_button.setEnabled(self.atx_speed_button.isEnabled())
         self.conveyor_overlay_button.setVisible(route_page and self.selected_robot=="robot1"
             and getattr(self,"_conveyor_overlay_result",None) is not None)
         self.conveyor_overlay_button.setEnabled(not self._operation_running)
@@ -5275,7 +5268,7 @@ class MainWindow(QMainWindow):
         if not (state and state["mesh"] is self.current_mesh and
                 state["snapshot"]==self._confirmed_x_snapshot()):
             QMessageBox.warning(self,"Analyse Trajectory 4",
-                "Save an ATX ranked group and run complete Analyse Trajectory 2 first. AT4 needs the ATX timing and solved joints.")
+                "Save ATX groups, finish spray path and run complete Analyse Trajectory 2 first. AT4 needs the ATX timing and solved joints.")
             return
         if self._runtime_retry_busy or not self._trajectory_runtime_ready:
             QMessageBox.warning(self,"Analyse Trajectory 4","Prepare the dedicated Robot 1 simulation with RETRY first.")
@@ -5284,7 +5277,7 @@ class MainWindow(QMainWindow):
             records=self.viewer._interactive_spray_records
             if not records or not all(all(key in r for key in ("_atx_target_speed_mm_s","_atx_end_x_m",
                     "_atx_window_s","_atx_painting_time_s")) for r in records):
-                raise ValueError("AT4 is now ATX conveyor compensation only. Save ranked ATX groups and run AT2 first.")
+                raise ValueError("AT4 is now ATX conveyor compensation only. Save ATX groups, finish spray path and run AT2 first.")
             reason=unsupported_moving_route(records)
             if reason: raise ValueError(reason)
             motion=workspace_motion_settings(self.world_robot_settings)
@@ -6609,15 +6602,16 @@ class MainWindow(QMainWindow):
             if result.get("status")=="ATX_POSE_FEASIBILITY_ONLY":
                 self._atx_catalogue_context=(result,self._conveyor_native_snapshot,self._atx_pending_geometry)
                 self._refresh_workflow_ui()
-                from ui.trajectory_x_report import ATXPoseReport
-                dialog=ATXPoseReport(vertices,faces,product,camera,result,self)
-                dialog.exec()
-                if dialog.ranked_group is not None:
-                    gid=dialog.ranked_group
-                    QTimer.singleShot(0,lambda:self._plan_atx_adaptive_speed(ranked_group=gid))
+                # Start only after the scan/load worker has finished and released its slot.
+                self._atx_prepare_pending=True
                 return
-            if result.get("status")=="ATX_RANKED_ROUTE_DRAFT":
-                self._show_atx_ranked_route(result,vertices,faces,product,camera)
+            if result.get("status")=="ATX_PREPARED_GROUPS":
+                from ui.trajectory_x_report import ATXPoseReport
+                catalogue=self._atx_catalogue_context[0]
+                dialog=ATXPoseReport(vertices,faces,product,camera,catalogue,self,prepared=result)
+                dialog.exec()
+                if dialog.selected_routes:
+                    self._save_atx_groups(dialog.selected_routes,product,finish=dialog.finish_requested)
                 return
             if result.get("status")=="ATX_ADAPTIVE_SIMULATION_PASSED":
                 self._show_atx_adaptive_report(result)
@@ -6687,19 +6681,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
 
-    def _select_atx_rank_group(self):
-        context=getattr(self,"_atx_catalogue_context",None)
-        if not context or self._operation_running:return
-        from core.atx_group_availability import group_availability
-        groups=group_availability(context[0])
-        ids=[gid for gid,info in groups.items() if info["best_pass_count"]>=2]
-        if not ids:
-            QMessageBox.warning(self,"ATX rank 1","No group with two confirmed sparse poses.");return
-        labels=[f"Group {gid} — {groups[gid]['best_pass_count']}/{groups[gid]['total']} best sampled poses" for gid in ids]
-        value,ok=QInputDialog.getItem(self,"ATX rank 1","Choose source group",labels,0,False)
-        if ok:self._plan_atx_adaptive_speed(ranked_group=ids[labels.index(value)])
-
-    def _plan_atx_adaptive_speed(self, *, ranked_group=None):
+    def _plan_atx_adaptive_speed(self, *, prepare_groups=False):
         if (self._operation_running or self.selected_robot!="robot1"
                 or self.active_stage!=STAGE_SPRAY_TRAJECTORY or self.current_mesh is None):
             return
@@ -6751,7 +6733,7 @@ class MainWindow(QMainWindow):
                 acceleration_scale=float(tuning.value("painting_motion/acceleration_scale",.8)))
             if not .05<=settings["min_speed"]<=settings["max_speed"]<=.3:
                 raise ValueError("Approved painting speed range must be inside 50–300 mm/s.")
-            if ranked_group is None and QMessageBox.question(self,"ATX adaptive speed",
+            if not prepare_groups and QMessageBox.question(self,"ATX adaptive speed",
                 "Use ATX sampled windows and search painting speeds and transfers. If a group never reaches 100%, "
                 "only independently validated contiguous portions may be scheduled; uncovered poses will be reported. "
                 "The verified idle simulation scene is temporarily updated and restored. No robot/conveyor motion. "
@@ -6761,14 +6743,14 @@ class MainWindow(QMainWindow):
             self._conveyor_native_snapshot=(mesh,vertices,faces,product,camera,
                 copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
             self._conveyor_native_stop=threading.Event()
-            if ranked_group is not None:
-                from core.atx_route_draft import prepare_ranked_group
-                self._start_operation_ui("ATX RANK 1 SPRAY GROUP")
+            if prepare_groups:
+                from core.atx_route_draft import prepare_groups as prepare_all_groups
+                self._start_operation_ui("PREPARE ATX SPRAY GROUPS")
                 self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
-                self._conveyor_native_progress.setWindowTitle("Preparing ATX rank 1 group")
+                self._conveyor_native_progress.setWindowTitle("Preparing ATX spray groups")
                 self._conveyor_native_progress.show()
-                worker=OperationWorker(prepare_ranked_group,catalogue,vertices,faces,labels,allowed,profile,
-                    float(self.robot_settings["waypoint_spacing_mm"]),settings["tilt_deg"],ranked_group,
+                worker=OperationWorker(prepare_all_groups,catalogue,vertices,faces,labels,allowed,profile,
+                    float(self.robot_settings["waypoint_spacing_mm"]),settings["tilt_deg"],
                     settings["conveyor"],settings["min_speed"]*1000.,settings["max_speed"]*1000.,
                     self._conveyor_native_stop,progress_callback=lambda line:self._worker.progress.emit(line))
                 worker.progress.connect(self._conveyor_native_progress.update_progress)
@@ -6796,66 +6778,30 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
 
-    def _show_atx_ranked_route(self,result,vertices,faces,product,camera):
-        """Preview the exact selected CAD guides at calculated X, then explicitly save."""
+    def _save_atx_groups(self,results,product,*,finish=False):
+        """Commit sparse ATX controls to the normal route recording workflow."""
         from core.atx_route_draft import draft_records
         from core.trajectory_csv_import import append_route_records
-        from core.standard_waypoints import preview_world_points
-        from ui.standard_waypoints_dialog import _apply_camera
         from ui.world_robot_settings import _pose_record
-        import pyvista as pv
-        from pyvistaqt import QtInteractor
         if (getattr(self.viewer,"_interactive_pending_spray_strokes",[])
                 or getattr(self.viewer,"_interactive_spray_stroke_input_poses",[])
                 or getattr(self.viewer,"_interactive_spray_recording",False)):
             raise ValueError("Finish any pending manual groups first.")
         target=product.copy()
-        target[0,3]=result["start_x_m"]
-        dialog=QDialog(self); dialog.setWindowTitle(f"ATX rank 1 — Group {result['group']}")
-        dialog.resize(1100,780); layout=QVBoxLayout(dialog)
-        label=QLabel(f"{len(result['covered_pose_ids'])}/{result['total']} confirmed sparse poses · "
-            f"Start X {target[0,3]:.6f} m · End X {result['end_x_m']:.6f} m · "
-            f"Available {result['window_s']:.3f} s · Target speed {result['speed_mm_s']:.3f} mm/s · "
-            f"Nominal spray time {result['painting_time_s']:.3f} s.\n"
-            "Sampled ATX planning hypothesis: dense IK, ramps, transfers and dynamics require AT2/AT4. "
-            "Save sets the configured product X; no hardware motion.")
-        coverage=result.get("surface_pose_coverage",[])
-        if coverage:
-            details="; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses" for r in coverage)
-            label.setText(label.text()+"\n"+details+" (sampled pose coverage, not coating area).")
-        missing=result.get("uncovered_pose_ids",[])
-        if missing:
-            label.setText(label.text()+f"\nPARTIAL — {len(missing)} saved poses not included; IDs: "
-                +", ".join(map(str,missing[:60]))+(" … (see recovery log)" if len(missing)>60 else ""))
-        fallback=result.get("anchor_recovery_surfaces",[])
-        if fallback:
-            label.setText(label.text()+"\nLocal anchor recovery on surfaces "+", ".join(map(str,fallback))
-                         +"; original full contour coverage is not certified.")
-        label.setWordWrap(True); layout.addWidget(label)
-        plot=QtInteractor(dialog); layout.addWidget(plot.interactor,1)
-        xyz=preview_world_points(vertices,target)
-        plot.add_mesh(pv.PolyData(xyz,np.c_[np.full(len(faces),3),faces].ravel()),color="#8796a5",opacity=.65)
-        for stroke in result["strokes"]:
-            pts=preview_world_points([p["nozzle_mm"] for p in stroke["points"]],target)
-            plot.add_mesh(pv.lines_from_points(pts),color="#58c9a1",line_width=2)
-            ids=[i for i,p in enumerate(stroke["points"]) if p.get("atx_pose_ids")]
-            if ids:plot.add_points(pts[ids],color="#ffdf65",point_size=10,render_points_as_spheres=True)
-        view=dict(camera)
-        delta=np.array([1000*(target[0,3]-product[0,3]),0.,0.])
-        for k in ("position","focal"):view[k]=(np.asarray(view[k])+delta).tolist()
-        _apply_camera(plot,view);plot.render()
-        buttons=QHBoxLayout();layout.addLayout(buttons)
-        save=QPushButton(f"Save Group {result['group']}");save.clicked.connect(dialog.accept);buttons.addWidget(save)
-        cancel=QPushButton("Cancel");cancel.clicked.connect(dialog.reject);buttons.addWidget(cancel)
-        try:accepted=dialog.exec()==QDialog.Accepted
-        finally:plot.close()
-        if not accepted:return
+        target[0,3]=min(r["start_x_m"] for r in results)
         factor=float(MM_PER_UNIT[self.coordinate_unit])
         actor=self.viewer.get_product_transform().copy()
-        records=draft_records(result,factor,actor,float(self.robot_settings["waypoint_spacing_mm"]))
+        drafts=[draft_records(r,factor,actor,float(self.robot_settings["waypoint_spacing_mm"]))
+                for r in results]
         if not self.viewer._interactive_spray_active:self._start_interactive_spray_path(resume_existing=True)
         if not self.viewer._interactive_spray_active:raise ValueError("Route recording could not be initialized.")
-        merged=append_route_records(self.viewer._interactive_spray_records,records,gap_s=.01)
+        merged=list(self.viewer._interactive_spray_records)
+        existing={int(r["surface_group_id"]) for r in merged
+                  if "_atx_target_speed_mm_s" in r and "surface_group_id" in r}
+        if existing.intersection(r["group"] for r in results):
+            raise ValueError("An ATX source group is already saved. Remove it before saving a replacement.")
+        for records in drafts:
+            merged=append_route_records(merged,records,gap_s=.01)
         self.world_robot_settings["product_world"]=_pose_record(target)
         self._save_product_transform(actor)
         self._clear_conveyor_overlay()
@@ -6874,8 +6820,9 @@ class MainWindow(QMainWindow):
         self.viewer._refresh_interactive_recorded_path_actor()
         self._refresh_recorded_spray_path_panel()
         self._refresh_workflow_ui()
-        self.status_bar.showMessage(f"ATX GROUP SAVED · X={target[0,3]:.6f} m · "
-            f"{result['speed_mm_s']:.3f} mm/s · FINISH SPRAY PATH",15000)
+        self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
+            f"X={target[0,3]:.6f} m · FINISH SPRAY PATH",15000)
+        if finish:self._finish_interactive_spray_path()
 
     def _show_atx_adaptive_report(self,result):
         from core.trajectory_4 import save_at4_csv
@@ -8466,6 +8413,9 @@ class MainWindow(QMainWindow):
 
     def _on_worker_thread_finished(self):
         self._worker = None
+        if getattr(self,"_atx_prepare_pending",False):
+            self._atx_prepare_pending=False
+            QTimer.singleShot(0,lambda:self._plan_atx_adaptive_speed(prepare_groups=True))
 
     # ========================================================
     # SHUTDOWN

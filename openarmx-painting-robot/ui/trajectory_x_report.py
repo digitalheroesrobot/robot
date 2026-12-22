@@ -13,10 +13,14 @@ from core.atx_group_availability import catalogue_filename,surfaces_without_spar
 
 
 class ATXPoseReport(QDialog):
-    def __init__(self,vertices,faces,product,camera,result,parent=None):
+    def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None):
         super().__init__(parent)
         self.result=result
-        self.ranked_group=None
+        self.selected_routes=[]
+        self.finish_requested=False
+        self.routes=(prepared or {}).get("groups",[])
+        self.failed_groups=(prepared or {}).get("failed_groups",[])
+        self.route_plot=None
         self.vertices=vertices; self.faces=faces; self.product=product; self.camera=camera
         self.setWindowTitle("Robot 1 — Analyse Trajectory X (independent poses)")
         self.resize(1100,780)
@@ -60,25 +64,93 @@ class ATXPoseReport(QDialog):
         self.graph.station_selected.connect(self.station.setCurrentIndex)
         self.graph.show_3d.connect(lambda:self.tabs.setCurrentIndex(1))
         self.tabs.currentChanged.connect(lambda index:self.draw() if index==1 else None)
+        if prepared is not None:
+            summary=QLabel(f"{len(self.routes)} prepared group(s) · {len(self.failed_groups)} unavailable. "
+                "Save sparse controls, then Finish Spray Path interpolates the checked CAD guide. "
+                "AT2 and AT4 must still be run.")
+            if self.failed_groups:
+                summary.setText(summary.text()+"\n"+"\n".join(
+                    f"Group {r['group']}: {r['reason']}" for r in self.failed_groups))
+            summary.setWordWrap(True); layout.addWidget(summary)
+        if self.routes:
+            route_view=QWidget(self); route_layout=QVBoxLayout(route_view)
+            self.route_choice=QComboBox()
+            for route in self.routes:
+                self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f} m")
+            route_layout.addWidget(self.route_choice)
+            self.route_info=QLabel(); self.route_info.setWordWrap(True); route_layout.addWidget(self.route_info)
+            self.route_plot=QtInteractor(route_view); route_layout.addWidget(self.route_plot.interactor,1)
+            self.tabs.addTab(route_view,"Prepared spray groups")
+            self.route_choice.currentIndexChanged.connect(self.draw_route)
         controls=QHBoxLayout()
-        for label,handler in (("Prepare rank 1 spray group",self.prepare_group),("Export pose CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.accept)):
+        if self.routes:
+            if len(self.routes)==1:
+                save=QPushButton(f"Save Group {self.routes[0]['group']}")
+                save.clicked.connect(self.save_group); controls.addWidget(save)
+            else:
+                finish=QPushButton("Finish Spray Path")
+                finish.clicked.connect(self.finish_groups); controls.addWidget(finish)
+        for label,handler in (("Export pose CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.reject)):
             b=QPushButton(label); b.clicked.connect(handler); controls.addWidget(b)
         layout.addLayout(controls)
         self.station.currentIndexChanged.connect(self.draw)
         if best is not None: self.station.setCurrentIndex(grid.index(best))
         self.draw()
+        if self.routes:
+            self.tabs.setCurrentIndex(2)
+            self.draw_route()
 
-    def prepare_group(self):
-        gid=self.graph.groups.currentData()
-        if gid is not None:
-            if self.graph.data[gid]["best_pass_count"]<2:
-                QMessageBox.warning(self,"ATX rank 1","This group has fewer than two confirmed sparse poses; no continuous ranked route can be prepared.")
-                return
-            self.ranked_group=int(gid)
+    def confirm_partial(self,routes):
+        partial=[r["group"] for r in routes if r.get("uncovered_pose_ids") or r.get("uncovered_surface_ids")]
+        if not partial and not self.failed_groups:return True
+        detail=("Partial groups: "+", ".join(map(str,partial))+". " if partial else "")
+        detail+=("Unavailable groups: "+", ".join(str(r["group"]) for r in self.failed_groups)+". "
+                 if self.failed_groups else "")
+        return QMessageBox.question(self,"Incomplete ATX coverage",detail+
+            "Only the shown prepared controls will be saved; omitted poses/surfaces remain unplanned. Continue?",
+            QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
+
+    def save_group(self):
+        routes=[self.routes[self.route_choice.currentIndex()]]
+        if self.confirm_partial(routes):
+            self.selected_routes=routes
             self.accept()
+
+    def finish_groups(self):
+        if self.confirm_partial(self.routes):
+            self.selected_routes=list(self.routes)
+            self.finish_requested=True
+            self.accept()
+
+    def draw_route(self,*_):
+        route=self.routes[self.route_choice.currentIndex()]
+        self.route_info.setText(f"{len(route['covered_pose_ids'])}/{route['total']} sparse poses · "
+            f"X {route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
+            f"{route['speed_mm_s']:.3f} mm/s · Paint {route['painting_time_s']:.3f} s · "
+            f"Available {route['window_s']:.3f} s. Not motion-certified.\n"+
+            "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
+                      for r in route.get("surface_pose_coverage",[])))
+        if route.get("uncovered_surface_ids"):
+            self.route_info.setText(self.route_info.text()+"\nUncovered surfaces: "+
+                ", ".join(map(str,route["uncovered_surface_ids"])))
+        matrix=self.product.copy();matrix[0,3]=route["start_x_m"]
+        self.route_plot.clear()
+        xyz=preview_world_points(self.vertices,matrix)
+        self.route_plot.add_mesh(pv.PolyData(xyz,np.c_[np.full(len(self.faces),3),self.faces].ravel()),
+                                 color="#8796a5",opacity=.65)
+        for stroke in route["strokes"]:
+            pts=preview_world_points([p["nozzle_mm"] for p in stroke["points"]],matrix)
+            self.route_plot.add_mesh(pv.lines_from_points(pts),color="#58c9a1",line_width=2)
+            ids=sorted({0,len(pts)-1,*[i for i,p in enumerate(stroke["points"]) if p.get("atx_pose_ids")]})
+            self.route_plot.add_points(pts[ids],color="#ffdf65",point_size=10,render_points_as_spheres=True)
+        camera=dict(self.camera)
+        delta=np.array([1000*(matrix[0,3]-self.product[0,3]),0,0])
+        for k in ("position","focal"):camera[k]=(np.asarray(camera[k])+delta).tolist()
+        _apply_camera(self.route_plot,camera);self.route_plot.render()
 
     def done(self,result):
         self.plot.close()
+        if self.route_plot is not None:self.route_plot.close()
         super().done(result)
 
     def draw(self,*_):

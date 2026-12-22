@@ -89,6 +89,28 @@ def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing
     return result
 
 
+def prepare_groups(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,conveyor,
+                   minimum,maximum,event,*,progress_callback):
+    """Prepare each selected group automatically; preserve explicit failures."""
+    ready=[]; failed=[]
+    ids=sorted(set(map(int,catalogue.get("selected_group_ids",[]))) |
+               {int(v) for v in catalogue.get("surface_groups",{}).values()} |
+               {int(p["group_id"]) for p in catalogue["poses"]})
+    for gid in ids:
+        if event.is_set():raise RuntimeError("ATX route draft cancelled")
+        progress_callback(f"[ATX GROUPS] Preparing Group {gid}")
+        try:
+            ready.append(prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,
+                         spacing,tilt,gid,conveyor,minimum,maximum,event,
+                         progress_callback=progress_callback))
+        except ValueError as exc:
+            failed.append(dict(group=gid,reason=str(exc)))
+            progress_callback(f"[ATX GROUPS] Group {gid} unavailable: {exc}")
+    if event.is_set():raise RuntimeError("ATX route draft cancelled")
+    return dict(status="ATX_PREPARED_GROUPS",groups=sorted(ready,key=lambda r:(r["start_x_m"],r["group"])),
+                failed_groups=failed)
+
+
 def draft_records(result,factor,actor,spacing):
     from core.standard_drafts import draft_route_records
     from core.confirmed_world_x import confirm_strokes
