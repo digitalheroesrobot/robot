@@ -29,6 +29,7 @@ class PaintingOrchestrator(QObject):
     SCRIPTS_DIR = WORKSPACE / "openarmx-control" / "scripts"
     SETUP_FILE = WORKSPACE / "install" / "setup.bash"
     IPC_DIR = Path("/tmp/openarmx_operator_station")
+    STOP_TIMEOUT_SECONDS = 15.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -43,6 +44,7 @@ class PaintingOrchestrator(QObject):
         self._reset_processes = {}
         self._reset_launch_failures = []
         self._stop_unverified_robots = []
+        self._stop_started_at = None
         self._timer = QTimer(self)
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._poll)
@@ -111,6 +113,7 @@ class PaintingOrchestrator(QObject):
         for queue in self._queues.values():
             queue.clear()
         self._stop_unverified_robots.clear()
+        self._stop_started_at = time.monotonic()
         self._set_state(
             "STOPPING",
             "STOP requested. Cancelling active robot motions and clearing queued tasks.",
@@ -401,6 +404,17 @@ class PaintingOrchestrator(QObject):
             self._current[robot] = None
 
         if any(current is not None for current in self._current.values()):
+            if (
+                self._state == "STOPPING"
+                and self._stop_started_at is not None
+                and time.monotonic() - self._stop_started_at >= self.STOP_TIMEOUT_SECONDS
+            ):
+                self._set_state(
+                    "STOP_FAILED",
+                    "One or more robot controller processes have not acknowledged STOP within "
+                    f"{self.STOP_TIMEOUT_SECONDS:.0f}s. Do not RESET; verify the physical robot state "
+                    "and use the hardware emergency stop if motion continues.",
+                )
             return
         if self._stop_unverified_robots:
             self._set_state(
@@ -456,7 +470,7 @@ class PaintingOrchestrator(QObject):
         self._timer.stop()
 
     def _poll(self):
-        if self._state == "STOPPING":
+        if self._state in ("STOPPING", "STOP_FAILED") and self._stop_started_at is not None:
             self._poll_stop()
             return
         if self._state == "RESETTING":
