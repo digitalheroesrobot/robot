@@ -12,6 +12,7 @@ from .services.robot_status_monitor import RobotStatusMonitor
 from .widgets.rviz_embed import RvizRenderPanelWidget
 from .services.trajectory_visualization import TrajectoryVisualizationManager
 from .services.csv_json_trajectory_manager import CsvJsonTrajectoryManager
+from .services.painting_orchestrator import PaintingOrchestrator
 from .services.megapose_pose_receiver import MegaPosePoseReceiver
 
 
@@ -88,6 +89,8 @@ def main():
     window.product_selected.connect(visualization.load_product)
 
     trajectory_runner = CsvJsonTrajectoryManager(window)
+    painting_orchestrator = PaintingOrchestrator(window)
+    visualization.entry_crossed.connect(painting_orchestrator.handle_entry_crossing)
 
     # Fake-input-only MegaPose receiver; the Control Station camera module stays untouched.
     megapose_receiver = MegaPosePoseReceiver(window)
@@ -134,11 +137,14 @@ def main():
         trajectory_runner.return_home()
 
     trajectory_runner.state_changed.connect(on_trajectory_process_state)
+    painting_orchestrator.state_changed.connect(on_trajectory_process_state)
     trajectory_runner.home_state_changed.connect(on_home_process_state)
     # window.start_requested.connect(trajectory_runner.start)
+    window.start_requested.connect(painting_orchestrator.start)
     window.reset_requested.connect(request_return_home)
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
+    app.aboutToQuit.connect(painting_orchestrator.shutdown)
 
     rviz_widget = RvizRenderPanelWidget(window.trajectory_pane)
     # Wait for the restarted RViz displays to initialize before replaying cached markers.
