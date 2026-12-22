@@ -56,6 +56,7 @@ class ViewPane(QFrame):
         retry_row.addStretch(1)
         self.retry_container = QWidget()
         self.retry_container.setLayout(retry_row)
+        self.retry_container.hide()
         content_layout.addWidget(self.retry_container, 1)
         layout.addWidget(self.content, 1)
 
@@ -449,7 +450,7 @@ class OperatorHMI(QMainWindow):
 
     def set_environment_widget(self, widget):
         self._environment_widget = widget
-        self.trajectory_pane.layout().addWidget(widget, 1)
+        self.trajectory_pane.content.layout().addWidget(widget, 1)
         widget.hide()
 
     def set_environment_state(self, state, message, retry=False, show_rviz=False):
