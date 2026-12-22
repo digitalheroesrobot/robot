@@ -146,6 +146,108 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
     raise PlanRejected("; ".join(errors) if errors else "Acceleration optimization budget exhausted")
 
 
+def recover_strict_bore(model, targets, poses, seeds, velocity, acceleration,
+                        speed, roll_limit, candidate_validator, stop=lambda:None,
+                        log=lambda _:None, *, projection_budget=12., integrated_budget=25.):
+    """Exact TCP/axis bore recovery; never grants legacy hole corner rounding.
+
+    Smooth the redundant joint reference in arc length, reproject each knot
+    with axial IK, then optionally optimize the actual FK-dependent timing.
+    The mandatory caller validator owns numerical and live certification.
+    """
+    poses=np.asarray(poses,float)
+    n=len(poses)
+    if (not callable(candidate_validator) or n<4 or poses.shape!=(n,7)
+            or len(targets)!=n or not np.isfinite(poses).all()):
+        raise PlanRejected("Invalid strict bore recovery input")
+    arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1))]
+    if np.any(np.diff(arc)<1e-8):
+        raise PlanRejected("Degenerate strict bore source segment")
+    rotation=Rotation.from_quat(poses[:,3:]).as_matrix()
+    original=Rotation.from_quat([[t.qx,t.qy,t.qz,t.qw] for t in targets]).as_matrix()
+    zero=np.zeros(n)
+    errors=[]
+    initials=[]
+    for seed in seeds:
+        seed=np.asarray(seed,float)
+        if (seed.shape==(n,7) and np.isfinite(seed).all()
+                and not any(np.max(np.abs(seed-x))<1e-5 for x in initials)):
+            initials.append(seed.copy())
+    if not initials:
+        raise PlanRejected("Missing strict bore joint seeds")
+    def check(q,corrected,distance,radius):
+        # Every proposal, including the coupled optimizer, retains all original
+        # TCPs and axes at the existing strict optimizer tolerance.
+        if (q.shape!=(n,7) or not np.isfinite(q).all()
+                or np.any(q<model.lower) or np.any(q>model.upper)
+                or np.any(radius!=0.) or np.any(distance!=0.)):
+            raise PlanRejected("Invalid strict bore candidate")
+        exact=[]
+        for i,joints in enumerate(q):
+            stop()
+            xyz,r,_,_=model.fk(joints)
+            if (np.linalg.norm(xyz-poses[i,:3])>1e-5
+                    or np.linalg.norm(r[:,2]-rotation[i,:,2])>1e-4
+                    or abs(axial_roll_deg(original[i],r))>roll_limit+1e-6):
+                raise PlanRejected(f"Strict bore waypoint {targets[i].row_index}: original TCP/axis/roll rejected")
+            exact.append([*xyz,*Rotation.from_matrix(r).as_quat()])
+        candidate_validator(q,np.asarray(exact),zero,zero)
+    deadline=time.monotonic()+projection_budget
+    projections=[]
+    solve=getattr(model,"solve",None)
+    if callable(solve):
+        from scipy.ndimage import gaussian_filter1d
+        uniform=np.linspace(0.,arc[-1],n)
+        # Process a few whole-arc references rather than selecting each row's
+        # independently nearest branch or smoothing across a missing source.
+        for seed in initials:
+            for width in (2.,5.):
+                stop()
+                if time.monotonic()>=deadline:break
+                sampled=np.column_stack([np.interp(uniform,arc,seed[:,j]) for j in range(7)])
+                smoothed=gaussian_filter1d(sampled,width,axis=0,mode="nearest")
+                reference=np.column_stack([np.interp(arc,uniform,smoothed[:,j]) for j in range(7)])
+                q=[]
+                for i in range(n):
+                    stop()
+                    if time.monotonic()>=deadline:break
+                    try:
+                        item=solve(poses[i,:3],rotation[i],
+                                   np.clip(reference[i],model.lower,model.upper),regularization=1e-6)
+                    except (ValueError,np.linalg.LinAlgError):
+                        break
+                    if item is None:break
+                    q.append(item[0])
+                if len(q)!=n:continue
+                q=np.asarray(q,float)
+                try:
+                    check(q,None,zero,zero)
+                    log("Strict bore: projected smooth branch certified")
+                    return q
+                except (PlanRejected,TimeoutError) as exc:
+                    errors.append(f"projected branch: {exc}")
+                    log(errors[-1])
+                    projections.append(q)
+    # Rank initializers by physical joint motion at the requested speed; use
+    # the best as a numerical proposal, not as a substitute for validation.
+    dt=np.diff(arc)/speed
+    def score(q):
+        v=np.diff(q,axis=0)/dt[:,None]
+        a=np.diff(v,axis=0)/(.5*(dt[:-1]+dt[1:]))[:,None]
+        return max(np.max(abs(v)/velocity),np.max(abs(a)/acceleration))
+    from Integrated_Painting import optimize_integrated_hole
+    best=min([*initials,*projections],key=score)
+    log("Strict bore: coupled exact-axis and actual FK-dependent timing recovery")
+    try:
+        q,_,_=optimize_integrated_hole(model,targets,poses,best,velocity,acceleration,
+            speed,roll_limit,zero,stop=stop,budget=integrated_budget,log=log,
+            candidate_validator=check,strict_bore=True)
+        return q
+    except (PlanRejected,TimeoutError) as exc:
+        errors.append(str(exc))
+    raise PlanRejected("Strict bore recovery not certified: "+"; ".join(errors))
+
+
 def _recover_hole(model, poses, seed, integrated_seed, acceleration, speed,
                   allowance, roll_limit, branch_start, fit, integrated,
                   candidate_validator, stop, log, errors):

@@ -63,7 +63,8 @@ def chord_chain_rule(derivatives, length_jacobian):
 
 def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration,
                              speed, roll_limit, allowance, *, stop=lambda:None,
-                             budget=20., log=lambda _:None, candidate_validator=None):
+                             budget=20., log=lambda _:None, candidate_validator=None,
+                             strict_bore=False):
     """Optimize q and its FK-dependent retiming, without changing cruise speed."""
     p=np.asarray(poses,float)
     q0=np.asarray(seed,float)
@@ -81,11 +82,13 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
            for x in (velocity,acceleration)):
         raise PlanRejected("Invalid dynamic limits")
+    if strict_bore and np.any(allowance!=0.):
+        raise PlanRejected("Strict bore recovery cannot round TCP corners")
     original=np.array([Rotation.from_quat([x.qx,x.qy,x.qz,x.qw]).as_matrix() for x in targets])
     axes=Rotation.from_quat(p[:,3:]).as_matrix()[:,:,2]
     radius=np.maximum(1e-5,allowance)
     safe_radius=radius*.8
-    dense_corridor=speed>STANDARD_PAINT_SPEED_M_S
+    dense_corridor=strict_bore or speed>STANDARD_PAINT_SPEED_M_S
     fractions=np.array([.2,.4,.6,.8])
     if dense_corridor:
         arc_target=((1-fractions[None,:,None])*p[:-1,None,:3]+
@@ -130,11 +133,12 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     # Stronger geometry penalties on subsequent passes; warm-start the actual
     # coupled solver, rather than discarding the improved dynamic solution.
     current=q0.ravel()
-    # Retain feasible endpoint configurations exactly. The remaining
-    # interior joints and all FK-dependent timing knots remain variables.
+    # Legacy hole mode retains feasible endpoint configurations exactly.
+    # Strict bores may change redundant endpoint joints while retaining their
+    # exact TCP and axis; the independent live approach is then revalidated.
     free=np.ones(n*7,dtype=bool)
     for i in (0,n-1):
-        if endpoint_ok(i,q0[i]):
+        if not strict_bore and endpoint_ok(i,q0[i]):
             free[i*7:(i+1)*7]=False
     def expand(x):
         full=q0.ravel().copy()

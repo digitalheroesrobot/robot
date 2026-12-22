@@ -334,6 +334,45 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                         return candidate,candidate[3],None
                     except (PlanRejected,TimeoutError) as exc:
                         node.get_logger().info(f"[FIXED X DYNAMICS] Integrated surface rejected: {exc}")
+        # Internal bores explicitly forbid changed TCP/tilt. They do not
+        # qualify for the legacy HOLE rounding fallback. Try an exact axial
+        # branch/timing search before the general soft-pose spline optimizer.
+        strict_bore=bool(targets) and all(
+            t.row_index in getattr(node,"fixed_x_internal_rows",set())
+            and t.row_index not in constraints for t in targets)
+        if strict_bore:
+            from Painting_Dynamics import recover_strict_bore
+            accepted={}
+            corridor=hole_sample_validator(reference,np.zeros(len(reference)))
+            def bore_preflight(q,poses,distance,radius):
+                def geometry_check(plan):
+                    validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
+                        maximum_speed=speed*1.05,sample_validator=corridor)
+                plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
+                    minimum_speed=None,geometry_check=geometry_check,
+                    short_stroke=len(poses)<=3,spray_off_leads=True,
+                    fixed_adaptive_speed=_adaptive_enabled(node))
+                if plan is None:raise PlanRejected("Empty strict bore timing")
+                geometry_check(plan)
+                selected=[replace(t,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
+                          for t,p in zip(targets,poses)]
+                candidate=node.sampled_axial_stroke(start,selected,
+                    [(x,0.,0.,0.) for x in q],source_knots=True)
+                if candidate is None:
+                    raise PlanRejected("Strict bore live approach or geometry rejected")
+                candidate=(*candidate[:3],"BORE_DYNAMICS_COMPLETE",selected)
+                certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),
+                        limits,speed,corridor)
+                accepted["candidate"]=candidate
+            try:
+                recover_strict_bore(model,targets,reference,
+                    [seeds]+([alternate_seed] if alternate_seed is not None else []),
+                    v,a,speed,node.args.orientation_limit_deg,bore_preflight,node.check_stop,
+                    log=lambda msg:node.get_logger().info(f"[FIXED X BORE] {msg}"))
+                candidate=accepted["candidate"]
+                return candidate,candidate[3],None
+            except (PlanRejected,TimeoutError) as exc:
+                node.get_logger().info(f"[FIXED X BORE] {exc}; using existing optimizer")
         chosen={}
         def numerical_preflight(q,poses,distance,radius):
             def geometry_check(candidate):

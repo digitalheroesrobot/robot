@@ -374,6 +374,101 @@ class DynamicsTests(unittest.TestCase):
         self.assertTrue(any("endpoint 260: strict axial IK seed restored" in m for m in messages))
         self.assertEqual(seed[0,0],.0006692)
 
+    def test_strict_bore_recovery_smooths_spikes_without_moving_tcp(self):
+        from Painting_Dynamics import recover_strict_bore
+        class BoreModel(LinearModel):
+            def solve(self,p,r,seed,**kwargs):
+                q=seed.copy()
+                q[:3]=p
+                return q,0.,0.,0.
+        model=BoreModel()
+        x=np.linspace(0.,.1,21)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        seed[:,6]=.7*(-1.)**np.arange(len(x))
+        v=np.full(7,5.);a=np.full(7,10.)
+        with self.assertRaises(PlanRejected):
+            retime(seed,model,v,a,paint_speed=.05)
+        checked=[]
+        def check(q,p,d,r):
+            self.assertTrue(np.all(r==0.) and np.all(d==0.))
+            np.testing.assert_allclose(p,poses,atol=1e-10)
+            plan=retime(q,model,v,a,paint_speed=.05)
+            validate_paint_geometry(plan,model,p,list(validation_samples(plan)),
+                                    sample_validator=hole_sample_validator(poses,r),
+                                    maximum_speed=.0525)
+            checked.append(plan)
+        q=recover_strict_bore(model,targets,poses,[seed],v,a,.05,180,check)
+        self.assertTrue(checked)
+        self.assertLess(np.max(abs(np.diff(q[:,6]))),.2)
+        self.assertEqual(checked[-1]["cruise_speed"],.05)
+
+    def test_strict_bore_requires_live_candidate_acceptance_and_exact_tcp(self):
+        from Painting_Dynamics import recover_strict_bore
+        class BoreModel(LinearModel):
+            def solve(self,p,r,seed,**kwargs):
+                q=seed.copy()
+                q[:3]=p
+                q[0]+=.001 # cannot grant a hole-only corner allowance
+                return q,0.,0.,0.
+        x=np.linspace(0.,.1,8)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        targets=[SimpleNamespace(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p)))
+                 for i,p in enumerate(poses)]
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        with patch("Integrated_Painting.optimize_integrated_hole",side_effect=PlanRejected("collision")) as integrated:
+            with self.assertRaisesRegex(PlanRejected,"not certified"):
+                recover_strict_bore(BoreModel(),targets,poses,[seed],np.ones(7),np.ones(7),
+                    .05,180,lambda *a:self.fail("Off-axis proposal reached certification"))
+            self.assertTrue(integrated.call_args.kwargs["strict_bore"])
+            self.assertTrue(np.all(integrated.call_args.args[8]==0.))
+        from Integrated_Painting import optimize_integrated_hole
+        radius=np.zeros(len(x));radius[3]=.001
+        with self.assertRaisesRegex(PlanRejected,"cannot round"):
+            optimize_integrated_hole(BoreModel(),targets,poses,seed,np.ones(7),np.ones(7),
+                .05,180,radius,strict_bore=True,candidate_validator=lambda *a:None)
+
+    def test_at2_internal_bore_dispatches_recovery_and_live_certificate(self):
+        from dataclasses import make_dataclass
+        from unittest.mock import Mock
+        from Fixed_X_Dynamics import _certify_at_speed
+        class BoreModel(LinearModel):
+            def solve(self,p,r,seed,**kwargs):
+                q=seed.copy()
+                q[:3]=p
+                return q,0.,0.,0.
+        target_type=make_dataclass("Target",[(k,float) for k in "row_index x y z qx qy qz qw".split()])
+        model=BoreModel()
+        x=np.linspace(0.,.1,21)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        targets=[target_type(i,*p) for i,p in enumerate(poses)]
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        seed[:,6]=.7*(-1.)**np.arange(len(x))
+        limits=(model,np.full(7,5.),np.full(7,10.),np.full(7,np.inf))
+        result=(None,[],[0.]*len(x),"FAST")
+        node=SimpleNamespace(args=SimpleNamespace(fixed_x_paint_speed_mm_s=50.,
+            fixed_x_max_tilt_deg=45.,orientation_limit_deg=180.),
+            fixed_x_internal_rows=set(range(len(x))),alternative_constraints={},
+            check_stop=lambda:None,get_logger=lambda:SimpleNamespace(info=lambda _:None),
+            _fixed_x_live_limits=limits,sampled_axial_stroke=Mock(return_value=result))
+        section={"poses":poses,"segments":[{"positions":seed}]}
+        with patch("Fixed_X_Dynamics.capture_section",return_value=section), \
+             patch("Fixed_X_Dynamics.source_seeds",return_value=seed), \
+             patch("Fixed_X_Dynamics.certify",side_effect=[PlanRejected("joint spike"),None]) as certify, \
+             patch("Fixed_X_Dynamics.optimize_configurations") as fallback:
+            checked,method,error=_certify_at_speed(node,None,targets,result)
+        self.assertIsNone(error)
+        self.assertEqual(method,"BORE_DYNAMICS_COMPLETE")
+        fallback.assert_not_called()
+        self.assertEqual(certify.call_count,2)
+        self.assertEqual(certify.call_args.args[3],limits)
+        self.assertEqual(certify.call_args.args[4],.05)
+        self.assertTrue(callable(certify.call_args.args[5]))
+        self.assertEqual(len(checked[4]),len(targets))
+        np.testing.assert_allclose([[p.x,p.y,p.z] for p in checked[4]],poses[:,:3],atol=1e-10)
+
     def test_integrated_cannot_bypass_independent_validation(self):
         from Integrated_Painting import optimize_integrated_hole
         with self.assertRaisesRegex(PlanRejected,"independent certification"):
