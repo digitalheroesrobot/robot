@@ -28,23 +28,36 @@ class ViewPane(QFrame):
         self.title_label.setObjectName("ViewTitle")
         bar.addWidget(self.title_label)
         bar.addStretch()
-        self.retry_button = QPushButton("RETRY")
-        self.retry_button.setObjectName("ExpandButton")
-        self.retry_button.setFixedSize(118, 40)
-        self.retry_button.hide()
-        bar.addWidget(self.retry_button)
         self.expand_button = QPushButton("EXPAND")
         self.expand_button.setObjectName("ExpandButton")
         self.expand_button.setFixedSize(118, 40)
         bar.addWidget(self.expand_button)
         layout.addLayout(bar)
+
+        self.content = QWidget()
+        content_layout = QVBoxLayout(self.content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
         self.view = QLabel(placeholder)
         self.view.setObjectName("ViewPlaceholder")
         self.view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.view.setWordWrap(True)
         self.view.setMargin(22)
         self.view.setMinimumWidth(0)
-        layout.addWidget(self.view, 1)
+        content_layout.addWidget(self.view, 1)
+
+        retry_row = QHBoxLayout()
+        retry_row.addStretch(1)
+        self.retry_button = QPushButton("RETRY")
+        self.retry_button.setObjectName("ExpandButton")
+        self.retry_button.setFixedSize(220, 76)
+        self.retry_button.hide()
+        retry_row.addWidget(self.retry_button)
+        retry_row.addStretch(1)
+        self.retry_container = QWidget()
+        self.retry_container.setLayout(retry_row)
+        content_layout.addWidget(self.retry_container, 1)
+        layout.addWidget(self.content, 1)
 
 
 class OperatorHMI(QMainWindow):
@@ -447,7 +460,8 @@ class OperatorHMI(QMainWindow):
         widget = getattr(self, "_environment_widget", None)
         if widget is not None:
             widget.setVisible(bool(show_rviz))
-        self.trajectory_pane.view.setVisible(not show_rviz)
+        self.trajectory_pane.view.setVisible(not show_rviz and not retry)
+        self.trajectory_pane.retry_container.setVisible(bool(retry) and not show_rviz)
 
     def _refresh_start_enabled(self):
         if hasattr(self, "start_button"):
