@@ -23,6 +23,7 @@ def main():
         #Clock { color:#56D9F2; font-family:monospace; font-size:36px; font-weight:800; padding:0 14px; }
         #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
         #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
+        #ProductThumbnail { color:#AFC2CD; background:#07121A; border:1px solid #286071; border-radius:4px; }
         #Menu { background:#0B1118; }
         #MenuButton { color:#AFC2CD; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:13px; font-weight:800; padding:5px 1px 8px 1px; text-align:center; }
         #MenuButton:checked { color:#55E6D2; background:#10202A; border:0; border-left:4px solid #36D9D0; }
