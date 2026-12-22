@@ -700,7 +700,8 @@ class MainWindow(QMainWindow):
     def _export_analysis_route_csv(self, *, offer_revalidation=True):
         """Export the current route even when analysis is unavailable or incomplete."""
         from core.standard_drafts import has_standard_drafts
-        if has_standard_drafts(getattr(self.viewer,"_interactive_spray_records",[])):
+        if has_standard_drafts(getattr(self.viewer,"_interactive_spray_records",[])) or any(
+                "_atx_sparse_control_id" in r for r in getattr(self.viewer,"_interactive_spray_records",[])):
             return self._export_current_route_csv("Standard control-point preview only. Finish Spray Path to materialize the full trajectory.")
         from core.confirmed_world_x import FIELD
         if any(FIELD in r for r in getattr(self.viewer,"_interactive_spray_records",[])):
@@ -2186,12 +2187,6 @@ class MainWindow(QMainWindow):
         self.atx_load_button.clicked.connect(self._load_atx_result)
         self.atx_load_button.hide()
         action_layout.addWidget(self.atx_load_button)
-        self.atx_speed_button=QPushButton("ATX ADAPTIVE PAINTING SPEED")
-        self.atx_speed_button.setObjectName("SecondaryButton")
-        self.atx_speed_button.setToolTip("Use the last ATX group windows to search and certify a moving-conveyor schedule.")
-        self.atx_speed_button.clicked.connect(self._plan_atx_adaptive_speed)
-        self.atx_speed_button.hide()
-        action_layout.addWidget(self.atx_speed_button)
         self.conveyor_overlay_button = QPushButton("SHOW GENERATED WAYPOINTS")
         self.conveyor_overlay_button.setObjectName("SecondaryButton")
         self.conveyor_overlay_button.clicked.connect(self._toggle_conveyor_waypoints)
@@ -3936,10 +3931,6 @@ class MainWindow(QMainWindow):
         self.atx_load_button.setVisible(route_page and self.selected_robot=="robot1")
         self.atx_load_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
-        self.atx_speed_button.setVisible(route_page and self.selected_robot=="robot1")
-        self.atx_speed_button.setEnabled(route_page and self.selected_robot=="robot1"
-            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY)
-            and getattr(self,"_atx_catalogue_context",None) is not None)
         self.conveyor_overlay_button.setVisible(route_page and self.selected_robot=="robot1"
             and getattr(self,"_conveyor_overlay_result",None) is not None)
         self.conveyor_overlay_button.setEnabled(not self._operation_running)
@@ -5395,7 +5386,7 @@ class MainWindow(QMainWindow):
             getattr(self.viewer, "_interactive_spray_records", []) or []
         )
         from core.standard_drafts import has_standard_drafts
-        if has_standard_drafts(records):
+        if has_standard_drafts(records) or any("_atx_sparse_control_id" in r for r in records):
             QMessageBox.warning(self,"Analyse trajectory","Finish Spray Path before analysing standard control waypoints.")
             return
         if len(records) < 2:
@@ -6459,7 +6450,6 @@ class MainWindow(QMainWindow):
             self._conveyor_native_progress.stage.setText("Preparing sparse CAD poses…" if pose_x else "Preparing surface coverage and time-window candidates…")
             self._conveyor_native_progress.show()
             if pose_x:
-                self._atx_pending_geometry=(labels.copy(),allowed.copy())
                 from core.trajectory_x_pose import generate_and_scan
                 worker=OperationWorker(generate_and_scan,vertices,faces,labels,allowed,selected,profile,
                     float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
@@ -6600,21 +6590,19 @@ class MainWindow(QMainWindow):
             return
         try:
             if result.get("status")=="ATX_POSE_FEASIBILITY_ONLY":
-                self._atx_catalogue_context=(result,self._conveyor_native_snapshot,self._atx_pending_geometry)
-                self._refresh_workflow_ui()
-                # Start only after the scan/load worker has finished and released its slot.
-                self._atx_prepare_pending=True
-                return
-            if result.get("status")=="ATX_PREPARED_GROUPS":
+                from core.atx_route_draft import select_sampled_groups
                 from ui.trajectory_x_report import ATXPoseReport
-                catalogue=self._atx_catalogue_context[0]
-                dialog=ATXPoseReport(vertices,faces,product,camera,catalogue,self,prepared=result)
+                selection=select_sampled_groups(result)
+                dialog=ATXPoseReport(vertices,faces,product,camera,result,self,prepared=selection)
                 dialog.exec()
                 if dialog.selected_routes:
-                    self._save_atx_groups(dialog.selected_routes,product,finish=dialog.finish_requested)
-                return
-            if result.get("status")=="ATX_ADAPTIVE_SIMULATION_PASSED":
-                self._show_atx_adaptive_report(result)
+                    from core.atx_catalogue import context_signature
+                    labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+                    allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+                    signature=context_signature(vertices,faces,labels,allowed,profile,
+                        float(robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(robot_settings))
+                    self._save_atx_groups(dialog.selected_routes,product,signature,
+                                          finish=dialog.finish_requested)
                 return
             from ui.conveyor_native_dialog import ConveyorNativeReport
             if result.get("coverage_version") in ("HYBRID_V1","DYNAMIC_V1","ZONE_V2"):
@@ -6661,7 +6649,6 @@ class MainWindow(QMainWindow):
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
             self._conveyor_native_snapshot=(self.current_mesh,vertices,faces,product,camera,
                 copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
-            self._atx_pending_geometry=(labels.copy(),allowed.copy())
             self._conveyor_native_stop=threading.Event()
             self._start_operation_ui("LOAD ATX RESULT")
             self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
@@ -6681,106 +6668,9 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
 
-    def _plan_atx_adaptive_speed(self, *, prepare_groups=False):
-        if (self._operation_running or self.selected_robot!="robot1"
-                or self.active_stage!=STAGE_SPRAY_TRAJECTORY or self.current_mesh is None):
-            return
-        context=getattr(self,"_atx_catalogue_context",None)
-        if context is None:
-            QMessageBox.warning(self,"ATX adaptive speed","Run Analyse Trajectory X or load a saved ATX JSON first."); return
-        try:
-            from core.atx_adaptive_speed import run_adaptive
-            from ui.standard_waypoints_dialog import StandardProgressDialog
-            from ui.world_robot_settings import _pose_matrix,workspace_motion_settings
-            catalogue,snapshot,geometry=context
-            mesh,vertices,faces,product,camera,world_settings,robot_settings,profile=snapshot
-            labels,allowed=geometry
-            motion=workspace_motion_settings(self.world_robot_settings)
-            current_profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
-            footprint=_calculate_spray_footprint(current_profile,float(current_profile["standoff_mm"]))
-            current_profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
-            current_labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-            current_allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(current_labels>=0)
-            robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
-            current_product=self._product_world_transform_m()
-            comparison=current_product.copy()
-            comparison[0,3]=product[0,3]
-            if (mesh is not self.current_mesh or not np.array_equal(labels,current_labels)
-                    or not np.array_equal(allowed,current_allowed)
-                    or not np.allclose(vertices,np.asarray(mesh.vertices,float)*float(MM_PER_UNIT[self.coordinate_unit]))
-                    or not np.array_equal(faces,np.asarray(mesh.faces,int))
-                    or not np.allclose(product,comparison,atol=1e-9,rtol=0)
-                    or not np.allclose(robot,catalogue["robot_world_transform"],atol=1e-9,rtol=0)
-                    or current_profile!=profile or self.robot_settings["waypoint_spacing_mm"]!=robot_settings["waypoint_spacing_mm"]
-                    or fixed_x_tilt_limit(self.robot_settings)!=fixed_x_tilt_limit(robot_settings)
-                    or any(motion[k]!=workspace_motion_settings(world_settings)[k] for k in
-                           ("workspace_x_min_m","workspace_x_max_m","workspace_x_resolution_mm"))):
-                raise ValueError("ATX geometry, pose, workspace or spray settings changed. Rerun ATX first.")
-            if not catalogue.get("surface_methods"):
-                raise ValueError("Rerun ATX to capture original surface methods.")
-            if motion["workspace_conveyor_speed_mm_s"]<=0:
-                raise ValueError("Positive conveyor speed required.")
-            product=current_product
-            tuning=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
-            settings=dict(conveyor=motion["workspace_conveyor_speed_mm_s"]/1000.,
-                current_x=float(product[0,3]),axis=(robot[:3,:3].T@np.array([1.,0.,0.])).tolist(),
-                x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
-                resolution=motion["workspace_x_resolution_mm"]/1000.,
-                min_speed=float(self.robot_settings["at2_min_paint_speed_mm_s"])/1000.,
-                max_speed=float(self.robot_settings["at2_max_paint_speed_mm_s"])/1000.,
-                nominal_mm=float(profile["standoff_mm"]),tilt_deg=fixed_x_tilt_limit(self.robot_settings),
-                velocity_scale=float(tuning.value("painting_motion/velocity_scale",1.)),
-                acceleration_scale=float(tuning.value("painting_motion/acceleration_scale",.8)))
-            if not .05<=settings["min_speed"]<=settings["max_speed"]<=.3:
-                raise ValueError("Approved painting speed range must be inside 50–300 mm/s.")
-            if not prepare_groups and QMessageBox.question(self,"ATX adaptive speed",
-                "Use ATX sampled windows and search painting speeds and transfers. If a group never reaches 100%, "
-                "only independently validated contiguous portions may be scheduled; uncovered poses will be reported. "
-                "The verified idle simulation scene is temporarily updated and restored. No robot/conveyor motion. "
-                "The output is a diagnostic timed CSV, not a controller-ready plan. Continue?",
-                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
-                return
-            self._conveyor_native_snapshot=(mesh,vertices,faces,product,camera,
-                copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
-            self._conveyor_native_stop=threading.Event()
-            if prepare_groups:
-                from core.atx_route_draft import prepare_groups as prepare_all_groups
-                self._start_operation_ui("PREPARE ATX SPRAY GROUPS")
-                self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
-                self._conveyor_native_progress.setWindowTitle("Preparing ATX spray groups")
-                self._conveyor_native_progress.show()
-                worker=OperationWorker(prepare_all_groups,catalogue,vertices,faces,labels,allowed,profile,
-                    float(self.robot_settings["waypoint_spacing_mm"]),settings["tilt_deg"],
-                    settings["conveyor"],settings["min_speed"]*1000.,settings["max_speed"]*1000.,
-                    self._conveyor_native_stop,progress_callback=lambda line:self._worker.progress.emit(line))
-                worker.progress.connect(self._conveyor_native_progress.update_progress)
-                worker.succeeded.connect(self._conveyor_native_completed)
-                worker.failed.connect(self._conveyor_native_failed)
-                worker.finished.connect(self._on_worker_thread_finished)
-                self._worker=worker
-                worker.start()
-                return
-            self._start_operation_ui("ATX ADAPTIVE PAINTING SPEED")
-            self._conveyor_native_progress=StandardProgressDialog(self._cancel_conveyor_native_waypoints,self)
-            self._conveyor_native_progress.setWindowTitle("Robot 1 — ATX adaptive speed")
-            self._conveyor_native_progress.stage.setText("Verifying live model, motion limits and collision services…")
-            self._conveyor_native_progress.show()
-            worker=OperationWorker(run_adaptive,catalogue,vertices,faces,labels,allowed,profile,
-                float(self.robot_settings["waypoint_spacing_mm"]),product,robot,settings,self._conveyor_native_stop,
-                directory=self.project_root.parent/"reachability",
-                progress_callback=lambda line:self._worker.progress.emit(line))
-            worker.progress.connect(self._conveyor_native_progress.update_progress)
-            worker.succeeded.connect(self._conveyor_native_completed)
-            worker.failed.connect(self._conveyor_native_failed)
-            worker.finished.connect(self._on_worker_thread_finished)
-            self._conveyor_native_pending_worker=worker
-            self.runtime_recovery_requested.emit("dynamic_waypoints")
-        except Exception as exc:
-            self._conveyor_native_failed(str(exc))
-
-    def _save_atx_groups(self,results,product,*,finish=False):
+    def _save_atx_groups(self,results,product,signature,*,finish=False):
         """Commit sparse ATX controls to the normal route recording workflow."""
-        from core.atx_route_draft import draft_records
+        from core.atx_route_draft import sparse_group_records
         from core.trajectory_csv_import import append_route_records
         from ui.world_robot_settings import _pose_record
         if (getattr(self.viewer,"_interactive_pending_spray_strokes",[])
@@ -6791,13 +6681,13 @@ class MainWindow(QMainWindow):
         target[0,3]=min(r["start_x_m"] for r in results)
         factor=float(MM_PER_UNIT[self.coordinate_unit])
         actor=self.viewer.get_product_transform().copy()
-        drafts=[draft_records(r,factor,actor,float(self.robot_settings["waypoint_spacing_mm"]))
+        drafts=[sparse_group_records(r,factor,actor,float(self.robot_settings["painting_speed_mm_s"]),signature)
                 for r in results]
         if not self.viewer._interactive_spray_active:self._start_interactive_spray_path(resume_existing=True)
         if not self.viewer._interactive_spray_active:raise ValueError("Route recording could not be initialized.")
         merged=list(self.viewer._interactive_spray_records)
         existing={int(r["surface_group_id"]) for r in merged
-                  if "_atx_target_speed_mm_s" in r and "surface_group_id" in r}
+                  if ("_atx_target_speed_mm_s" in r or "_atx_sparse_control_id" in r) and "surface_group_id" in r}
         if existing.intersection(r["group"] for r in results):
             raise ValueError("An ATX source group is already saved. Remove it before saving a replacement.")
         for records in drafts:
@@ -6823,52 +6713,6 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
             f"X={target[0,3]:.6f} m · FINISH SPRAY PATH",15000)
         if finish:self._finish_interactive_spray_path()
-
-    def _show_atx_adaptive_report(self,result):
-        from core.trajectory_4 import save_at4_csv
-        partial=result.get("partial",False)
-        lines=["PARTIAL COVERAGE — validated scheduled strokes only; NOT controller-ready." if partial
-               else "Complete sampled moving-scene preflight; NOT controller-ready.",
-               f"Initial World X: {result['initial_x_m']:.6f} m (set before forward conveyor run)."]
-        if "planned_pose_count" in result:
-            lines.append(f"Saved ATX poses included: {result['planned_pose_count']}/{result['total_pose_count']} (not coating area coverage).")
-            for g in result["group_coverage"]:
-                lines.append(f"Group {g['group']}: {g['planned']}/{g['total']} sparse poses planned; uncovered IDs: "
-                             +(", ".join(str(i) for i in g["uncovered_pose_ids"]) or "none"))
-        for p in result["phases"]:
-            span=f"X={p['start_x_m']:.6f}–{p['end_x_m']:.6f} m; {p['end_s']-p['start_s']:.3f}s"
-            if p["phase"]=="PAINT":
-                lines.append(f"Group {p['group']} stroke {p['stroke']}: {span}; length {p['length_mm']:.2f} mm; "
-                    f"cruise {p['target_mm_s']:.2f} mm/s; average {p['average_mm_s']:.2f} mm/s")
-            else:
-                lines.append("Spray OFF transfer: "+span)
-        dialog=QDialog(self); dialog.setWindowTitle("ATX adaptive painting plan — simulation result")
-        dialog.resize(920,540); layout=QVBoxLayout(dialog)
-        report=QPlainTextEdit(); report.setReadOnly(True); report.setPlainText("\n".join(lines)); layout.addWidget(report)
-        def export():
-            path,_=QFileDialog.getSaveFileName(dialog,"Export validated analysis CSV",
-                "robot1_atx_adaptive_partial_analysis.csv" if partial else "robot1_atx_adaptive_analysis.csv","CSV (*.csv)")
-            if not path:return
-            try:
-                if not path.lower().endswith(".csv"):path+=".csv"
-                save_at4_csv(path,result["csv"])
-                QMessageBox.information(dialog,"ATX adaptive speed",
-                    "Partial diagnostic CSV saved; uncovered poses are excluded. Not controller-ready." if partial
-                    else "Diagnostic CSV saved; not controller-ready.")
-            except Exception as exc:QMessageBox.warning(dialog,"ATX export",str(exc))
-        button=QPushButton("Export partial timed analysis CSV" if partial else "Export timed analysis CSV")
-        button.clicked.connect(export); layout.addWidget(button)
-        def export_coverage():
-            path,_=QFileDialog.getSaveFileName(dialog,"Export ATX coverage report","robot1_atx_adaptive_coverage.json","JSON (*.json)")
-            if not path:return
-            try:
-                if not path.lower().endswith(".json"):path+=".json"
-                with open(path,"w",encoding="utf-8") as f:
-                    json.dump({k:v for k,v in result.items() if k!="csv"},f,indent=2,allow_nan=False)
-            except Exception as exc:QMessageBox.warning(dialog,"ATX export",str(exc))
-        coverage=QPushButton("Export coverage report JSON"); coverage.clicked.connect(export_coverage); layout.addWidget(coverage)
-        close=QPushButton("Close"); close.clicked.connect(dialog.accept); layout.addWidget(close)
-        dialog.exec()
 
     def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""
@@ -8019,6 +7863,24 @@ class MainWindow(QMainWindow):
         error=None
         try:
             QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+            records=self.viewer._interactive_spray_records
+            if any("_atx_sparse_control_id" in r for r in records):
+                from core.atx_route_draft import finish_sparse_groups
+                from ui.world_robot_settings import workspace_motion_settings
+                factor=float(MM_PER_UNIT[self.coordinate_unit])
+                profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+                footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
+                profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
+                labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+                allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+                motion=workspace_motion_settings(self.world_robot_settings)
+                self.viewer._interactive_spray_records=finish_sparse_groups(records,
+                    np.asarray(self.current_mesh.vertices,float)*factor,np.asarray(self.current_mesh.faces,int),
+                    labels,allowed,profile,float(self.robot_settings["waypoint_spacing_mm"]),
+                    fixed_x_tilt_limit(self.robot_settings),factor,self.viewer.get_product_transform(),
+                    motion["workspace_conveyor_speed_mm_s"]/1000.,
+                    float(self.robot_settings["at2_min_paint_speed_mm_s"]),
+                    float(self.robot_settings["at2_max_paint_speed_mm_s"]))
             result = self.viewer.finish_interactive_spray_path()
         except Exception as exc:
             error=str(exc)
@@ -8413,9 +8275,7 @@ class MainWindow(QMainWindow):
 
     def _on_worker_thread_finished(self):
         self._worker = None
-        if getattr(self,"_atx_prepare_pending",False):
-            self._atx_prepare_pending=False
-            QTimer.singleShot(0,lambda:self._plan_atx_adaptive_speed(prepare_groups=True))
+
 
     # ========================================================
     # SHUTDOWN

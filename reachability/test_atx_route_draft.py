@@ -85,38 +85,42 @@ class RankDraftTests(unittest.TestCase):
         self.assertEqual(calls[0]["fixed_x_min_paint_speed_mm_s"],out["speed_mm_s"])
         self.assertIsNone(report["groups"][0]["selected_x_m"])
 
-    def test_automatic_groups_preserve_partial_failures_and_timing(self):
+    def test_top_common_window_is_sparse_until_finish(self):
         from unittest.mock import patch
-        from threading import Event
-        from core.atx_route_draft import prepare_groups
-        from core.trajectory_csv_import import append_route_records
-        r=fixture();route=rank_group(r["groups"],r["catalogue"],1,.03,50.,300.)
-        other=dict(route,group=2,start_x_m=.6,end_x_m=.695)
-        catalogue=dict(poses=[],selected_group_ids=[3,2,1])
-        def recover(*args,**kwargs):
-            gid=args[8]
-            if gid==3:raise ValueError("No common window")
-            return other if gid==2 else route
-        with patch("core.atx_route_draft.prepare_ranked_group",side_effect=recover) as mock:
-            batch=prepare_groups(catalogue,None,None,None,None,None,5.,45.,.03,50.,300.,Event(),
-                                 progress_callback=lambda _:None)
-        self.assertEqual(mock.call_count,3)
-        self.assertEqual([g["group"] for g in batch["groups"]],[1,2])
-        self.assertEqual(batch["failed_groups"],[dict(group=3,reason="No common window")])
-        merged=[]
-        for g in batch["groups"]:
-            merged=append_route_records(merged,draft_records(g,1.,np.eye(4),5.),gap_s=.01)
-        dense=expand_standard_drafts(merged,1.,np.eye(4),5.)
-        self.assertEqual(set(row["group_id"] for row in dense),{1,2})
-        for gid,x in ((1,.405),(2,.6)):
-            rows=[row for row in dense if row["group_id"]==gid]
-            self.assertTrue(all(row["spray_on"] for row in rows))
-            self.assertEqual(confirmed_x(rows,.8),x)
-            self.assertEqual(group_speed(rows,50.,300.),route["speed_mm_s"])
-        stop=Event();stop.set()
-        with self.assertRaises(RuntimeError):
-            prepare_groups(catalogue,None,None,None,None,None,5.,45.,.03,50.,300.,stop,
-                           progress_callback=lambda _:None)
+        from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups
+        from core.atx_catalogue import context_signature
+        from test_atx_anchor_recovery import fixture as mesh_fixture
+        c,mesh=mesh_fixture()
+        profile=dict(standoff_mm=50.,spray_cone_angle_deg=50.,overlap_percent=50.)
+        signature=context_signature(*mesh,profile,5.,45.)
+        selected=select_sampled_groups(c)["groups"][0]
+        self.assertEqual(selected["covered_pose_ids"],[1,2,3,4])
+        self.assertEqual((selected["start_x_m"],selected["end_x_m"]),(.405,.5))
+        sparse=sparse_group_records(selected,1.,np.eye(4),150.,signature)
+        self.assertEqual(len(sparse),4)
+        self.assertFalse(has_standard_drafts(sparse))
+        self.assertNotIn(SPEED_FIELD,sparse[0])
+        with patch("core.atx_anchor_recovery.generate",return_value=dict(strokes=[],rejected={})):
+            dense=finish_sparse_groups(sparse,*mesh,profile,5.,45.,1.,np.eye(4),.03,50.,300.)
+        self.assertGreater(len(dense),len(sparse))
+        self.assertEqual(confirmed_x(dense,.8),.405)
+        self.assertTrue(all(r["spray_on"] for r in dense))
+        self.assertEqual(set(r["group_id"] for r in dense),{1})
+        self.assertGreaterEqual(group_speed(dense,50.,300.),50.)
+        self.assertTrue(all("_atx_sparse_control_id" not in r for r in dense))
+        self.assertEqual(len(sparse),4)
+        self.assertRaises(ValueError,finish_sparse_groups,sparse[1:],*mesh,profile,5.,45.,1.,np.eye(4),.03,50.,300.)
+
+    def test_window_intersection_does_not_mix_different_controls(self):
+        from core.atx_route_draft import select_sampled_groups
+        from test_atx_anchor_recovery import fixture as mesh_fixture
+        c,_=mesh_fixture()
+        for s,ids in zip(c["stations"],([0,1,2],[1,2,3],[1,2])):
+            s["solutions"]=[dict(pose_index=i) for i in ids]
+        selected=select_sampled_groups(c)["groups"][0]
+        self.assertEqual(selected["covered_pose_ids"],[2,3])
+        self.assertEqual((selected["start_x_m"],selected["end_x_m"]),(.405,.5))
+        self.assertEqual(selected["uncovered_pose_ids"],[1,4])
 
     def test_speed_is_not_silently_changed(self):
         rows=[{SPEED_FIELD:160.},{SPEED_FIELD:160.}]

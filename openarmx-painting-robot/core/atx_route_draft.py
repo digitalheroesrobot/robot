@@ -89,28 +89,6 @@ def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing
     return result
 
 
-def prepare_groups(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,conveyor,
-                   minimum,maximum,event,*,progress_callback):
-    """Prepare each selected group automatically; preserve explicit failures."""
-    ready=[]; failed=[]
-    ids=sorted(set(map(int,catalogue.get("selected_group_ids",[]))) |
-               {int(v) for v in catalogue.get("surface_groups",{}).values()} |
-               {int(p["group_id"]) for p in catalogue["poses"]})
-    for gid in ids:
-        if event.is_set():raise RuntimeError("ATX route draft cancelled")
-        progress_callback(f"[ATX GROUPS] Preparing Group {gid}")
-        try:
-            ready.append(prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,
-                         spacing,tilt,gid,conveyor,minimum,maximum,event,
-                         progress_callback=progress_callback))
-        except ValueError as exc:
-            failed.append(dict(group=gid,reason=str(exc)))
-            progress_callback(f"[ATX GROUPS] Group {gid} unavailable: {exc}")
-    if event.is_set():raise RuntimeError("ATX route draft cancelled")
-    return dict(status="ATX_PREPARED_GROUPS",groups=sorted(ready,key=lambda r:(r["start_x_m"],r["group"])),
-                failed_groups=failed)
-
-
 def draft_records(result,factor,actor,spacing):
     from core.standard_drafts import draft_route_records
     from core.confirmed_world_x import confirm_strokes
@@ -145,3 +123,165 @@ def group_speed(rows,minimum,maximum):
     if len(tagged)!=len(rows) or not all(math.isfinite(v) and minimum<=v<=maximum for v in tagged) or max(tagged)-min(tagged)>1e-9:
         raise ValueError("ATX group speed inconsistent or outside the current approved speed range.")
     return float(tagged[0])
+
+
+def select_sampled_groups(catalogue):
+    """Select the greatest common set of passed controls over adjacent X samples.
+
+    Pure catalogue arithmetic: no new IK, CAD generation, interpolation or
+    speed search. An isolated station does not establish a moving window.
+    """
+    from core.atx_group_availability import group_availability
+    grid=catalogue["world_x_m"]
+    poses=catalogue["poses"]
+    stations={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
+    ready=[]; failed=[]
+    for gid,info in group_availability(catalogue).items():
+        rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
+        sets=[stations.get(i,set())&rows for i in range(len(grid))]
+        best=None; seen=set()
+        for i in range(len(grid)-1):
+            common=frozenset(sets[i]&sets[i+1])
+            if len(common)<2 or (best and len(common)<len(best[1])):continue
+            if (i,common) in seen:continue
+            lo,hi=i,i+1
+            while lo>0 and common<=sets[lo-1]:lo-=1
+            while hi+1<len(grid) and common<=sets[hi+1]:hi+=1
+            seen.update((j,common) for j in range(lo,hi))
+            score=(len(common),grid[hi]-grid[lo],-grid[lo])
+            if best is None or score>best[0]:best=(score,common,lo,hi)
+        if best is None:
+            failed.append(dict(group=gid,reason="No two or more controls share a positive sampled X window."))
+            continue
+        _,common,lo,hi=best
+        selected=[poses[i] for i in sorted(common)]
+        all_poses=[poses[i] for i in sorted(rows)]
+        patches=sorted(int(p) for p,g in catalogue["surface_groups"].items() if int(g)==gid)
+        chosen={p["pose_id"] for p in selected}
+        ready.append(dict(group=gid,start_x_m=grid[lo],end_x_m=grid[hi],
+            total=info["total"],covered_pose_ids=sorted(chosen),poses=selected,
+            source_poses=all_poses,surface_methods={str(p):catalogue["surface_methods"][str(p)] for p in patches},
+            uncovered_pose_ids=[p["pose_id"] for p in all_poses if p["pose_id"] not in chosen],
+            uncovered_surface_ids=sorted(set(patches)-{p["surface_id"] for p in selected}),
+            surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p for a in selected),
+                                        total=sum(a["surface_id"]==p for a in all_poses)) for p in patches]))
+    return dict(groups=sorted(ready,key=lambda r:(r["start_x_m"],r["group"])),failed_groups=failed)
+
+
+def sparse_group_records(route,factor,actor,reference_speed,signature):
+    """Register just the independently passed sparse controls, not a dense guide."""
+    from core.standard_waypoints import route_records
+    from core.confirmed_world_x import confirm_strokes
+    points=[]
+    for p in route["poses"]:
+        q=np.asarray(p["quat_xyzw"],float)
+        n=-Rotation.from_quat(q).as_matrix()[:,2]
+        points.append(dict(nozzle=p["nozzle_mm"],surface=p["surface_mm"],normal=n,quat=q,
+                           face=p["face"],patch_id=p["surface_id"]))
+    stroke=dict(points=points,patch_id=points[0]["patch_id"],surface_group_id=route["group"],
+                recommended_world_x_m=route["start_x_m"])
+    confirm_strokes([stroke],{str(route["group"]):route["start_x_m"]})
+    records=route_records([stroke],factor,actor,reference_speed)
+    for row,p in zip(records,route["poses"]):row["_atx_sparse_control_id"]=p["pose_id"]
+    records[0]["_atx_sparse_route"]=dict(route,context_signature=signature)
+    return records
+
+
+def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,tilt,
+                         factor,actor,conveyor,minimum,maximum):
+    """Materialize saved ATX groups only at normal Finish Spray Path.
+
+    Preserve every saved control, the chosen X window and group identity.
+    Interpolate with existing CAD checks; no scheduler or reranking.
+    """
+    from itertools import groupby
+    from core.atx_catalogue import context_signature
+    from core.atx_anchor_recovery import recover_ranked_geometry,exact_anchor
+    from core.atx_group_connection import ConnectionSearch,join_strokes,arc
+    from core.standard_drafts import expand_standard_drafts
+    from core.confirmed_world_x import BATCH
+    if not (math.isfinite(conveyor) and conveyor>0 and 50<=minimum<=maximum<=300):
+        raise ValueError("Positive conveyor speed and approved 50–300 mm/s range required.")
+    signature=context_signature(vertices,faces,labels,allowed,profile,spacing,tilt)
+    out=[]
+    for _,group in groupby(records,key=lambda r:(r["group_id"],r["stroke_id"])):
+        rows=list(group)
+        if not any("_atx_sparse_control_id" in r for r in rows):
+            out.extend(rows);continue
+        route=rows[0].get("_atx_sparse_route")
+        if not route or route["context_signature"]!=signature:
+            raise ValueError("ATX draft geometry or settings changed; regenerate the group.")
+        if [r.get("_atx_sparse_control_id") for r in rows]!=[p["pose_id"] for p in route["poses"]]:
+            raise ValueError("ATX controls were deleted or reordered; regenerate the group.")
+        for r,p in zip(rows,route["poses"]):
+            if (not np.allclose(np.asarray(r["nozzle_point_product"])*factor,p["nozzle_mm"],rtol=0,atol=1e-6)
+                    or not np.allclose(np.asarray(r["surface_point_product"])*factor,p["surface_mm"],rtol=0,atol=1e-6)
+                    or abs(np.dot(r["quaternion_product_xyzw"],p["quat_xyzw"]))<1-1e-9):
+                raise ValueError("ATX controls were edited; regenerate before Finish Spray Path.")
+        gid=route["group"]; chosen=set(route["covered_pose_ids"])
+        patches={p["surface_id"] for p in route["poses"]}
+        # Full groups use the standard CAD generator for contour closure and
+        # bore validation. Its catalogue is a projection of the actual common
+        # endpoint passes, not a new geometric reachability claim.
+        if len(chosen)==len(route["source_poses"]):
+            n=len(route["poses"]); ids=list(range(n))
+            grid=[route["start_x_m"],route["end_x_m"]]
+            cat=dict(poses=route["poses"],world_x_m=grid,selected_group_ids=[gid],
+                selected_surface_ids=sorted(patches),surface_groups={str(p):gid for p in patches},
+                surface_methods={str(p):route["surface_methods"][str(p)] for p in patches},
+                reach_bound_counts=[n,n],stations=[dict(index=i,x_m=x,checked_ids=ids,
+                    reach_bound_count=n,solutions=[dict(pose_index=j) for j in ids]) for i,x in enumerate(grid)])
+            geom,search=recover_ranked_geometry(cat,vertices,faces,labels,allowed,profile,spacing,tilt,
+                                               gid,lambda:None,lambda _:None)
+            strokes=geom["strokes"]
+        else:
+            # A partial bore must not be replaced with exterior interpolation.
+            from core.internal_bore import detect_bore
+            v=np.asarray(vertices);f=np.asarray(faces);lab=np.asarray(labels)
+            tri=v[f];cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]);norm=np.linalg.norm(cross,axis=1)
+            for patch in patches:
+                method=route["surface_methods"][str(patch)]
+                if method.startswith("internal_") or (method!="contour" and
+                        detect_bore(v,f,np.flatnonzero((lab==patch)&(norm>1e-12)),cross,norm) is not None):
+                    raise ValueError(f"Group {gid}: partial bore cannot be interpolated safely.")
+            search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
+            strokes=[]
+            for _,patch_poses in groupby(route["poses"],key=lambda p:p["surface_id"]):
+                anchors=[exact_anchor(p,search) for p in patch_poses]
+                if any(a is None for a in anchors):raise ValueError(f"Group {gid}: saved CAD anchor rejected.")
+                path=[anchors[0]]
+                for a in anchors[1:]:
+                    bridge=search.connect(path[-1],a)
+                    if bridge is None:
+                        strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
+                        path=[a]
+                    else:path.extend([*bridge,a])
+                strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
+        if len(strokes)>1:strokes=join_strokes(strokes,search,lambda:None)
+        retained={i for s in strokes for p in s["points"] for i in p.get("atx_pose_ids",[])}
+        if len(strokes)!=1 or retained!=chosen:
+            raise ValueError(f"Group {gid}: no continuous checked connection retaining every saved control.")
+        length=arc(strokes[0]["points"])
+        seconds=(route["end_x_m"]-route["start_x_m"])/conveyor
+        if length<=0 or seconds<=0:raise ValueError(f"Group {gid}: invalid length or conveyor window.")
+        speed=max(minimum,length/seconds)
+        if speed>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {speed:.3f} mm/s exceeds {maximum:.3f} mm/s.")
+        dense=draft_records(dict(route,strokes=strokes,speed_mm_s=min(speed,maximum),
+                                 window_s=seconds,painting_time_s=length/min(speed,maximum)),
+                            factor,actor,spacing)
+        for r in dense:
+            r["group_id"]=rows[0]["group_id"];r["stroke_id"]=rows[0]["stroke_id"]
+            r[BATCH]=rows[0][BATCH]
+            for guide in r.get("_standard_guide",[]):guide[BATCH]=rows[0][BATCH]
+            r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
+        out.extend(expand_standard_drafts(dense,factor,actor,spacing))
+    # Keep times strictly ordered after dense expansion (the actual motion
+    # schedule still comes from AT2/AT4).
+    offset=0.;last=None
+    for i,r in enumerate(out):
+        r=dict(r);out[i]=r
+        t=float(r["t_product_s"])+offset
+        if last is not None and t<last:
+            offset+=last-t+.01;t=last+.01
+        r["timestamp"]+=offset;r["t_product_s"]=t;last=t
+    return out

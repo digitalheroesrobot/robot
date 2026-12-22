@@ -1,16 +1,9 @@
-"""ATX adaptive speed workflow: dense CAD generation and offline simulation."""
-import json
-import os
-from pathlib import Path
-import subprocess
-import tempfile
-import time
+"""Legacy geometry/fragment helpers retained for route regression tests."""
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 from core.atx_group_availability import group_availability
 from core.standard_waypoints import generate
-from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
 
 
 def prepare_geometry(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,stop,progress,*,allow_partial=False):
@@ -152,49 +145,3 @@ def fragment_candidates(groups,catalogue,conveyor,max_speed,stop=lambda:None,pro
         progress(f"[ATX SPEED] Group {g['group']}: {len(out)-before} contiguous partial candidates; no full group window.")
     if not out:raise ValueError("No contiguous multi-pose ATX stroke has a positive usable common X window; no safe partial trajectory.")
     return out
-
-
-def run_adaptive(catalogue,vertices,faces,labels,allowed,profile,spacing,product,robot,settings,
-                 cancel_event,*,directory,progress_callback):
-    def stop():
-        if cancel_event.is_set():raise RuntimeError("ATX adaptive planning cancelled")
-    groups=prepare_geometry(catalogue,vertices,faces,labels,allowed,profile,spacing,
-        settings["tilt_deg"],stop,progress_callback,allow_partial=True)
-    partial=any(not g["windows"] for g in groups)
-    if partial:
-        groups=fragment_candidates(groups,catalogue,settings["conveyor"],settings["max_speed"],stop,progress_callback)
-    for g in groups:
-        length=sum(s["length_mm"] for s in g["strokes"])
-        for lo,hi in g["windows"]:
-            seconds=(hi-lo)/settings["conveyor"]
-            progress_callback(f"[ATX SPEED] Group {g.get('source_group',g['group'])}: X={lo:.6f}–{hi:.6f}, "
-                f"path={length:.2f} mm, window={seconds:.3f}s, minimum average={length/seconds:.2f} mm/s (before ramps/transfers)")
-    base=np.linalg.inv(robot)@product
-    request=dict(groups=groups,catalogue=catalogue,base=base.tolist(),settings=settings,partial_mode=partial)
-    directory=Path(directory)
-    with tempfile.TemporaryDirectory(prefix="robot1_atx_adaptive_") as tmp:
-        root=Path(tmp)
-        (root/"request.json").write_text(json.dumps(request,allow_nan=False),encoding="utf-8")
-        np.savez(root/"mesh.npz",vertices=vertices/1000.,faces=faces)
-        cmd=Robot1ReachabilityRuntime(directory.parent).sourced_command(
-            ["/usr/bin/python3","-u",directory/"ATX_Adaptive_Simulation.py",root])
-        env=os.environ.copy();env.update(OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
-        with open(root/"log","w",encoding="utf-8") as log,open(root/"log","r",encoding="utf-8",errors="replace") as reader:
-            proc=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,env=env)
-            tail=[]
-            try:
-                while proc.poll() is None:
-                    if cancel_event.is_set():(root/"stop").touch()
-                    for line in reader.readlines():
-                        tail.append(line);tail=tail[-30:];progress_callback(line.rstrip())
-                    time.sleep(.1)
-            finally:
-                if proc.poll() is None:
-                    (root/"stop").touch();proc.wait()
-            for line in reader.readlines():tail.append(line);progress_callback(line.rstrip())
-            stop()
-            if proc.returncode or not (root/"result.json").exists() or not (root/"result.csv").exists():
-                raise RuntimeError("ATX adaptive planning failed; no export:\n"+"".join(tail[-20:]))
-        result=json.loads((root/"result.json").read_text(encoding="utf-8"))
-        result["csv"]=(root/"result.csv").read_bytes()
-    return result
