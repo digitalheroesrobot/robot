@@ -45,6 +45,11 @@ class RobotEnvironmentManager(QObject):
         self._rviz_restart_timer.setInterval(250)
         self._rviz_restart_timer.timeout.connect(self._restart_rviz_if_environment_alive)
         self._rviz_restart_attempts = 0
+        self._moveit_ready = False
+        self._moveit_started_at = 0.0
+        self._last_moveit_check = 0.0
+        self._moveit_missing_checks = 0
+        self._moveit_startup_timeout = 60.0
         self.rviz.embedded.connect(self._on_rviz_embedded)
         self.rviz.failed.connect(self._on_rviz_failed)
 
@@ -168,6 +173,10 @@ class RobotEnvironmentManager(QObject):
 
         self._mode = mode
         self._stopping = False
+        self._moveit_ready = False
+        self._moveit_started_at = time.monotonic()
+        self._last_moveit_check = 0.0
+        self._moveit_missing_checks = 0
         self._diag("LAUNCH_STARTED", mode=mode, pid=self._process.pid)
         self.state_changed.emit(
             "STARTING", f"STARTING {mode} ENVIRONMENT...\nMoveIt is initializing.", False, False
@@ -211,6 +220,11 @@ class RobotEnvironmentManager(QObject):
                 )
             return
 
+        now = time.monotonic()
+        if now - self._last_moveit_check >= 1.0:
+            self._last_moveit_check = now
+            self._check_moveit_nodes()
+
     def _on_rviz_embedded(self):
         self._diag(
             "RVIZ_EMBEDDED_SIGNAL",
@@ -223,9 +237,6 @@ class RobotEnvironmentManager(QObject):
             return
         self._rviz_restart_timer.stop()
         self._rviz_restart_attempts = 0
-        self.state_changed.emit(
-            "READY", f"{self._mode} ENVIRONMENT READY", False, True
-        )
 
     def _on_rviz_failed(self, message):
         self._diag(
@@ -238,21 +249,89 @@ class RobotEnvironmentManager(QObject):
         )
         if self._stopping or self._mode is None:
             return
-        if self._process is None or self._process.poll() is not None:
-            self._fail(
-                f"Robot environment exited while RViz was starting. {message}"
-            )
+        self._rviz_restart_timer.stop()
+        self._diag(
+            "RVIZ_EMBEDDING_IGNORED",
+            mode=self._mode,
+            message=message,
+            moveit_ready=self._moveit_ready,
+        )
+
+    def _check_moveit_nodes(self):
+        if self._stopping or self._mode is None or self._process is None:
             return
 
-        # Keep the existing RViz host alive; only retry when the operator asks.
-        self._rviz_restart_timer.stop()
-        self.state_changed.emit(
-            "WARNING",
-            f"{self._mode} ENVIRONMENT IS RUNNING, BUT 3D VIEW EMBEDDING FAILED. "
-            f"{message} Use Retry to restart only the 3D view.",
-            True,
-            True,
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            "ros2 node list"
         )
+        try:
+            result = subprocess.run(
+                ["/bin/bash", "-lc", command],
+                cwd=str(self.MOVEIT_DIR),
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=False,
+            )
+            nodes = {
+                line.strip() for line in result.stdout.splitlines()
+                if line.strip()
+            }
+            if result.returncode != 0:
+                raise RuntimeError(
+                    result.stderr.strip() or f"ros2 node list exited {result.returncode}"
+                )
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+            self._diag("MOVEIT_NODE_CHECK_ERROR", mode=self._mode, error=str(exc))
+            nodes = set()
+
+        required_nodes = {"/move_group", "/robot2/move_group", "/robot3/move_group"}
+        missing = sorted(required_nodes - nodes)
+
+        if not missing:
+            if not self._moveit_ready:
+                self._moveit_ready = True
+                self._moveit_missing_checks = 0
+                self._diag("MOVEIT_READY", mode=self._mode, nodes=sorted(required_nodes))
+                self.state_changed.emit(
+                    "READY",
+                    f"{self._mode} MOVEIT READY. All three move_group nodes are running.",
+                    False,
+                    self.rviz.is_running,
+                )
+            else:
+                self._moveit_missing_checks = 0
+            return
+
+        self._diag(
+            "MOVEIT_NODES_MISSING",
+            mode=self._mode,
+            missing=missing,
+            ready=self._moveit_ready,
+        )
+        if not self._moveit_ready:
+            elapsed = time.monotonic() - self._moveit_started_at
+            self.state_changed.emit(
+                "STARTING",
+                f"STARTING {self._mode} MOVEIT...\nWaiting for: {', '.join(missing)}",
+                False,
+                self.rviz.is_running,
+            )
+            if elapsed >= self._moveit_startup_timeout:
+                self._fail(
+                    "MoveIt startup timed out. Missing move_group nodes: "
+                    + ", ".join(missing)
+                )
+            return
+
+        self._moveit_missing_checks += 1
+        if self._moveit_missing_checks >= 3:
+            self._fail(
+                "A MoveIt move_group node stopped responding: "
+                + ", ".join(missing)
+            )
 
     def _restart_rviz_if_environment_alive(self):
         if self._stopping or self._mode is None:
