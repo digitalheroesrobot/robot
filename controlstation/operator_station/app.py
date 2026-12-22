@@ -49,6 +49,7 @@ def main():
         #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
         #MetricValue { color:#F0FFFC; font-family:monospace; font-size:27px; font-weight:900; }
         #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
+        #StartButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
         #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
         #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
