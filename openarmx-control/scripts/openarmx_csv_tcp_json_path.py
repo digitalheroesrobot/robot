@@ -1270,6 +1270,16 @@ class OpenArmXCSVTcpJsonPath(Node):
                     'Continuing from the nearest trajectory waypoint.'
                 )
 
+        if nearest_index == len(points) - 1:
+            self.get_logger().info(
+                f'{label}: PAUSE stopped at the final trajectory waypoint; '
+                'no remaining motion is required.'
+            )
+            self._write_control_phase(
+                'APPROACH_EXECUTING' if label == 'Initial approach' else 'PAINT_EXECUTING'
+            )
+            return True
+
         remaining = RobotTrajectory()
         remaining.joint_trajectory.joint_names = list(names)
         remaining.joint_trajectory.header = copy.deepcopy(
