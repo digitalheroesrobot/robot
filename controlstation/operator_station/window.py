@@ -381,7 +381,7 @@ class OperatorHMI(QMainWindow):
         ):
             tile = self._create_metric_tile(caption)
             value_label = self._metric_value_label(tile)
-            value_label.setText("-- mm/s" if key == "object_speed" else "0 / 0")
+            value_label.setText("--.- mm/s" if key == "object_speed" else "0000 / 0000")
             if key == "count":
                 tile.layout().itemAt(0).widget().setStyleSheet("font-size:12px;")
             self.metric_labels[key] = value_label
