@@ -230,7 +230,6 @@ class PaintingOrchestrator(QObject):
                 except OSError:
                     pass
                 self._cleanup_task_files(current)
-                self._current[robot] = None
         self._set_state(
             "RESETTING",
             f"Starting HOME return for active robots simultaneously: {ACTIVE_ROBOTS}.",
