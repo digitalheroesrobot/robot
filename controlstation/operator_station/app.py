@@ -22,25 +22,25 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet("""
         QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
-        #Root { background:#0B1118; border:1px solid #24404C; }
+        #Root { background:#14232D; border:1px solid #42616D; }
         #Brand { color:#F0F6FA; font-size:25px; font-weight:800; letter-spacing:1.2px; }
         #Clock { color:#83E9F4; font-family:monospace; font-size:45px; font-weight:900; padding:0 6px; background:transparent; }
         #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
-        #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
+        #ObjectSelect { color:#DDFBF7; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #285363,stop:1 #1A3845); border:1px solid #5795A2; border-radius:6px; padding:10px 18px; font-size:15px; font-weight:800; min-width:165px; spacing:10px; }
         #ProductThumbnail { color:#AFC2CD; background:#07121A; border:1px solid #286071; border-radius:4px; }
-        #Menu { background:#0B1118; }
-        #MenuButton { color:#AFC2CD; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:13px; font-weight:800; padding:5px 1px 8px 1px; text-align:center; }
-        #MenuButton:checked { color:#55E6D2; background:#10202A; border:0; border-left:4px solid #36D9D0; }
-        #PageHost { background:#0B1118; }
+        #Menu { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #1B3542,stop:1 #132630); border-right:1px solid #3B5965; }
+        #MenuButton { color:#C2D5DC; background:transparent; border:0; border-bottom:1px solid #38535F; border-radius:4px; font-size:12px; font-weight:800; padding:5px 1px 7px 1px; text-align:center; }
+        #MenuButton:checked { color:#78F0E0; background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #244A58,stop:1 #1A3440); border:1px solid #4CA7A8; border-left:4px solid #55E6D2; }
+        #PageHost { background:#14232D; }
         #Boundary { background:#24404C; border:0; }
-        #ViewPane { background:#050A10; border:1px solid #00AFC8; }
-        #ViewTitle { color:#55E6D2; background:#0B1C26; font-size:13px; font-weight:700; letter-spacing:1px; }
+        #ViewPane { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #1A303B,stop:1 #10202A); border:1px solid #426B78; }
+        #ViewTitle { color:#8DE8E1; background:#1C3541; font-size:13px; font-weight:800; letter-spacing:1px; }
         #ExpandButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; font-size:13px; font-weight:800; padding:5px 12px; }
-        #ViewPlaceholder { color:#A7BBC6; background:#050A10; font-size:14px; font-weight:500; padding:22px; }
-        #RightRail { background:#0B1118; border:0; }
-        #RightSection { background:#07121A; border:1px solid #24404C; }
+        #ViewPlaceholder { color:#C2D4DA; background:#132630; font-size:14px; font-weight:500; padding:22px; }
+        #RightRail { background:#142630; border:0; }
+        #RightSection { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #1A303B,stop:1 #12242E); border:1px solid #3B5965; }
         #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
-        #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
+        #MegaPoseView { color:#AFC7D0; background:#10232D; border:1px solid #385763; font-size:14px; font-weight:700; }
         #LampHousing { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #344957, stop:0.22 #263744, stop:0.62 #17232D, stop:1 #080E14); border:3px solid #718491; border-radius:15px; }
         #LampHousingGreen { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #35634B, stop:0.22 #244A36, stop:0.62 #173326, stop:1 #091A12); border:3px solid #20F477; border-radius:15px; }
         #LampHousingRed { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #63343D, stop:0.22 #49252D, stop:0.62 #351C22, stop:1 #1B0D12); border:3px solid #FF4057; border-radius:15px; }
@@ -49,16 +49,16 @@ def main():
         #LampRed { background:qradialgradient(cx:0.34, cy:0.28, radius:1.0, fx:0.34, fy:0.28, stop:0 #FFB0B9, stop:0.16 #FF687A, stop:0.52 #F51F38, stop:0.84 #C90F2B, stop:1 #79091C); border:4px solid #FFD0D5; border-radius:27px; }
         #RobotLabel { color:#F0F6FA; font-size:13px; font-weight:900; letter-spacing:1.2px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
-        #PaintingSpeedTile { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #173744,stop:0.55 #102B37,stop:1 #0D222D); border:1px solid #397181; border-left:4px solid #55E6D2; border-radius:3px; }
-        #PaintingSpeedTitle { color:#D5F7F5; font-size:14px; font-weight:900; letter-spacing:1.0px; }
-        #PaintingSpeedDigits { color:#83E9F4; font-family:monospace; font-size:40px; font-weight:900; background:transparent; padding:0; }
+        #PaintingSpeedTile { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #285262,stop:0.48 #1B3D4B,stop:1 #17323F); border:1px solid #5C9BA5; border-left:5px solid #55E6D2; border-radius:5px; }
+        #PaintingSpeedTitle { color:#E1FAF7; font-size:16px; font-weight:900; letter-spacing:1.1px; }
+        #PaintingSpeedDigits { background:transparent; border:0; padding:0; }
         #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
         #MetricValue { color:#83E9F4; font-family:monospace; font-size:30px; font-weight:900; padding:0; background:transparent; }
-        #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
+        #StartButton { color:#D9FFF7; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #267B75,stop:1 #17534F); border:2px solid #55DCC8; border-radius:7px; font-size:20px; font-weight:900; padding:8px 24px; spacing:14px; }
         #StartButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
-        #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
+        #StopButton { color:#FFE5E7; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #91434D,stop:1 #5B2832); border:2px solid #D76B78; border-radius:7px; font-size:20px; font-weight:900; padding:8px 24px; spacing:14px; }
         #StopButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
-        #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
+        #ResetButton { color:#DDF6FF; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #326D8A,stop:1 #20465E); border:2px solid #5AA8C7; border-radius:7px; font-size:20px; font-weight:900; padding:8px 24px; spacing:14px; }
         #ResetButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
         #DialogTitle { color:#55E6D2; font-size:24px; font-weight:700; }
