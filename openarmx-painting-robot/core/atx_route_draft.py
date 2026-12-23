@@ -130,6 +130,62 @@ def group_speed(rows,minimum,maximum):
     return float(tagged[0])
 
 
+def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,preferred_cap=None):
+    """ATX target is a preferred ceiling; never slow below the saved X window."""
+    preferred=group_speed(rows,minimum,maximum)
+    if preferred is None:return None
+    hole=bool(rows) and all(r.get("_hole_route") or
+        r.get("surface_point_source")=="HOLE_INSERTION_PLANE" for r in rows)
+    if not any(any(k in r for k in TIMING_FIELDS) for r in rows):
+        return (float(minimum),float(minimum)) if hole else (preferred,preferred)
+    try:
+        values=np.asarray([[r[k] for k in TIMING_FIELDS] for r in rows],float)
+    except (KeyError,ValueError,TypeError) as exc:
+        raise ValueError("Incomplete ATX time window; regenerate ATX.") from exc
+    if not np.isfinite(values).all() or not np.allclose(values,values[0],rtol=0,atol=1e-9):
+        raise ValueError("Inconsistent ATX time window; regenerate ATX.")
+    end,window,nominal=values[0]
+    if (not math.isfinite(conveyor_mm_s) or conveyor_mm_s<=0
+            or not 0<nominal<=window+1e-8 or not end>start_x
+            or not math.isclose((end-start_x)*1000./conveyor_mm_s,window,abs_tol=1e-7)):
+        raise ValueError("ATX conveyor or time window changed; regenerate ATX.")
+    # An isolated station has no verified positive-width range. Preserve its
+    # provisional policy, rather than implying more conveyor reachability.
+    if any(r.get(SINGLE_STATION_FIELD,False) for r in rows):
+        return preferred,preferred
+    required=preferred*nominal/window
+    floor=max(float(minimum),required)
+    if floor>preferred+1e-7:
+        raise ValueError("ATX selected window cannot fit the preferred painting speed.")
+    if hole:
+        # Start with the window-calculated minimum. AT2 may certify faster
+        # candidates up to the normal configured preference, never past the
+        # approved maximum; no fixed 150 mm/s requirement.
+        cap=preferred if preferred_cap is None else float(preferred_cap)
+        if not math.isfinite(cap) or cap<=0:
+            raise ValueError("Invalid configured painting speed.")
+        return min(preferred,floor),min(maximum,max(floor,cap))
+    return min(preferred,floor),preferred
+
+
+def retime_group_records(rows,speed,bounds):
+    """Commit only certified group cruise; retain starting/ending X and length."""
+    import copy
+    low,high=bounds
+    if not math.isfinite(speed) or not low-1e-7<=speed<=high+1e-7:
+        raise ValueError("AT2 certified speed outside the ATX time window.")
+    out=copy.deepcopy(rows)
+    for r in out:
+        old=float(r[SPEED_FIELD])
+        if all(k in r for k in TIMING_FIELDS):
+            duration=float(r[TIMING_FIELDS[2]])*old/speed
+            if duration>float(r[TIMING_FIELDS[1]])+1e-8:
+                raise ValueError("AT2 speed cannot fit the selected ATX X window.")
+            r[TIMING_FIELDS[2]]=duration
+        r[SPEED_FIELD]=float(speed)
+    return out
+
+
 def select_sampled_groups(catalogue, *, availability=None, selected_windows=None):
     """Select the greatest common set of passed controls over adjacent X samples.
 
@@ -471,8 +527,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
     Preserve every saved control and its chosen X window. Separate checked
     bore arcs become independent spray groups, never spray-on gap bridges.
     Interpolate with existing CAD checks; no scheduler or reranking.
-    For positive windows, prefer the configured cruise (if supplied) while
-    meeting the minimum speed required by the available time. AT2/AT4
+    For positive windows, use the minimum as the manual Hole starting
+    cruise, or the normal configured cruise for other methods; increase
+    either when required by the selected window. AT2/AT4
     certification remains mandatory.
     An isolated terminal station uses minimum speed, with a provisional
     forward interval only if it fits the configured range and other groups.
@@ -624,9 +681,11 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 if seconds<=0:raise ValueError(f"Group {gid}: invalid conveyor window.")
                 required=max(minimum,length/seconds)
                 if required>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {required:.3f} mm/s exceeds {maximum:.3f} mm/s.")
-                # Prefer the operator's configured cruise when there is room.
-                # This is a candidate only: AT2 and AT4 certify the exact speed.
-                speed=min(maximum,max(required,preferred_speed or minimum))
+                # Hole begins with the approved minimum; other methods keep
+                # the normal configured preference. The selected X interval
+                # can require a higher speed. AT2/AT4 still certify it.
+                initial=minimum if stroke.get("hole_route") else (preferred_speed or minimum)
+                speed=min(maximum,max(required,initial))
                 timing=dict(window_s=seconds,painting_time_s=length/speed)
             dense=draft_records(dict(route,group=group_id,strokes=[stroke],speed_mm_s=speed,**timing),
                                 factor,actor,spacing)

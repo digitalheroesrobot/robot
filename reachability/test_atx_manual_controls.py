@@ -42,7 +42,8 @@ class ManualTests(unittest.TestCase):
         sig=context_signature(*self.mesh,self.profile,5.,45.)
         records=sparse_group_records(route,1.,np.eye(4),150.,sig)
         with patch("core.standard_waypoints.generate_standard_geometry",side_effect=AssertionError("manual must not generate")):
-            out=finish_sparse_groups(records,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.)
+            out=finish_sparse_groups(records,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
+        self.assertTrue(all(np.isclose(r["_atx_target_speed_mm_s"],150.) for r in out))
         self.assertGreater(len(out),len(poses))
         for p in poses:
             self.assertTrue(any(np.allclose(r["nozzle_point_product"],p["nozzle_mm"]) for r in out))
@@ -115,7 +116,7 @@ class ManualTests(unittest.TestCase):
             self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],length/speed)
             self.assertLessEqual(length/speed,window+1e-9)
 
-    def test_selected_x_area_and_preferred_speed_survive_finish(self):
+    def test_selected_x_area_and_hole_minimum_survive_finish(self):
         c=self.hole_catalogue()
         # Recommendation covers the full three-station window.
         recommended=select_sampled_groups(c)["groups"][0]
@@ -124,7 +125,7 @@ class ManualTests(unittest.TestCase):
         self.assertEqual((chosen["start_x_m"],chosen["end_x_m"]),(.45,.5))
         sig=context_signature(*self.mesh,self.profile,5.,45.)
         sparse=sparse_group_records(chosen,1.,np.eye(4),150.,sig)
-        for preferred,expected in ((150.,150.),(400.,300.),(1.,30.)):
+        for preferred,expected in ((150.,30.),(400.,30.),(1.,30.)):
             dense=finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),
                 .03,30.,300.,hole_sample_validator=lambda p,q:True,preferred_speed=preferred)
             length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in dense],axis=0),axis=1).sum()

@@ -142,6 +142,20 @@ class FinishPerformanceTests(unittest.TestCase):
         self.assertEqual(len(warnings),1)
         self.assertEqual(warnings[0][1],"ATX required")
 
+    def test_hole_preview_minimum_and_atx_speed_override(self):
+        metrics=method("_build_interactive_route_metrics")
+        viewer=SimpleNamespace(_get_source_mm_factor=lambda:1.,
+            _robot_motion_settings={"painting_speed_mm_s":150.,"at2_min_paint_speed_mm_s":40.})
+        rows=[dict(nozzle_point_product=np.array([x,0,0]),stroke_id=1,
+                   _hole_route=True) for x in (0,10,20)]
+        self.assertAlmostEqual(metrics(viewer,rows)["estimated_duration_s"],.5)
+        for row in rows:row["_atx_target_speed_mm_s"]=100.
+        self.assertAlmostEqual(metrics(viewer,rows)["estimated_duration_s"],.2)
+        for row in rows:
+            row.pop("_atx_target_speed_mm_s")
+            row["_hole_route"]=False
+        self.assertAlmostEqual(metrics(viewer,rows)["estimated_duration_s"],20./150.)
+
     def test_route_preview_uses_saved_cruise(self):
         metrics=method("_build_interactive_route_metrics")
         records=[dict(nozzle_point_product=np.array([x,0,0]),stroke_id=1,

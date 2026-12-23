@@ -5605,7 +5605,8 @@ class MainWindow(QMainWindow):
                     profile=profile,spacing=float(self.robot_settings["waypoint_spacing_mm"]),
                     tilt=configured_tilt,motion=conveyor_settings)
                 analysis_function=search
-                search_kwargs.update(confirmed_only=not search_x,retain_jobs=grouped_x)
+                search_kwargs.update(confirmed_only=not search_x,retain_jobs=grouped_x,
+                    atx_preferred_speed_mm_s=float(self.robot_settings["painting_speed_mm_s"]))
             except Exception as exc:
                 QMessageBox.warning(self,"Analyse Trajectory 3",str(exc))
                 return
@@ -5817,7 +5818,8 @@ class MainWindow(QMainWindow):
                             r["_reachability_original_nozzle_point_world"]=np.asarray(r["nozzle_point_world"]).copy()
                             r["_reachability_original_quaternion_product_xyzw"]=np.asarray(r["quaternion_product_xyzw"]).copy()
                             for name in ("nozzle_point_product","quaternion_product_xyzw","spray_direction_product",
-                                         "_reachability_status","_fixed_x_dynamic_status","surface_point_source","_hole_route"):
+                                         "_reachability_status","_fixed_x_dynamic_status","surface_point_source","_hole_route",
+                                         "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s"):
                                 if name in corrected: r[name]=copy.deepcopy(corrected[name])
                             r["nozzle_quaternion_product_xyzw"]=r["quaternion_product_xyzw"].copy()
                             r["nozzle_point_world"]=actor[:3,:3]@r["nozzle_point_product"]+actor[:3,3]
@@ -6934,8 +6936,9 @@ class MainWindow(QMainWindow):
         target[0,3]=min(r["start_x_m"] for r in results)
         factor=float(MM_PER_UNIT[self.coordinate_unit])
         actor=self.viewer.get_product_transform().copy()
-        drafts=[sparse_group_records(r,factor,actor,float(self.robot_settings["painting_speed_mm_s"]),signature)
-                for r in results]
+        drafts=[sparse_group_records(r,factor,actor,float(self.robot_settings[
+                    "at2_min_paint_speed_mm_s" if all(p.get("hole_route") for p in r["poses"])
+                    else "painting_speed_mm_s"]),signature) for r in results]
         if not self.viewer._interactive_spray_active:self._start_interactive_spray_path(resume_existing=True)
         if not self.viewer._interactive_spray_active:raise ValueError("Route recording could not be initialized.")
         merged=list(self.viewer._interactive_spray_records)
@@ -7574,7 +7577,10 @@ class MainWindow(QMainWindow):
                 timing_distance_mm=sum(float(np.linalg.norm(np.diff(
                     [r["surface_point_product"] for r in (run[0].get("_standard_guide") or run)],
                     axis=0),axis=1).sum())*mm_factor for run in runs.values())
-            effective_speed=atx_speed if atx_speed is not None else min([speed]+[float(r["_analysed_bore_speed_mm_s"])
+            default_speed=(float(self.robot_settings["at2_min_paint_speed_mm_s"])
+                if all(r.get("_hole_route") or r.get("surface_point_source")=="HOLE_INSERTION_PLANE"
+                       for r in group_records) else speed)
+            effective_speed=atx_speed if atx_speed is not None else min([default_speed]+[float(r["_analysed_bore_speed_mm_s"])
                     for r in group_records if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
                     and r.get("_analysed_bore_configured_mm_s")==speed])
             draw_order = min(

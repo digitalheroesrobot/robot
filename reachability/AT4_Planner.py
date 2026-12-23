@@ -684,8 +684,14 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                 "moving geometry, dynamics and collision certification required")
         target=timing["speed"]*1000.
         bounds=job["plan"].get("at2_speed_range_mm_s")
+        # Adaptive AT2 may have searched a range, but it must explicitly
+        # record its certified common cruise and every section must match.
+        certified=job["plan"].get("atx_certified_speed_mm_s")
         if not (isinstance(bounds,list) and len(bounds)==2
-                and np.allclose(bounds,[target,target],rtol=0,atol=1e-7)):
+                and np.isfinite(bounds).all()
+                and (np.allclose(bounds,[target,target],rtol=0,atol=1e-7)
+                     or (isinstance(certified,(int,float)) and math.isclose(certified,target,abs_tol=1e-7,rel_tol=0)
+                         and bounds[0]-1e-7<=target<=bounds[1]+1e-7))):
             raise PlanRejected("AT2 must pass at the exact ATX speed")
         covered=[]; lengths=[]
         for section in sections:

@@ -168,7 +168,7 @@ def _rank_alternatives(scene, rows, source_unit, base, remaining, current, axis,
 def search(records, product_transform, source_unit, reachability_dir, *,
            robot_product_transform, product_world_x_m, world_x_robot_direction,
            search_context, progress_callback=None, stop_event=None, scene_factory=None,
-           analyse=None, confirmed_only=False, retain_jobs=False, **kwargs):
+           analyse=None, confirmed_only=False, retain_jobs=False, atx_preferred_speed_mm_s=None, **kwargs):
     """Validate confirmed groups sequentially; AT3 may search saved Xs with isolated workers.
 
     Independent group diagnostics only. No edits, no execution sidecar, and no
@@ -212,13 +212,17 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             from core.confirmed_world_x import confirmed_x
             start_x=confirmed_x(rows,current)
             group_kwargs=dict(kwargs)
+            atx_bounds=None
             if confirmed_only:
-                from core.atx_route_draft import group_speed
-                speed=group_speed(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",30.) or 30.,
-                                  kwargs.get("fixed_x_paint_speed_mm_s",300.) or 300.)
-                if speed is not None:
-                    group_kwargs.update(fixed_x_min_paint_speed_mm_s=speed,fixed_x_paint_speed_mm_s=speed)
-                    log(f"[AT2] ATX calculated target: {speed:.3f} mm/s (exact cruise; validation required).")
+                from core.atx_route_draft import group_speed_bounds
+                atx_bounds=group_speed_bounds(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",30.) or 30.,
+                    kwargs.get("fixed_x_paint_speed_mm_s",300.) or 300.,start_x=start_x,
+                    conveyor_mm_s=float(context.get("motion",{}).get("workspace_conveyor_speed_mm_s",0.)),
+                    preferred_cap=atx_preferred_speed_mm_s)
+                if atx_bounds is not None:
+                    low,high=atx_bounds
+                    group_kwargs.update(fixed_x_min_paint_speed_mm_s=low,fixed_x_paint_speed_mm_s=high)
+                    log(f"[AT2] ATX preferred {high:.3f} mm/s; permitted window-compatible cruise {low:.3f}–{high:.3f} mm/s. Full preflight required.")
             if confirmed_only:
                 candidates,note=[start_x],"Confirmed X only; no alternative search."
             else:
@@ -255,6 +259,50 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 verified=time.perf_counter()
                 if stopped() or result.get("stopped"): break
                 passed=complete_result(result,len(rows),x,rows)
+                job_rows=rows
+                certified_speed=None
+                if passed and atx_bounds is not None:
+                    from core.atx_route_draft import retime_group_records
+                    low,high=atx_bounds
+                    plan=result["painting_plan"]
+                    try:
+                        speeds=np.asarray([section["painting_speed_mm_s"] for section in plan["sections"]],float)
+                        if not np.allclose(plan.get("at2_speed_range_mm_s",[]),[low,high],rtol=0,atol=1e-7):
+                            raise ValueError("AT2 speed search policy does not match the ATX window.")
+                        if (not np.isfinite(speeds).all() or np.any(speeds<low-1e-7)
+                                or np.any(speeds>high+1e-7)):
+                            raise ValueError("AT2 returned cruise outside the ATX window.")
+                        # All source strokes must use one certified cruise for
+                        # the group. If the adaptive search chose different
+                        # speeds, revalidate together at the lowest candidate.
+                        certified_speed=float(speeds.min())
+                        if not np.allclose(speeds,certified_speed,rtol=0,atol=1e-7):
+                            log(f"[AT2] Different stroke cruises; rechecking whole group at {certified_speed:.3f} mm/s.")
+                            exact=dict(group_kwargs,fixed_x_min_paint_speed_mm_s=certified_speed,
+                                       fixed_x_paint_speed_mm_s=certified_speed)
+                            result=analyse(copy.deepcopy(rows),product_transform,source_unit,reachability_dir,
+                                robot_product_transform=target,product_world_x_m=x,
+                                world_x_robot_direction=axis,progress_callback=progress_callback,
+                                stop_event=stop_event,**exact)
+                            analysed=time.perf_counter()
+                            scene.verify()
+                            verified=time.perf_counter()
+                            if stopped() or result.get("stopped"): break
+                            if not complete_result(result,len(rows),x,rows):
+                                raise ValueError("Common ATX cruise was not certified: "+str(result.get("painting_plan_error")))
+                            plan=result["painting_plan"]
+                            if (not np.allclose(plan.get("at2_speed_range_mm_s",[]),[certified_speed,certified_speed],rtol=0,atol=1e-7)
+                                or not all(np.isclose(s["painting_speed_mm_s"],certified_speed,rtol=0,atol=1e-7)
+                                       for s in plan["sections"])):
+                                raise ValueError("AT2 did not certify the exact common cruise.")
+                        job_rows=retime_group_records(rows,certified_speed,atx_bounds)
+                        # Record the selected cruise separately from the search
+                        # range. AT4 checks both the range and every section.
+                        plan["atx_certified_speed_mm_s"]=certified_speed
+                        log(f"[AT2] Certified ATX cruise {certified_speed:.3f} mm/s (preferred {high:.3f}); selected X unchanged.")
+                    except (ValueError,TypeError,KeyError) as exc:
+                        passed=False
+                        result["painting_plan_error"]=str(exc)
                 attempt=dict(x_m=x,passed=passed,pass_count=int(result.get("pass_count",0)),
                              elapsed_s=verified-attempt_started,analysis_s=analysed-placed,
                              scene_s=(placed-attempt_started)+(verified-analysed),
@@ -267,11 +315,12 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                     f"AT2={attempt['analysis_s']:.3f}s; scene={attempt['scene_s']:.3f}s")
                 if passed:
                     report["selected_x_m"]=x
+                    if certified_speed is not None:report["certified_atx_speed_mm_s"]=certified_speed
                     if retain_jobs:
                         from core.confirmed_world_x import group_records
-                        report["validated_job"]=dict(records=group_records(rows,result),
+                        report["validated_job"]=dict(records=group_records(job_rows,result),
                             plan=result["painting_plan"],robot_product_transform=target.tolist(),
-                            source_records=copy.deepcopy(rows), approved_tilt_deg=float(kwargs.get("fixed_x_max_tilt_deg",10.)))
+                            source_records=copy.deepcopy(job_rows), approved_tilt_deg=float(kwargs.get("fixed_x_max_tilt_deg",10.)))
                     break
                 if len(report["attempts"])==1 and len(remaining)>1 and production and not stopped():
                     remaining = _rank_alternatives(

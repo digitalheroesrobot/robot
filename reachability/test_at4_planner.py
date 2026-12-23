@@ -357,6 +357,25 @@ class AT4Tests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"speed policy changed"):
             prepare([g],self.model,self.limits,dict(self.settings,paint_speed=.15),lambda:None)
 
+    def test_at4_accepts_only_explicit_certified_adaptive_cruise(self):
+        group=self.atx_group(1,.72,75.,window=3.)
+        job=group["validated_job"]
+        job["plan"]["at2_speed_range_mm_s"]=[50.,150.]
+        job["plan"]["atx_certified_speed_mm_s"]=75.
+        for row in job["source_records"]:
+            row.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",
+                       face_index=-1,surface_point_product=row["nozzle_point_product"].copy())
+        item=prepare([group],self.model,self.limits,self.settings,lambda:None)[0]
+        self.assertAlmostEqual(item["ref"]["duration"],2.)
+        self.assertAlmostEqual(item["speed"],.075)
+        job["plan"]["sections"][0]["painting_speed_mm_s"]=90.
+        with self.assertRaisesRegex(PlanRejected,"exact ATX speed"):
+            prepare([group],self.model,self.limits,self.settings,lambda:None)
+        job["plan"]["sections"][0]["painting_speed_mm_s"]=75.
+        job["plan"]["atx_certified_speed_mm_s"]=90.
+        with self.assertRaisesRegex(PlanRejected,"exact ATX speed"):
+            prepare([group],self.model,self.limits,self.settings,lambda:None)
+
     def test_two_groups_motion_and_transfers(self):
         checks=[]
         result,chosen=self.run_schedule(self.inputs(),lambda x,q:checks.append((x,q.copy())) or True)
