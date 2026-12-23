@@ -202,6 +202,7 @@ class PaintingOrchestrator(QObject):
                 pending.append(robot)
         if failures:
             self._set_state("PAUSE_FAILED", f"Robot controller(s) exited before PAUSE confirmation: {tuple(failures)}. Do not RESUME; inspect robot state.")
+            self._timer.stop()
             return
         if not pending:
             self._set_state("PAUSED", "All active robots confirmed PAUSE. Queued tasks and integrated trajectories are preserved; RESUME continues from the nearest saved trajectory waypoint.")
