@@ -110,6 +110,8 @@ class PaintingOrchestrator(QObject):
     def pause_or_resume(self):
         if self._state == "PAUSED":
             return self.resume()
+        if self._state == "PAUSE_FAILED":
+            return self.retry_pause()
         return self.pause()
 
     def pause(self):
@@ -126,6 +128,25 @@ class PaintingOrchestrator(QObject):
                 self._write_log("ROBOT_PAUSE_REQUESTED", f"robot={robot} pid={current['process'].pid}")
             except OSError as error:
                 self._write_log("ROBOT_PAUSE_REQUEST_FAILED", f"robot={robot}: {error}")
+        self._timer.start()
+        self._poll()
+        return True
+
+    def retry_pause(self):
+        if self._state != "PAUSE_FAILED":
+            return False
+        self._pause_started_at = time.monotonic()
+        self._set_state("PAUSING", "Retrying PAUSE for robots without a confirmed standstill.")
+        for robot, current in self._current.items():
+            if current is None or current["process"].poll() is not None:
+                continue
+            if self._read_marker(current["pause_ack_file"]) == "PAUSED":
+                continue
+            try:
+                current["pause_file"].write_text("PAUSE\n", encoding="utf-8")
+                self._write_log("ROBOT_PAUSE_RETRY_SENT", f"robot={robot} pid={current['process'].pid}")
+            except OSError as error:
+                self._write_log("ROBOT_PAUSE_RETRY_FAILED", f"robot={robot}: {error}")
         self._timer.start()
         self._poll()
         return True
