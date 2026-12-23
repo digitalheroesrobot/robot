@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, QSize, QByteArray, Signal
-from PySide6.QtGui import QIcon, QPainter, QPixmap, QPalette
+from PySide6.QtGui import QIcon, QPainter, QPixmap, QPalette, QColor
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLCDNumber, QMainWindow, QPushButton,
@@ -115,9 +115,9 @@ class OperatorHMI(QMainWindow):
         self.clock_label.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
         self.clock_label.setSmallDecimalPoint(True)
         clock_palette = self.clock_label.palette()
-        clock_palette.setColor(QPalette.ColorRole.WindowText, Qt.GlobalColor.cyan)
-        clock_palette.setColor(QPalette.ColorRole.Light, Qt.GlobalColor.white)
-        clock_palette.setColor(QPalette.ColorRole.Dark, Qt.GlobalColor.darkCyan)
+        clock_palette.setColor(QPalette.ColorRole.WindowText, QColor("#83E9F4"))
+        clock_palette.setColor(QPalette.ColorRole.Light, QColor("#D8FCFF"))
+        clock_palette.setColor(QPalette.ColorRole.Dark, QColor("#2C7180"))
         self.clock_label.setPalette(clock_palette)
         self.clock_label.setFrameShape(QFrame.Shape.NoFrame)
         self.clock_label.setFixedSize(252, 54)
@@ -191,6 +191,8 @@ class OperatorHMI(QMainWindow):
             "stop": '<rect x="23" y="23" width="50" height="50" rx="7" fill="{color}" stroke="none"/>',
             "reset": '<path d="M48 13a35 35 0 1 1-31 19"/><path d="M17 13v22h22"/><path d="M48 29v21l15 9"/>',
             "product": '<path d="m48 10 31 18v39L48 85 17 67V28Z"/><path d="m17 28 31 19 31-19M48 47v38M32 19l32 19"/>',
+            "expand": '<path d="M14 36V14h22M60 14h22v22M82 60v22H60M36 82H14V60"/>',
+            "retry": '<path d="M17 34a34 34 0 1 1-2 25"/><path d="M17 14v22h22"/>',
         }
         body = paths.get(name, paths["product"]).format(color=color)
         svg = (
@@ -233,6 +235,12 @@ class OperatorHMI(QMainWindow):
 
         self.camera_pane = ViewPane("REAL CAMERA", "LIVE CAMERA FEED")
         self.trajectory_pane = ViewPane("REAL PAINTING TRAJECTORY", "SELECT REAL OR SIMULATION TO START THE ROBOT ENVIRONMENT.")
+        self.camera_pane.expand_button.setIcon(self._draw_action_icon("expand", "#55E6D2"))
+        self.trajectory_pane.expand_button.setIcon(self._draw_action_icon("expand", "#55E6D2"))
+        self.camera_pane.expand_button.setIconSize(QSize(18, 18))
+        self.trajectory_pane.expand_button.setIconSize(QSize(18, 18))
+        self.trajectory_pane.retry_button.setIcon(self._draw_action_icon("retry", "#55E6D2"))
+        self.trajectory_pane.retry_button.setIconSize(QSize(30, 30))
         self.trajectory_pane.retry_button.clicked.connect(self.retry_environment.emit)
         self.camera_pane.expand_button.clicked.connect(lambda: self._toggle_expand("camera"))
         self.trajectory_pane.expand_button.clicked.connect(lambda: self._toggle_expand("trajectory"))
@@ -403,9 +411,9 @@ class OperatorHMI(QMainWindow):
             speed.setMinimumHeight(68)
             speed.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             speed_palette = speed.palette()
-            speed_palette.setColor(QPalette.ColorRole.WindowText, Qt.GlobalColor.cyan)
-            speed_palette.setColor(QPalette.ColorRole.Light, Qt.GlobalColor.white)
-            speed_palette.setColor(QPalette.ColorRole.Dark, Qt.GlobalColor.darkCyan)
+            speed_palette.setColor(QPalette.ColorRole.WindowText, QColor("#83E9F4"))
+            speed_palette.setColor(QPalette.ColorRole.Light, QColor("#D8FCFF"))
+            speed_palette.setColor(QPalette.ColorRole.Dark, QColor("#2C7180"))
             speed.setPalette(speed_palette)
             speed.setStyleSheet("background:transparent; border:0;")
             speed.display("--.-")
