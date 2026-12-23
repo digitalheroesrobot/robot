@@ -59,15 +59,17 @@ class MegaPoseCameraWidget(QWidget):
         self.last_stop_was_camera_disconnect = False
         self.last_stop_was_unexpected = False
         self._stop_requested = False
-        self.retry_button = QPushButton("↻  RETRY", self)
+        self.retry_button = QPushButton("↻", self)
         self.retry_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.retry_button.setFixedSize(176, 58)
+        self.retry_button.setFixedSize(76, 76)
+        self.retry_button.setToolTip("Reconnect camera")
         self.retry_button.setStyleSheet(
-            "QPushButton { color:#55E6D2; background:#0B1C26; "
-            "border:2px solid #39CFC3; border-radius:6px; "
-            "font-size:19px; font-weight:800; padding:6px 16px; }"
-            "QPushButton:hover { background:#153541; }"
-            "QPushButton:pressed { background:#1B4850; }"
+            "QPushButton { color:#55E6D2; background:rgba(5, 18, 26, 175); "
+            "border:1px solid rgba(85, 230, 210, 150); border-radius:38px; "
+            "font-size:54px; font-weight:400; padding:0; }"
+            "QPushButton:hover { background:rgba(15, 55, 65, 210); "
+            "border:2px solid #55E6D2; }"
+            "QPushButton:pressed { background:rgba(25, 75, 80, 225); }"
         )
         self.retry_button.clicked.connect(self._retry_camera)
         self.retry_button.hide()
@@ -80,8 +82,7 @@ class MegaPoseCameraWidget(QWidget):
     def is_running(self):
         return self._process is not None and self._process.poll() is None
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
+    def _center_retry_button(self):
         self.retry_button.move(
             (self.width() - self.retry_button.width()) // 2,
             (self.height() - self.retry_button.height()) // 2,
@@ -332,12 +333,12 @@ class MegaPoseCameraWidget(QWidget):
             self._finish_stop()
             self._message = ""
             self._pixmap = QPixmap()
-            self.retry_button.show()
-            self.retry_button.raise_()
-            self.retry_button.move(
-                (self.width() - self.retry_button.width()) // 2,
-                (self.height() - self.retry_button.height()) // 2,
-            )
+            if self.last_stop_was_camera_disconnect:
+                self.retry_button.show()
+                self.retry_button.raise_()
+                self._center_retry_button()
+            else:
+                self.retry_button.hide()
             self.update()
             return
         if self._stop_deadline and time.monotonic() >= self._stop_deadline:
@@ -368,18 +369,19 @@ class MegaPoseCameraWidget(QWidget):
             "uvcioc_ctrl_query",
             "failed to set uvc",
             "failed to query (set_cur) uvc",
+            "frame didn't arrive within",
+            "frame did not arrive",
+            "failed to set power state",
+            "no device connected",
+            "device disconnected",
+            "xioctl",
         )
         return any(error in recent_log for error in camera_errors)
 
     def _fail(self, message):
         self._message = ""
         self._pixmap = QPixmap()
-        self.retry_button.show()
-        self.retry_button.raise_()
-        self.retry_button.move(
-            (self.width() - self.retry_button.width()) // 2,
-            (self.height() - self.retry_button.height()) // 2,
-        )
+        self.retry_button.hide()
         self.update()
         self.failed.emit(message)
 
@@ -504,6 +506,7 @@ class MegaPoseCameraWidget(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._center_retry_button()
         self.update()
 
     def showEvent(self, event):
