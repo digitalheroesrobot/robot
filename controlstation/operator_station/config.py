@@ -19,6 +19,11 @@ ROBOT_FRAMES = {
     2: "openarmx_robot2_body_link0",
     3: "openarmx_robot3_body_link0",
 }
+ROBOT_TCP_FRAMES = {
+    1: "openarmx_left_hand_tcp",
+    2: "openarmx_robot2_left_hand_tcp",
+    3: "openarmx_robot3_left_hand_tcp",
+}
 ROBOT_TOPICS = {
     1: "/paint_visualization",
     2: "/robot2/paint_visualization",
