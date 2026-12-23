@@ -43,7 +43,8 @@ class ManualTests(unittest.TestCase):
         records=sparse_group_records(route,1.,np.eye(4),150.,sig)
         with patch("core.standard_waypoints.generate_standard_geometry",side_effect=AssertionError("manual must not generate")):
             out=finish_sparse_groups(records,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
-        self.assertTrue(all(np.isclose(r["_atx_target_speed_mm_s"],150.) for r in out))
+        length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in out],axis=0),axis=1).sum()
+        self.assertTrue(all(np.isclose(r["_atx_target_speed_mm_s"],length/r["_atx_window_s"]) for r in out))
         self.assertGreater(len(out),len(poses))
         for p in poses:
             self.assertTrue(any(np.allclose(r["nozzle_point_product"],p["nozzle_mm"]) for r in out))
@@ -133,7 +134,7 @@ class ManualTests(unittest.TestCase):
                 .03,minimum,300.,hole_sample_validator=lambda p,q:True)
             length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in dense],axis=0),axis=1).sum()
             window=(route["end_x_m"]-route["start_x_m"])/.03
-            speed=max(minimum,length/window)
+            speed=length/window
             self.assertTrue(all(np.isclose(r["_atx_target_speed_mm_s"],speed) for r in dense))
             self.assertTrue(all(np.isclose(r["_atx_window_s"],window) for r in dense))
             self.assertTrue(all(np.isclose(r["_atx_painting_time_s"],length/speed) for r in dense))
@@ -149,10 +150,11 @@ class ManualTests(unittest.TestCase):
         self.assertEqual((chosen["start_x_m"],chosen["end_x_m"]),(.45,.5))
         sig=context_signature(*self.mesh,self.profile,5.,45.)
         sparse=sparse_group_records(chosen,1.,np.eye(4),150.,sig)
-        for preferred,expected in ((150.,30.),(400.,30.),(1.,30.)):
+        for preferred in (150.,400.,1.):
             dense=finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),
                 .03,30.,300.,hole_sample_validator=lambda p,q:True,preferred_speed=preferred)
             length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in dense],axis=0),axis=1).sum()
+            expected=length/((.5-.45)/.03)
             for r in dense:
                 self.assertAlmostEqual(r["_standard_confirmed_world_x_m"],.45)
                 self.assertAlmostEqual(r["_atx_end_x_m"],.5)

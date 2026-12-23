@@ -69,6 +69,28 @@ class SpeedFallbackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"speed changed"):
             group_speed_bounds(r,30.,300.,start_x=start,conveyor_mm_s=30.,source_mm_factor=1.)
 
+    def test_calculated_subminimum_speed_is_fixed_through_at2(self):
+        length,window=121.6,5.5
+        speed=length/window
+        r=rows(window=window,length=length)
+        for row in r:
+            row.update(_atx_calculated_speed=True,_atx_target_speed_mm_s=speed,
+                       _atx_painting_time_s=window,_atx_selected_start_x_m=.5)
+        self.assertAlmostEqual(speed,22.10909090909091)
+        np.testing.assert_allclose(group_speed_bounds(r,30.,300.,start_x=.5,
+            conveyor_mm_s=30.,source_mm_factor=1.),[speed,speed])
+        calls=[]
+        def analyse(source,*args,**kw):
+            low,high=kw["fixed_x_min_paint_speed_mm_s"],kw["fixed_x_paint_speed_mm_s"]
+            calls.append((low,high))
+            return result(source,low,high,[speed])
+        job=self.run_search(r,analyse)["validated_job"]
+        self.assertEqual(calls,[(speed,speed)])
+        self.assertAlmostEqual(job["plan"]["atx_certified_speed_mm_s"],speed)
+        r[0]["_atx_target_speed_mm_s"]=150.
+        with self.assertRaises(ValueError):
+            group_speed_bounds(r,30.,300.,start_x=.5,conveyor_mm_s=30.,source_mm_factor=1.)
+
     def test_hole_exact_window_cruise_never_uses_normal_default(self):
         for saved_speed in (150.,60.39):
             length=201.3

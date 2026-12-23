@@ -106,8 +106,8 @@ class ATXPoseReport(QDialog):
         if prepared is not None:
             summary=QLabel(f"{len(self.routes)} available group(s) · {len(self.failed_groups)} unavailable. "
                 "Apply ATX groups to materialize and CAD-check their routes automatically. "
-                "Explicitly selected X areas use the calculated length / available time (clamped to the approved minimum). "
-                "Recommended areas retain the configured speed policy; AT2 and AT4 must still pass the proposed speed.")
+                "ATX uses the exact calculated length / assigned time. "
+                "Speeds above the configured maximum are rejected; AT2 and AT4 must still pass the proposed speed.")
             if self._side_groups and not self._optimize_side:
                 summary.setText(summary.text()+"\nSide surfaces: choose an X area, close this report, "
                     "then click OPTIMIZE SIDE SURFACE to build connected vertical strokes.")

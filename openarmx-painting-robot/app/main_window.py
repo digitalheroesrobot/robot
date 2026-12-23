@@ -663,7 +663,7 @@ class MainWindow(QMainWindow):
             tuple((r.get(FIELD),r.get(BATCH),r.get("_standard_world_x_candidate_archive_id"),
                    r.get("surface_group_id"),r.get("_atx_target_speed_mm_s"),
                    r.get("_atx_end_x_m"),r.get("_atx_window_s"),r.get("_atx_painting_time_s"),
-                   r.get("_atx_selected_start_x_m"),r.get("_atx_side_area_start_x_m"),r.get("_atx_side_area_end_x_m"),
+                   r.get("_atx_selected_start_x_m"),r.get("_atx_calculated_speed"),r.get("_atx_side_area_start_x_m"),r.get("_atx_side_area_end_x_m"),
                    r.get("_atx_side_baseline_world_x_m"),r.get("_atx_side_corridor_mm")) for r in records),
             (str(self.coordinate_unit),float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["waypoint_spacing_mm"]),float(self.robot_settings["at2_min_paint_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),fixed_x_tilt_limit(self.robot_settings),
             json.dumps(self.sprayer_profile,sort_keys=True,allow_nan=False),

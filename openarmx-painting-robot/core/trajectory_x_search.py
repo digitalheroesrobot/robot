@@ -215,7 +215,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             atx_bounds=None
             # A manually confirmed area (or strict side slot) is a fixed
             # conveyor contract, also during AT3 reanalysis.
-            fixed_area=any("_atx_selected_start_x_m" in r or "_atx_side_corridor_mm" in r for r in rows)
+            fixed_area=any("_atx_selected_start_x_m" in r or "_atx_side_corridor_mm" in r or r.get("_atx_calculated_speed") is True for r in rows)
             if confirmed_only or fixed_area:
                 from core.atx_route_draft import group_speed_bounds
                 from core.trajectory_reachability import _unit_scale_to_meters

@@ -77,7 +77,7 @@ def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,
         raise PlanRejected("Lead fallback restricted to short strokes (<=30 mm)")
     zero=np.zeros(7)
     for speed in speeds:
-        if not ((.05<=speed<=.30) if fixed_adaptive_speed else (.10<=speed<=.15)):
+        if not ((0<speed<=.30) if fixed_adaptive_speed else (.10<=speed<=.15)):
             raise PlanRejected("Lead cruise outside adaptive policy")
         for mode,path in (("NATURAL_CUBIC",CubicSpline(s,q,axis=0,bc_type="natural")),
                           ("BOUNDED_C2",_bounded_joint_path(s,q))):

@@ -172,11 +172,12 @@ class SideTests(unittest.TestCase):
         self.assertEqual(len(route["side_partials"]),3)
         self.assertEqual([p["pose_ids"] for p in route["side_partials"]],[[7,8,9],[6,5,4],[1,2,3]])
         baseline=route["side_baseline"]
-        self.assertLess(baseline["span_mm"],10.)
+        self.assertLessEqual(baseline["span_mm"],40.+1e-6)
         self.assertGreater(baseline["original_span_mm"],90.)
         self.assertEqual(c["poses"],original)
         for part in route["side_partials"]:
-            self.assertGreaterEqual(part["speed_mm_s"],30.)
+            self.assertGreater(part["speed_mm_s"],0.)
+            self.assertAlmostEqual(part["speed_mm_s"],part["length_mm"]/part["window_s"])
             self.assertLessEqual(part["speed_mm_s"],300.)
             self.assertGreaterEqual(part["start_x_m"],route["start_x_m"])
             self.assertLessEqual(part["end_x_m"],route["end_x_m"])
@@ -359,7 +360,7 @@ class SideTests(unittest.TestCase):
         self.assertEqual(route["covered_pose_ids"],[4,5,6])
         self.assertEqual(len(route["side_partials"]),1)
         part=route["side_partials"][0]
-        self.assertAlmostEqual(part["speed_mm_s"],max(30.,part["length_mm"]/route["available_time_s"]))
+        self.assertAlmostEqual(part["speed_mm_s"],part["length_mm"]/route["available_time_s"])
         c=copy.deepcopy(self.cat)
         c["stations"]=[s for s in c["stations"] if s["index"]%2==0]
         self.assertFalse(select_sampled_groups(c)["groups"])

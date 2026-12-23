@@ -2369,7 +2369,7 @@ class ProductViewer(QWidget):
             first_atx = first.get("_atx_target_speed_mm_s")
             second_atx = second.get("_atx_target_speed_mm_s")
             if (first_atx is not None and first_atx == second_atx
-                    and np.isfinite(first_atx) and 30. <= first_atx <= 300.):
+                    and np.isfinite(first_atx) and 0. < first_atx <= 300.):
                 selected = float(first_atx)
                 atx_speeds.add(selected)
                 # Explicit internal bore ATX uses wall-impact arc length.

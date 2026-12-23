@@ -322,7 +322,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         gap_m=float(np.min(np.diff(grid[lo:hi+1])))
         available_s=float((grid[hi]-grid[lo])/conveyor)
         paint_budget=available_s-max(0,active_tracks-1)*gap_m/conveyor
-        calculated=min(maximum,max(config["minimum"],target_length/max(paint_budget,1e-9)))
+        calculated=min(maximum,target_length/max(paint_budget,1e-9)) if target_length>0 else maximum
         free_end=np.full(len(grid),hi,dtype=int)
         for k in range(hi-1,lo-1,-1):
             free_end[k]=k if occupied[k] else free_end[k+1]
@@ -357,7 +357,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                             if not vertical_slice_ok(prefixes[si],j0,j1):continue
                             budget=(grid[last]-cursor)/conveyor
                             if length>maximum*budget+1e-8:break
-                            target=maximum if mode=="compact_fast" else (calculated if mode=="calculated" else preferred)
+                            target=maximum if mode=="compact_fast" else calculated
                             if mode=="grid":
                                 desired=cursor+conveyor*length/target
                                 end_i=min(last,max(i+1,int(np.searchsorted(grid,desired-1e-12))))
@@ -410,7 +410,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     round(sum(p["length_mm"] for p in parts),7),
                     -round(max(0.,metrics["span_mm"]-2*corridor_mm),7),
                     -round(metrics["span_mm"],7),
-                    -len(parts),-max(p["speed_mm_s"] for p in parts))
+                    -round(max(p["speed_mm_s"] for p in parts),7),
+                    -round(sum(p["speed_mm_s"]*p["length_mm"] for p in parts),7),-len(parts))
         original,original_edges=schedule("grid")
         original_baseline=_baseline_metrics(original,geometry["strokes"],by_id,product,conveyor)
         partials,used_edges,baseline=[],set(),None
@@ -424,30 +425,38 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             consider(*schedule(mode))
         # Try centered schedules even when a full-coverage schedule already
         # exists. Do not sacrifice an anchor to improve the X alignment.
-        proposals,limited=_baseline_search(tracks,grid,passed,occupied,lo,hi,conveyor,preferred,maximum,
-            rotation,poses,stop,corridor_mm=corridor_mm,fixed_first=fixed_first,extra_speeds=(calculated,))
+        proposals,limited=_baseline_search(tracks,grid,passed,occupied,lo,hi,conveyor,calculated,maximum,
+            rotation,poses,stop,corridor_mm=corridor_mm,fixed_first=fixed_first)
         for candidate,edges in proposals:consider(candidate,edges)
         # When the best route is still incomplete or wide, try a wider
         # baseline search, retaining the strict search result as a candidate.
         if not baseline or len({k for p in partials for k in p["pose_ids"]})<len(reachable) or baseline["span_mm"]>2*corridor_mm+1e-6:
             broad=min(500.,max(corridor_mm,float((grid[hi]-grid[lo])*1000.)))
             if broad>corridor_mm+1e-6:
-                proposals,more=_baseline_search(tracks,grid,passed,occupied,lo,hi,conveyor,preferred,maximum,
-                    rotation,poses,stop,corridor_mm=broad,fixed_first=fixed_first,extra_speeds=(calculated,))
+                proposals,more=_baseline_search(tracks,grid,passed,occupied,lo,hi,conveyor,calculated,maximum,
+                    rotation,poses,stop,corridor_mm=broad,fixed_first=fixed_first)
                 limited=limited or more
                 for candidate,edges in proposals:consider(candidate,edges)
-        # A single selected-area stroke uses length / available time,
-        # clamped to the configured minimum, if the checked bracket allows.
-        if fixed_first and len(partials)==1:
-            part=partials[0]
-            speed=max(config["minimum"],part["length_mm"]/available_s)
-            end=float(grid[lo]+conveyor*part["length_mm"]/speed)
-            if speed<=maximum and end<=part["checked_bracket_x_m"][1]+1e-9 and not occupied[lo:hi].any():
-                trial=[dict(part,start_x_m=float(grid[lo]),end_x_m=end,speed_mm_s=speed,
-                    window_s=(end-grid[lo])/conveyor,painting_time_s=part["length_mm"]/speed,
-                    reserved_until_x_m=min(float(grid[-1]),end+gap_m))]
-                metrics=_baseline_metrics(trial,geometry["strokes"],by_id,product,conveyor)
-                if admissible(trial,metrics):partials,baseline=trial,metrics
+        # Fill the actual available checked slot of each selected strip,
+        # keeping the chosen starts and reserving the spray-off gap before
+        # the next strip. No coating-speed floor or default cruise override.
+        if partials:
+            trial=[]
+            for i,p in enumerate(partials):
+                start=p["start_x_m"]
+                limit=min(float(grid[hi]),p["checked_bracket_x_m"][1])
+                if i+1<len(partials):
+                    limit=min(limit,partials[i+1]["start_x_m"]-gap_m)
+                # The existing slot is already checked; avoid floating-point
+                # shrinkage when the retained transfer allowance is exact.
+                end=max(p["end_x_m"],limit)
+                seconds=(end-start)/conveyor
+                speed=p["length_mm"]/seconds
+                trial.append(dict(p,end_x_m=end,window_s=seconds,painting_time_s=seconds,
+                    speed_mm_s=speed,reserved_until_x_m=min(float(grid[-1]),end+gap_m)))
+            metrics=_baseline_metrics(trial,geometry["strokes"],by_id,product,conveyor)
+            if admissible(trial,metrics) and (len(trial)==1 or metrics["span_mm"]<=max(2*corridor_mm,baseline["span_mm"])+1e-6):
+                partials,baseline=trial,metrics
         # Store the exact common clock, including idle gaps. It is not a
         # fabricated inter-stroke robot transfer. Preserve the selected origin.
         cursor=float(grid[lo])

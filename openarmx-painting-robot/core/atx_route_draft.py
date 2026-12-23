@@ -7,6 +7,7 @@ SPEED_FIELD="_atx_target_speed_mm_s"
 TIMING_FIELDS=("_atx_end_x_m","_atx_window_s","_atx_painting_time_s")
 SINGLE_STATION_FIELD="_atx_single_station"
 SELECTED_START_FIELD="_atx_selected_start_x_m"
+CALCULATED_SPEED_FIELD="_atx_calculated_speed"
 
 
 def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,progress=lambda _:None):
@@ -32,7 +33,7 @@ def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,pr
                 stop()
                 seconds=(hi-lo)/conveyor
                 if seconds<=0:continue
-                speed=max(minimum,length/seconds)
+                speed=length/seconds
                 if speed>maximum+1e-9:continue
                 yield dict(group=gid,start_x_m=lo,end_x_m=hi,window_s=seconds,
                     speed_mm_s=min(speed,maximum),painting_time_s=length/min(speed,maximum),
@@ -119,6 +120,8 @@ def draft_records(result,factor,actor,spacing):
             metadata[SELECTED_START_FIELD]=float(result["start_x_m"])
         if not result.get("stationary_only"):
             metadata.update(zip(TIMING_FIELDS,(result["end_x_m"],result["window_s"],result["painting_time_s"])))
+            if not result.get("single_station"):
+                metadata[CALCULATED_SPEED_FIELD]=True
         row.update(metadata)
         for guide in row.get("_standard_guide",[]):guide.update(metadata)
     return records
@@ -128,7 +131,8 @@ def group_speed(rows,minimum,maximum):
     """Return exact ATX target only for a completely tagged group."""
     tagged=[r[SPEED_FIELD] for r in rows if SPEED_FIELD in r]
     if not tagged:return None
-    if len(tagged)!=len(rows) or not all(math.isfinite(v) and minimum<=v<=maximum for v in tagged) or max(tagged)-min(tagged)>1e-9:
+    exact=bool(rows) and all(r.get(CALCULATED_SPEED_FIELD) is True for r in rows)
+    if len(tagged)!=len(rows) or not all(math.isfinite(v) and 0<v<=maximum+1e-9 and (exact or v>=minimum) for v in tagged) or max(tagged)-min(tagged)>1e-9:
         raise ValueError("ATX group speed inconsistent or outside the current approved speed range.")
     return float(tagged[0])
 
@@ -156,8 +160,25 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
     # provisional policy, rather than implying more conveyor reachability.
     if any(r.get(SINGLE_STATION_FIELD,False) for r in rows):
         return preferred,preferred
-    if any("_atx_side_corridor_mm" in r for r in rows):
+    if any(r.get(CALCULATED_SPEED_FIELD) is True for r in rows):
+        if not all(r.get(CALCULATED_SPEED_FIELD) is True for r in rows):
+            raise ValueError("Incomplete calculated ATX timing; reapply the area.")
+        if not math.isclose(nominal,window,rel_tol=0,abs_tol=1e-7):
+            raise ValueError("Calculated ATX speed must consume its assigned painting slot; reapply the area.")
+        if source_mm_factor is not None:
+            key="surface_point_product" if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows) else "nozzle_point_product"
+            points=np.asarray([r[key] for r in rows],float)
+            strokes=[(r.get("group_id"),r.get("stroke_id")) for r in rows]
+            same=np.asarray([a==b for a,b in zip(strokes,strokes[1:])],bool)
+            length=float(np.linalg.norm(np.diff(points,axis=0),axis=1)[same].sum())*source_mm_factor
+            if not math.isclose(length/window,preferred,rel_tol=1e-6,abs_tol=1e-5):
+                raise ValueError("Calculated ATX trajectory length/speed changed; reapply the area.")
+        if any(SELECTED_START_FIELD in r for r in rows) and not all(
+                SELECTED_START_FIELD in r and math.isclose(float(r[SELECTED_START_FIELD]),start_x,abs_tol=1e-9,rel_tol=0) for r in rows):
+            raise ValueError("ATX selected start X changed; reapply the selected area.")
         return preferred,preferred
+    if any("_atx_side_corridor_mm" in r for r in rows):
+        raise ValueError("Legacy side-surface speed; rerun Optimize Side Surface and apply the route.")
     explicit=any(SELECTED_START_FIELD in r for r in rows)
     if explicit:
         if not all(SELECTED_START_FIELD in r and math.isclose(float(r[SELECTED_START_FIELD]),start_x,abs_tol=1e-9,rel_tol=0) for r in rows):
@@ -736,7 +757,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 speed=float(part["speed_mm_s"])
                 if (not float(route["start_x_m"])-1e-9<=start<end<=float(route["end_x_m"])+1e-9
                         or not math.isclose(length,part["length_mm"],abs_tol=1e-6,rel_tol=1e-8)
-                        or not minimum<=speed<=maximum or seconds<=0 or length/speed>seconds+1e-8
+                        or not 0<speed<=maximum+1e-9 or seconds<=0 or not math.isclose(length/speed,seconds,abs_tol=1e-7)
                         or (index and start<side_parts[index-1]["end_x_m"]-1e-9)):
                     raise ValueError(f"Group {gid}: side-surface scheduled length or time changed; rerun ATX.")
                 timing=dict(start_x_m=start,end_x_m=end,window_s=seconds,painting_time_s=length/speed)
@@ -752,13 +773,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                             stationary_only=not moving_proposal)
             else:
                 if seconds<=0:raise ValueError(f"Group {gid}: invalid conveyor window.")
-                required=max(minimum,length/seconds)
-                if required>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {required:.3f} mm/s exceeds {maximum:.3f} mm/s.")
-                # Hole begins with the approved minimum; other methods keep
-                # the normal configured preference. The selected X interval
-                # can require a higher speed. AT2/AT4 still certify it.
-                initial=minimum if (route.get("explicit_window") or stroke.get("hole_route")) else (preferred_speed or minimum)
-                speed=min(maximum,max(required,initial))
+                required=length/seconds
+                if required>maximum+1e-9:raise ValueError(f"Group {gid}: calculated required speed {required:.3f} mm/s exceeds configured maximum {maximum:.3f} mm/s. Change the X area or conveyor speed; no substitute speed used.")
+                speed=required
                 timing=dict(window_s=seconds,painting_time_s=length/speed)
             dense=draft_records(dict(route,group=group_id,strokes=[stroke],speed_mm_s=speed,**timing),
                                 factor,actor,spacing)

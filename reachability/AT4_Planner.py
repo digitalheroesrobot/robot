@@ -745,7 +745,8 @@ def atx_timing(source, x, settings):
         raise PlanRejected("Inconsistent ATX timing within group")
     speed,end,window,nominal=values[0]
     conveyor=settings["conveyor"]
-    if not (max(30.,settings.get("atx_min_speed",.03)*1000)<=speed<=300 and speed<=settings["paint_speed"]*1000+1e-8
+    exact=all(r.get("_atx_calculated_speed") is True for r in source)
+    if not (0<speed<=300 and (exact or speed>=max(30.,settings.get("atx_min_speed",.03)*1000)) and speed<=settings["paint_speed"]*1000+1e-8
             and conveyor>0 and settings["x_min"]<=x<end<=settings["x_max"]+1e-9
             and 0<nominal<=window+1e-8 and math.isclose((end-x)/conveyor,window,abs_tol=1e-7)):
         raise PlanRejected("ATX window, conveyor or speed policy changed; regenerate ranked route")
@@ -896,8 +897,12 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
         length_mm=sum(lengths)*1000.
         required_mm_s=length_mm/timing["window"]
         effective_mm_s=length_mm/timing["nominal"]
-        minimum_mm_s=max(30.,settings.get("atx_min_speed",.03)*1000.)
+        exact=all(r.get("_atx_calculated_speed") is True for r in source)
+        minimum_mm_s=0. if exact else max(30.,settings.get("atx_min_speed",.03)*1000.)
         expected_mm_s=max(minimum_mm_s,required_mm_s)
+        if exact and (not math.isclose(target,required_mm_s,rel_tol=1e-6,abs_tol=1e-5)
+                      or not math.isclose(timing["nominal"],timing["window"],abs_tol=1e-7)):
+            raise PlanRejected("Calculated ATX speed does not match finalized length and assigned slot; regenerate ATX.")
         manual_hole=all(r.get("_hole_route") or
                         r.get("surface_point_source")=="HOLE_INSERTION_PLANE" for r in source)
         log(f"[AT4 TIMING] Group {g['group_id']}: X={x:.6f}..{timing['end_x']:.6f} m, "
