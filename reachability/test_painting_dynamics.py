@@ -469,6 +469,94 @@ class DynamicsTests(unittest.TestCase):
         self.assertEqual(len(checked[4]),len(targets))
         np.testing.assert_allclose([[p.x,p.y,p.z] for p in checked[4]],poses[:,:3],atol=1e-10)
 
+    def test_hole_optimizer_retries_after_live_rejections(self):
+        from dataclasses import make_dataclass
+        from unittest.mock import Mock
+        from Fixed_X_Dynamics import _certify_at_speed
+        from types import ModuleType
+        legacy=ModuleType("Reachability_Search")
+        legacy.left_positions=lambda _:np.zeros(7)
+        target_type=make_dataclass("Target",[(k,float) for k in "row_index x y z qx qy qz qw".split()])
+        model=LinearModel()
+        x=np.linspace(0.,.1,5)
+        poses=np.column_stack((x,np.zeros((len(x),5)),np.ones(len(x))))
+        targets=[target_type(i,*p) for i,p in enumerate(poses)]
+        seed=np.column_stack((poses[:,:3],np.zeros((len(x),4))))
+        limits=(model,np.ones(7),np.ones(7),np.full(7,np.inf))
+        result=(None,[],[0.]*len(x),"FAST")
+        node=SimpleNamespace(args=SimpleNamespace(fixed_x_paint_speed_mm_s=60.4,
+            fixed_x_min_paint_speed_mm_s=60.4,fixed_x_max_tilt_deg=45.,orientation_limit_deg=180.),
+            fixed_x_hole_rows=set(range(len(x))),alternative_constraints={},
+            check_stop=lambda:None,get_logger=lambda:SimpleNamespace(info=lambda _:None),
+            _fixed_x_live_limits=limits,last_failure_reason="AXIAL_GRAPH_COLLISION",
+            sampled_axial_stroke=Mock(side_effect=[None,result,result]))
+        section={"poses":poses,"segments":[{"positions":seed}]}
+        rejections=[]
+        def optimize(*args,**kwargs):
+            for _ in range(3):
+                try:
+                    kwargs["candidate_validator"](seed,poses,np.zeros(len(x)),np.zeros(len(x)))
+                    return seed,poses,np.zeros(len(x))
+                except PlanRejected as exc:
+                    rejections.append(str(exc))
+            raise PlanRejected("No live candidate")
+        with patch.dict("sys.modules",{"Reachability_Search":legacy}), \
+             patch("Fixed_X_Dynamics.capture_section",return_value=section), \
+             patch("Fixed_X_Dynamics.source_seeds",return_value=seed), \
+             patch("Fixed_X_Dynamics.retime_paint",return_value={}), \
+             patch("Fixed_X_Dynamics.validation_samples",return_value=[]), \
+             patch("Fixed_X_Dynamics.validate_paint_geometry"), \
+             patch("Fixed_X_Dynamics.certify",side_effect=[PlanRejected("joint spike"),PlanRejected("retimed collision"),None]) as cert, \
+             patch("Fixed_X_Dynamics.optimize_configurations",side_effect=optimize):
+            checked,method,error=_certify_at_speed(node,None,targets,result)
+        self.assertIsNone(error)
+        self.assertEqual(len(checked[4]),len(targets))
+        self.assertEqual(method,"SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE")
+        self.assertEqual(node.sampled_axial_stroke.call_count,3)
+        self.assertEqual(cert.call_count,3)
+        self.assertIn("AXIAL_GRAPH_COLLISION",rejections[0])
+        self.assertIn("retimed collision",rejections[1])
+        self.assertAlmostEqual(cert.call_args.args[4],.0604)
+
+    def test_unplanned_hole_requires_complete_live_certificate(self):
+        from dataclasses import make_dataclass
+        from unittest.mock import Mock
+        from types import ModuleType
+        from Fixed_X_Dynamics import recover_unplanned_hole
+        legacy=ModuleType("Reachability_Search")
+        legacy.left_positions=lambda _:np.zeros(7)
+        target_type=make_dataclass("Target",[(k,float) for k in "row_index x y z qx qy qz qw".split()])
+        poses=np.column_stack((np.linspace(0.,.1,5),np.zeros((5,5)),np.ones(5)))
+        targets=[target_type(i,*p) for i,p in enumerate(poses)]
+        model=LinearModel()
+        seed=np.column_stack((poses[:,:3],np.zeros((5,4))))
+        model.candidates=Mock(return_value=[[(q,0.,0.,0.) for q in seed]])
+        limits=(model,np.ones(7),np.ones(7),np.full(7,np.inf))
+        result=(None,[],[0.]*5,"FAST")
+        node=SimpleNamespace(args=SimpleNamespace(fixed_x_paint_speed_mm_s=60.4,
+            fixed_x_min_paint_speed_mm_s=60.4,fixed_x_max_tilt_deg=45.,orientation_limit_deg=180.),
+            fixed_x_hole_rows=set(range(5)),alternative_constraints={},MAX_CARTESIAN_JUMP_RAD=.3,
+            check_stop=lambda:None,get_logger=lambda:SimpleNamespace(info=lambda _:None),
+            _fixed_x_live_limits=limits,sampled_axial_stroke=Mock(side_effect=[None,result]))
+        def optimize(*args,**kwargs):
+            kwargs["candidate_validator"](seed,poses,np.zeros(5),np.zeros(5))
+            return seed,poses,np.zeros(5)
+        with patch.dict("sys.modules",{"Reachability_Search":legacy}), \
+             patch("Fixed_X_Dynamics.capture_section"), \
+             patch("Fixed_X_Dynamics.retime_paint",return_value={}), \
+             patch("Fixed_X_Dynamics.validation_samples",return_value=[]), \
+             patch("Fixed_X_Dynamics.validate_paint_geometry"), \
+             patch("Fixed_X_Dynamics.certify") as cert, \
+             patch("Fixed_X_Dynamics.optimize_configurations",side_effect=optimize):
+            self.assertIsNone(recover_unplanned_hole(node,None,targets))
+            self.assertIsNone(node._fixed_x_selected_speed_mm_s)
+            cert.assert_not_called()
+            checked=recover_unplanned_hole(node,None,targets)
+        self.assertEqual(len(checked[4]),5)
+        self.assertEqual(node._fixed_x_selected_speed_mm_s,60.4)
+        cert.assert_called_once()
+        self.assertAlmostEqual(cert.call_args.args[4],.0604)
+
     def test_integrated_cannot_bypass_independent_validation(self):
         from Integrated_Painting import optimize_integrated_hole
         with self.assertRaisesRegex(PlanRejected,"independent certification"):

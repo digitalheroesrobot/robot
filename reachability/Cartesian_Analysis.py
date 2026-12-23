@@ -395,14 +395,21 @@ class CartesianAnalysis(SequentialPathBuilder):
         samples = self.axial_model.checked_samples(targets, path, stop=self.check_stop)
         if samples is None:
             self.note_failure("AXIAL_CARTESIAN_GEOMETRY")
+            self.get_logger().info(f"Axial graph dense geometry rejected rows "
+                                   f"{targets[0].row_index}-{targets[-1].row_index}")
             return None
         self.get_logger().info(f"Axial graph geometry: {len(samples)} samples, "
                                "position tolerance=0.1mm, orientation tolerance=0.1deg")
         # Collision-check dense geometry samples using the live scene.
-        for _, _, q in samples:
+        for index, alpha, q in samples:
             self.check_stop()
-            good, _ = self.state_valid(set_left_positions(start, [float(x) for x in q]))
+            good, response = self.state_valid(set_left_positions(start, [float(x) for x in q]))
             if not good:
+                contacts=getattr(response,"contacts",()) or ()
+                pairs=", ".join(f"{getattr(c,'contact_body_1','?')} / {getattr(c,'contact_body_2','?')}"
+                                for c in contacts[:5])
+                self.get_logger().info(f"Axial graph collision: source row {targets[index].row_index}, "
+                                       f"edge fraction {alpha:.4f}; contacts: {pairs or 'not reported'}")
                 self.note_failure("AXIAL_GRAPH_COLLISION")
                 return None
         goal = set_left_positions(start, [float(x) for x in path[0][0]])

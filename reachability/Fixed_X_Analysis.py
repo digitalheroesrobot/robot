@@ -285,6 +285,19 @@ def run_fixed_x(node, strokes, stopped_error):
                 record(targets,result,method,prevalidated=True,dynamic_error=error)
                 return
             method=UNSOLVED_STATUS
+            # A dense geometric candidate can fail before dynamics optimization
+            # ever sees the complete original Hole stroke. Try a numerical seed
+            # without admitting it as geometry, and require full live validation.
+            if (len(targets)>=4 and len(targets)==len(stroke)
+                    and not internal and adaptive_range
+                    and node.args.fixed_x_min_paint_speed_mm_s==configured_speed
+                    and all(t.row_index in getattr(node,"fixed_x_hole_rows",set())
+                            and t.row_index not in node.alternative_constraints for t in targets)):
+                from Fixed_X_Dynamics import recover_unplanned_hole
+                recovered=recover_unplanned_hole(node,current,targets)
+                if recovered:
+                    record(targets,recovered,recovered[3],prevalidated=True)
+                    return
         else:
             result, method = try_local(node, current, targets)
             if result:

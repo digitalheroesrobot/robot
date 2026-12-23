@@ -218,6 +218,103 @@ def surface_sample_validator(node,targets,constraints,model,distance,hole_check=
     return check_surface
 
 
+def _live_smoothed_candidate(node,start,targets,reference,q,poses,distance,radius,
+                             limits,speed,*,hole,strict_bore):
+    """Accept only after dense geometry, approach and exact live retiming checks."""
+    model=limits[0]
+    constraints=node.alternative_constraints
+    hole_check=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None
+    selected=[replace(t,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
+              for t,p in zip(targets,poses)]
+    if all(t.row_index in constraints for t in targets):
+        if not validate_alternative_path(model,targets,constraints,
+                [(p,x,d,0.,0.) for p,x,d in zip(selected,q,distance)],node.check_stop,
+                tilt_deg=node.args.fixed_x_max_tilt_deg):
+            raise PlanRejected("Smoothed joint path violates original surface corridor")
+    node.check_stop()
+    candidate=node.sampled_axial_stroke(start,selected,[(x,0.,0.,0.) for x in q],source_knots=True)
+    if candidate is None:
+        raise PlanRejected("Smoothed geometry or live approach/collision checks failed: "+
+                           str(getattr(node,"last_failure_reason","no detailed failure code")))
+    candidate=(*candidate[:3],"SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE",selected)
+    check_surface=surface_sample_validator(node,targets,constraints,model,distance,hole_check)
+    certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check_surface)
+    if hole and np.any(radius>0.):
+        deviation=np.linalg.norm(poses[:,:3]-reference[:,:3],axis=1)
+        node.get_logger().info(f"[FIXED X DYNAMICS] Explicit HOLE corner adjustment: "
+                               f"max TCP deviation {np.max(deviation)*1000:.4f} mm; "
+                               f"{np.count_nonzero(deviation>1e-5)} changed points")
+    return candidate
+
+
+def recover_unplanned_hole(node,start,targets):
+    """Try full-stroke numerical seeds when no live geometry candidate exists.
+    
+    Seeds are NEVER recorded as geometry or exported. Only the same live
+    admission checks as ordinary optimized candidates can produce a result.
+    Restricted to explicit, non-bore Hole paths with one fixed ATX speed.
+    """
+    if (len(targets)<4 or getattr(node.args,"fixed_x_min_paint_speed_mm_s",None)!=node.args.fixed_x_paint_speed_mm_s
+            or any(t.row_index not in getattr(node,"fixed_x_hole_rows",set())
+                   or t.row_index in getattr(node,"fixed_x_internal_rows",set())
+                   or t.row_index in node.alternative_constraints for t in targets)):
+        return None
+    from Reachability_Search import left_positions
+    from time import monotonic
+    node._fixed_x_selected_speed_mm_s=None
+    node._fixed_x_timing_profile=None
+    speed=node.args.fixed_x_paint_speed_mm_s/1000.
+    def log(msg):
+        node.get_logger().info(f"[FIXED X WHOLE HOLE] {msg}")
+    try:
+        if not hasattr(node,"_fixed_x_live_limits"):
+            node._fixed_x_live_limits=get_limits(node)
+        limits=node._fixed_x_live_limits
+        model,v,a,j=limits
+        reference=np.asarray([[t.x,t.y,t.z,t.qx,t.qy,t.qz,t.qw] for t in targets],float)
+        initial=np.asarray(left_positions(start))
+        deadline=monotonic()+15.
+        def bounded_stop():
+            node.check_stop()
+            if monotonic()>deadline:
+                raise TimeoutError("Whole-hole axial seed search budget exhausted")
+        paths=model.candidates(targets,initial,count=12,
+            roll_limit=node.args.orientation_limit_deg,jump_limit=node.MAX_CARTESIAN_JUMP_RAD,
+            stop=bounded_stop,log=log)
+        log(f"Numerical whole-stroke seeds: {len(paths)}; not live geometry")
+        accepted={}
+        def preflight(q,poses,distance,radius):
+            corridor=hole_sample_validator(reference,radius)
+            def geometry_check(plan):
+                validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
+                                        sample_validator=corridor)
+            plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
+                minimum_speed=None,geometry_check=geometry_check,short_stroke=False,
+                spray_off_leads=True,fixed_adaptive_speed=True,actual_tcp_arc=True)
+            if plan is None:
+                raise PlanRejected("Empty optimized painting segment")
+            geometry_check(plan)
+            accepted["candidate"]=_live_smoothed_candidate(
+                node,start,targets,reference,q,poses,distance,radius,limits,speed,
+                hole=True,strict_bore=False)
+        # One bounded whole-stroke recovery before the existing diagnostic
+        # subdivision; no extra speed search or change of limits.
+        if paths:
+            seed=np.asarray([item[0] for item in paths[0]])
+            optimize_configurations(model,targets,reference,seed,{},v,a,speed,
+                node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,node.check_stop,
+                corner_allowance=hole_corner_allowance(reference),candidate_validator=preflight,
+                branch_start=initial,log=log)
+            candidate=accepted["candidate"]
+            node._fixed_x_selected_speed_mm_s=node.args.fixed_x_paint_speed_mm_s
+            log("Complete original stroke passed live preflight")
+            return candidate
+    except (ValueError,RuntimeError,TimeoutError) as exc:
+        log(f"Whole-stroke recovery rejected: {exc}")
+    node._fixed_x_timing_profile=None
+    return None
+
+
 def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
     node._fixed_x_timing_profile=None
     method=method or (result[3] if len(result)>3 else "CARTESIAN_COMPLETE")
@@ -413,6 +510,13 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
                 maximum_speed=speed*1.05 if internal else None, surface_distance_m=surface_distance, sample_validator=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None)
+            if hole:
+                # A numerical pass is not a certificate. Keep the live checks
+                # inside the optimizer callback so a rejected branch can be
+                # replaced by the next stage, at the same requested speed.
+                chosen["candidate"]=_live_smoothed_candidate(
+                    node,start,targets,reference,q,poses,distance,radius,limits,speed,
+                    hole=hole,strict_bore=strict_bore)
             chosen["radius"]=radius.copy()
         from Reachability_Search import left_positions
         def optimize(seed):
@@ -432,29 +536,9 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                 q,poses,distance=optimize(alternate_seed)
             except PlanRejected as second:
                 raise PlanRejected(f"{first}; continuity-seeded optimization: {second}") from second
-        hole_check=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else chosen["radius"]) if hole or strict_bore else None
-        if hole and np.any(chosen["radius"]>0.):
-            deviation=np.linalg.norm(poses[:,:3]-reference[:,:3],axis=1)
-            node.get_logger().info(f"[FIXED X DYNAMICS] Explicit HOLE corner adjustment: "
-                                   f"max TCP deviation {np.max(deviation)*1000:.4f} mm; "
-                                   f"{np.count_nonzero(deviation>1e-5)} changed points")
-        selected=[replace(t,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
-                  for t,p in zip(targets,poses)]
-        path=[(x,0.,0.,0.) for x in q]
-        # Retain original surface checks, including between waypoints.
-        if all(t.row_index in constraints for t in targets):
-            if not validate_alternative_path(model,targets,constraints,
-                    [(p,x,d,0.,0.) for p,x,d in zip(selected,q,distance)],node.check_stop,
-                    tilt_deg=node.args.fixed_x_max_tilt_deg):
-                raise PlanRejected("Smoothed joint path violates original surface corridor")
-        candidate=node.sampled_axial_stroke(start,selected,path,source_knots=True)
-        if candidate is None:
-            raise PlanRejected("Smoothed geometry or live approach/collision checks failed")
-        candidate=(*candidate[:3],"SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE",selected)
-        # Validate original surface at exact retimed spline samples; don't only
-        # verify the changed TCP poses. Non-surface targets retain original TCP.
-        check_surface=surface_sample_validator(node,targets,constraints,model,distance,hole_check)
-        certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check_surface)
+        candidate=chosen["candidate"] if hole else _live_smoothed_candidate(
+            node,start,targets,reference,q,poses,distance,chosen["radius"],limits,speed,
+            hole=hole,strict_bore=strict_bore)
         return candidate,candidate[3],None
     except (ValueError,TimeoutError,RuntimeError) as exc:
         # Keep effective (scaled) live limits in the export diagnostic too,
