@@ -306,13 +306,19 @@ class OperatorHMI(QMainWindow):
         self.megapose_frame = QFrame()
         self.megapose_frame.setObjectName("RightSection")
         mp = QVBoxLayout(self.megapose_frame)
+        self.megapose_layout = mp
         mp.setContentsMargins(0, 0, 0, 0)
         mp.setSpacing(0)
         self.megapose_view = QLabel("MEGAPOSE SCREEN\nCAMERA VIEW")
         self.megapose_view.setObjectName("MegaPoseView")
         self.megapose_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.megapose_view.setFixedHeight(270)
-        mp.addWidget(self.megapose_view, 0)
+        mp.addWidget(self.megapose_view, 1)
+        self.megapose_status = QLabel("FAKE MEGAPOSE INPUT")
+        self.megapose_status.setObjectName("MetricUnit")
+        self.megapose_status.setFixedHeight(22)
+        self.megapose_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mp.addWidget(self.megapose_status, 0)
         rail.addWidget(self.megapose_frame, 0)
 
         self.robot_frame = QFrame()
@@ -702,6 +708,16 @@ class OperatorHMI(QMainWindow):
             # Notify the visualization service after the dialog has validated all product files.
             self.product_selected.emit(self.selected_product)
             self._refresh_start_enabled()
+
+    def set_megapose_widget(self, widget):
+        """Replace the fake-data text view with the isolated live camera widget."""
+        self.megapose_view.hide()
+        self.megapose_layout.insertWidget(0, widget, 1)
+        widget.setFixedHeight(248)
+        widget.show()
+
+    def set_megapose_status(self, message):
+        self.megapose_status.setText(str(message))
 
     def set_environment_widget(self, widget):
         self._environment_widget = widget
