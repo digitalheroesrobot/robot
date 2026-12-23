@@ -405,7 +405,7 @@ class OperatorHMI(QMainWindow):
             speed = QLCDNumber()
             speed.setObjectName("PaintingSpeedDigits")
             self._configure_lcd(speed, 3, "#438FF0")
-            speed.setMinimumHeight(50)
+            speed.setFixedHeight(48)
             speed.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             speed.display("--.-")
             unit = QLabel("mm/s")
@@ -414,6 +414,8 @@ class OperatorHMI(QMainWindow):
             robot_column.addWidget(robot_name)
             robot_column.addWidget(speed)
             robot_column.addWidget(unit)
+            robot_column.insertStretch(0, 1)
+            robot_column.addStretch(1)
             paint_values.addLayout(robot_column, 1)
             self.paint_speed_labels[robot] = speed
         paint_layout.addLayout(paint_values)
@@ -478,7 +480,7 @@ class OperatorHMI(QMainWindow):
         value_row.setSpacing(5)
         value = QLCDNumber()
         OperatorHMI._configure_lcd(value, digits, digit_color)
-        value.setMinimumHeight(50)
+        value.setFixedHeight(48)
         value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         value.display(initial)
         value_row.addWidget(value, 1)
@@ -511,7 +513,7 @@ class OperatorHMI(QMainWindow):
             OperatorHMI._configure_lcd(
                 display, 4, "#438FF0" if display is entry else "#25C4B5"
             )
-            display.setMinimumHeight(50)
+            display.setFixedHeight(48)
             display.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             display.display("0000")
         separator = QLabel("/")
