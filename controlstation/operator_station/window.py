@@ -336,11 +336,11 @@ class OperatorHMI(QMainWindow):
 
         paint_tile = QFrame()
         paint_tile.setObjectName("MetricTile")
-        paint_tile.setMinimumHeight(104)
+        paint_tile.setMinimumHeight(148)
         paint_tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         paint_layout = QVBoxLayout(paint_tile)
-        paint_layout.setContentsMargins(12, 8, 12, 8)
-        paint_layout.setSpacing(5)
+        paint_layout.setContentsMargins(12, 10, 12, 10)
+        paint_layout.setSpacing(8)
         paint_title = QLabel("PAINTING SPEED")
         paint_title.setObjectName("MetricName")
         paint_layout.addWidget(paint_title)
@@ -354,14 +354,19 @@ class OperatorHMI(QMainWindow):
             robot_column.setSpacing(1)
             robot_name = QLabel(f"ROBOT {robot}")
             robot_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            robot_name.setStyleSheet("color:#AFC2CD;font-size:10px;font-weight:800;")
+            robot_name.setStyleSheet("color:#AFC2CD;font-size:12px;font-weight:900;letter-spacing:1px;")
             speed = QLabel("--")
             speed.setObjectName("MetricValue")
             speed.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            speed.setStyleSheet("font-family:monospace;font-size:21px;font-weight:900;color:#F0FFFC;")
+            speed.setMinimumHeight(48)
+            speed.setStyleSheet(
+                "font-family:'DejaVu Sans Mono';font-size:31px;font-weight:900;"
+                "color:#DDFBF5;background:#02090D;border:1px solid #31515D;"
+                "border-radius:4px;padding:3px 2px;"
+            )
             unit = QLabel("mm/s")
             unit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            unit.setStyleSheet("color:#8199A5;font-size:10px;font-weight:700;")
+            unit.setStyleSheet("color:#A4BAC4;font-size:12px;font-weight:800;letter-spacing:1px;")
             robot_column.addWidget(robot_name)
             robot_column.addWidget(speed)
             robot_column.addWidget(unit)
@@ -402,7 +407,7 @@ class OperatorHMI(QMainWindow):
     def _create_metric_tile(caption):
         tile = QFrame()
         tile.setObjectName("MetricTile")
-        tile.setMinimumHeight(72)
+        tile.setMinimumHeight(82)
         tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QHBoxLayout(tile)
         layout.setContentsMargins(14, 8, 12, 8)
@@ -412,6 +417,12 @@ class OperatorHMI(QMainWindow):
         value = QLabel("--")
         value.setObjectName("MetricValue")
         value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        value.setMinimumHeight(42)
+        value.setStyleSheet(
+            "font-family:'DejaVu Sans Mono';font-size:20px;font-weight:900;"
+            "color:#DDFBF5;background:#02090D;border:1px solid #31515D;"
+            "border-radius:4px;padding:4px 7px;"
+        )
         layout.addWidget(name, 1)
         layout.addWidget(value, 1)
         return tile
@@ -429,10 +440,15 @@ class OperatorHMI(QMainWindow):
     def set_production_metrics(self, object_speed_mm_s, entry_count, fully_painted_count):
         speed_label = self.metric_labels.get("object_speed")
         if speed_label is not None:
-            speed_label.setText("-- mm/s" if object_speed_mm_s is None else f"{float(object_speed_mm_s):.1f} mm/s")
+            speed_label.setText(
+                "--.- mm/s" if object_speed_mm_s is None
+                else f"{float(object_speed_mm_s):06.1f} mm/s"
+            )
         count_label = self.metric_labels.get("count")
         if count_label is not None:
-            count_label.setText(f"{int(entry_count)} / {int(fully_painted_count)}")
+            count_label.setText(
+                f"{int(entry_count):04d} / {int(fully_painted_count):04d}"
+            )
 
     def set_robot_status(self, robot, status, message):
         index = int(robot) - 1
@@ -672,7 +688,9 @@ class OperatorHMI(QMainWindow):
         total_seconds = int(elapsed)
         hours, remainder = divmod(total_seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
-        self.metric_labels["time"].setText(f"{hours:02d}:{minutes:02d}:{seconds:02d}")
+        self.metric_labels["time"].setText(
+            f"{hours:03d}:{minutes:02d}:{seconds:02d}"
+        )
 
     def set_shutdown_callback(self, callback):
         self._shutdown_callback = callback
