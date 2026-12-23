@@ -10,6 +10,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
     QToolButton, QVBoxLayout, QWidget, QSizePolicy, QScrollArea, QProgressBar,
+    QMessageBox,
 )
 
 from .widgets.product_select_dialog import ObjectSelectDialog
@@ -78,6 +79,8 @@ class OperatorHMI(QMainWindow):
         self.selected_product = ""
         self._environment_ready = False
         self._operation_state = "READY"
+        self._reset_completed = False
+        self._last_robot_mode = "REAL"
         self.active_page = "REAL"
         self.expanded_view = None
         self._shutdown_callback = None
@@ -528,11 +531,18 @@ class OperatorHMI(QMainWindow):
 
     def set_operation_state(self, state, message=""):
         normalized = str(state).upper()
+        previous = self._operation_state
         if normalized in (
             "READY", "RUNNING", "PAUSING", "PAUSED", "PAUSE_FAILED",
             "STOPPING", "STOPPED", "STOP_FAILED", "RESETTING", "RESET_FAILED",
         ):
             self._operation_state = normalized
+        if normalized == "RESETTING":
+            self._reset_completed = False
+        elif normalized == "READY" and previous == "RESETTING":
+            self._reset_completed = True
+        elif normalized in ("RUNNING", "RESET_FAILED"):
+            self._reset_completed = False
         self._refresh_start_enabled()
         if message:
             self.start_button.setToolTip(message)
@@ -548,6 +558,20 @@ class OperatorHMI(QMainWindow):
         self.set_operation_state(state, message)
 
     def _select_page(self, page):
+        if page in ("REAL", "SIMULATION") and page != self._last_robot_mode:
+            if not self._reset_completed or self._operation_state != "READY":
+                for name, button in self.menu_buttons.items():
+                    button.setChecked(name == self.active_page)
+                QMessageBox.warning(
+                    self,
+                    "MODE SWITCH BLOCKED",
+                    "REAL and SIMULATION can be switched only after RESET has "
+                    "successfully returned every active robot to HOME and cleared "
+                    "the current operation state.",
+                )
+                return
+            self._last_robot_mode = page
+
         self.active_page = page
         self.page_selected.emit(page)
         for name, button in self.menu_buttons.items():
