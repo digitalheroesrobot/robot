@@ -1,4 +1,4 @@
-"""Per-object painting orchestration and START/STOP/RESET state control."""
+"""Per-object painting orchestration and START/PAUSE/RESUME/RESET state control."""
 
 import math
 import os
@@ -22,7 +22,7 @@ from ..config import (
 
 
 class PaintingOrchestrator(QObject):
-    """Schedule painting tasks and coordinate safe STOP and HOME RESET."""
+    """Schedule painting tasks and coordinate PAUSE/RESUME and HOME RESET."""
 
     state_changed = Signal(str, str)
     WORKSPACE = Path.home() / "openarmx_ws"
@@ -246,7 +246,7 @@ class PaintingOrchestrator(QObject):
                 return False
         if self._state not in ("STOPPED", "PAUSED", "PAUSE_FAILED", "RESET_FAILED"):
             self.state_changed.emit(
-                "FAILED", f"RESET is available only after STOP has completed; current state={self._state}."
+                "FAILED", f"RESET is available only after all robots are paused or safely stopped; current state={self._state}."
             )
             return False
         if not ACTIVE_ROBOTS:
