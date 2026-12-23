@@ -24,7 +24,7 @@ def main():
         QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
         #Root { background:#0B1118; border:1px solid #24404C; }
         #Brand { color:#F0F6FA; font-size:25px; font-weight:800; letter-spacing:1.2px; }
-        #Clock { color:#56D9F2; font-family:monospace; font-size:36px; font-weight:800; padding:0 14px; }
+        #Clock { color:#78E8F4; font-family:monospace; font-size:39px; font-weight:900; padding:0 8px; background:transparent; }
         #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
         #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
         #ProductThumbnail { color:#AFC2CD; background:#07121A; border:1px solid #286071; border-radius:4px; }
@@ -50,7 +50,7 @@ def main():
         #RobotLabel { color:#F0F6FA; font-size:13px; font-weight:900; letter-spacing:1.2px; }
         #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
         #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
-        #MetricValue { color:#F0FFFC; font-family:monospace; font-size:27px; font-weight:900; }
+        #MetricValue { color:#83E9F4; font-family:monospace; font-size:30px; font-weight:900; padding:0; background:transparent; }
         #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
         #StartButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
