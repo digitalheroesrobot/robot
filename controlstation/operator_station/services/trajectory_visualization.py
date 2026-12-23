@@ -51,7 +51,10 @@ class TrajectoryVisualizationManager(QObject):
         self._executor = None
         self._thread = None
         self._pose_timer = None
+        self._marker_timer = None
         self._tf_broadcaster = None
+        self._tf_buffer = None
+        self._tf_listener = None
         self._transform_stamped_type = None
         self._product_pose = None
         self._publishers = {}
@@ -88,6 +91,8 @@ class TrajectoryVisualizationManager(QObject):
             from rclpy.context import Context
             from rclpy.executors import SingleThreadedExecutor
             from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            from rclpy.time import Time
+            from tf2_ros import Buffer, TransformListener
             from geometry_msgs.msg import Point, TransformStamped
             from tf2_ros import TransformBroadcaster
             from visualization_msgs.msg import Marker, MarkerArray
@@ -120,10 +125,18 @@ class TrajectoryVisualizationManager(QObject):
             self._point_type = Point
             self._transform_stamped_type = TransformStamped
             self._tf_broadcaster = TransformBroadcaster(node)
+            self._tf_buffer = Buffer()
+            self._tf_listener = TransformListener(
+                self._tf_buffer, node, spin_thread=False
+            )
 
-            # Publish marker data only when a product is selected or RViz becomes ready.
             # TF carries the frequently changing product pose without reloading the STL.
             self._pose_timer = node.create_timer(0.05, self._publish_product_transform)
+            # RViz may start before robot_state_publisher restores robot-base TF
+            # after a REAL/SIMULATION switch. Replay cached markers until it does.
+            self._marker_timer = node.create_timer(
+                1.0, self._publish_markers_when_frames_ready
+            )
             self._thread = threading.Thread(
                 target=executor.spin,
                 name="operator-station-visualization",
@@ -593,6 +606,27 @@ class TrajectoryVisualizationManager(QObject):
             self._clear_pending = {robot: True for robot in ACTIVE_ROBOTS}
         self._publish_all()
 
+    def _publish_markers_when_frames_ready(self):
+        """Replay cached markers so late TF and RViz subscriptions cannot lose paths."""
+        with self._lock:
+            has_markers = (
+                self._product_marker is not None
+                or any(self._trajectory_markers.values())
+            )
+        if has_markers:
+            self._publish_all()
+
+    def _robot_frame_is_available(self, robot):
+        if self._tf_buffer is None:
+            return False
+        try:
+            from rclpy.time import Time
+            return self._tf_buffer.can_transform(
+                "world", ROBOT_FRAMES[robot], Time()
+            )
+        except Exception:
+            return False
+
     def _publish_all(self):
         """Publish the current product marker and all three fixed CSV path marker sets."""
         if self._node is None:
@@ -611,9 +645,12 @@ class TrajectoryVisualizationManager(QObject):
                     self._product_marker.header.stamp = stamp
                     array.markers.append(self._product_marker)
 
-                for marker in self._trajectory_markers[robot]:
-                    marker.header.stamp = stamp
-                    array.markers.append(marker)
+                # Do not send robot-base paths until RViz can resolve their frame.
+                # The periodic replay above retries as soon as the new TF tree is ready.
+                if self._robot_frame_is_available(robot):
+                    for marker in self._trajectory_markers[robot]:
+                        marker.header.stamp = stamp
+                        array.markers.append(marker)
 
                 self._publishers[robot].publish(array)
 
@@ -622,6 +659,9 @@ class TrajectoryVisualizationManager(QObject):
         if self._pose_timer is not None:
             self._pose_timer.cancel()
             self._pose_timer = None
+        if self._marker_timer is not None:
+            self._marker_timer.cancel()
+            self._marker_timer = None
         if self._executor is not None:
             try:
                 self._executor.shutdown(timeout_sec=2.0)
@@ -643,6 +683,9 @@ class TrajectoryVisualizationManager(QObject):
 
         self._publishers = {}
         self._tf_broadcaster = None
+        self._tf_buffer = None
+        self._tf_listener = None
+        self._marker_timer = None
         self._transform_stamped_type = None
         self._product_pose = None
         self._executor = None
