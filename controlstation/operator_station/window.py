@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QTimer, QSize, QByteArray, Signal
 from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLCDNumber, QMainWindow, QPushButton,
     QToolButton, QVBoxLayout, QWidget, QSizePolicy, QScrollArea, QProgressBar,
     QMessageBox,
 )
@@ -109,9 +109,13 @@ class OperatorHMI(QMainWindow):
         brand.setMinimumHeight(58)
         header.addWidget(brand)
         header.addStretch()
-        self.clock_label = QLabel("--:--:--")
+        self.clock_label = QLCDNumber()
         self.clock_label.setObjectName("Clock")
-        self.clock_label.setMinimumHeight(58)
+        self.clock_label.setDigitCount(8)
+        self.clock_label.setSegmentStyle(QLCDNumber.SegmentStyle.Flat)
+        self.clock_label.setFrameShape(QFrame.Shape.NoFrame)
+        self.clock_label.setFixedSize(252, 54)
+        self.clock_label.setStyleSheet("background:transparent; border:0;")
         header.addWidget(self.clock_label)
         language = QLabel("EN (US)")
         language.setObjectName("Language")
@@ -336,11 +340,11 @@ class OperatorHMI(QMainWindow):
 
         paint_tile = QFrame()
         paint_tile.setObjectName("MetricTile")
-        paint_tile.setMinimumHeight(142)
+        paint_tile.setFixedHeight(108)
         paint_tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         paint_layout = QVBoxLayout(paint_tile)
-        paint_layout.setContentsMargins(12, 9, 12, 9)
-        paint_layout.setSpacing(6)
+        paint_layout.setContentsMargins(10, 4, 10, 4)
+        paint_layout.setSpacing(2)
         paint_title = QLabel("PAINTING SPEED")
         paint_title.setObjectName("MetricName")
         paint_layout.addWidget(paint_title)
@@ -351,17 +355,21 @@ class OperatorHMI(QMainWindow):
         for robot in (1, 2, 3):
             robot_column = QVBoxLayout()
             robot_column.setContentsMargins(0, 0, 0, 0)
-            robot_column.setSpacing(1)
+            robot_column.setSpacing(0)
             robot_name = QLabel(f"ROBOT {robot}")
             robot_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            robot_name.setStyleSheet("color:#AFC2CD;font-size:12px;font-weight:900;letter-spacing:1px;")
-            speed = QLabel("--")
+            robot_name.setStyleSheet("color:#AFC2CD;font-size:10px;font-weight:800;letter-spacing:0.8px;")
+            speed = QLCDNumber()
             speed.setObjectName("MetricValue")
-            speed.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            speed.setMinimumHeight(42)
+            speed.setDigitCount(5)
+            speed.setSegmentStyle(QLCDNumber.SegmentStyle.Flat)
+            speed.setFrameShape(QFrame.Shape.NoFrame)
+            speed.setFixedHeight(34)
+            speed.setStyleSheet("background:transparent; border:0;")
+            speed.display("--.-")
             unit = QLabel("mm/s")
             unit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            unit.setStyleSheet("color:#A4BAC4;font-size:13px;font-weight:800;letter-spacing:1px;")
+            unit.setStyleSheet("color:#A4BAC4;font-size:10px;font-weight:700;letter-spacing:0.6px;")
             robot_column.addWidget(robot_name)
             robot_column.addWidget(speed)
             robot_column.addWidget(unit)
@@ -423,7 +431,7 @@ class OperatorHMI(QMainWindow):
         label = self.paint_speed_labels.get(int(robot))
         if label is None:
             return
-        label.setText("--" if speed_mm_s is None else f"{float(speed_mm_s):.1f}")
+        label.display("--.-" if speed_mm_s is None else f"{float(speed_mm_s):05.1f}")
 
     def set_production_metrics(self, object_speed_mm_s, entry_count, fully_painted_count):
         speed_label = self.metric_labels.get("object_speed")
@@ -669,7 +677,7 @@ class OperatorHMI(QMainWindow):
         self.other_page.show()
 
     def _update_clock(self):
-        self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
+        self.clock_label.display(datetime.now().strftime("%H:%M:%S"))
         elapsed = self._operation_elapsed_seconds
         if self._operation_timer_started_at is not None:
             elapsed += max(0.0, time.monotonic() - self._operation_timer_started_at)
