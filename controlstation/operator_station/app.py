@@ -113,18 +113,10 @@ def main():
     visualization.tcp_speed_changed.connect(window.set_painting_speed)
     window.set_production_metrics(None, 0, 0)
 
-    def show_megapose_pose_status(pose):
-        window.set_megapose_status(
-            f"ID {pose['object_id']}  |  "
-            f"X {pose['x']:.3f} m  |  "
-            f"Vx {pose['velocity'][0]:+.3f} m/s"
-        )
-
     if int(USE_FAKE_MEGAPOSE) == 1:
         # Preserve the existing synthetic JSON source and its validation unchanged.
         megapose_receiver = MegaPosePoseReceiver(window)
         megapose_receiver.status_changed.connect(window.megapose_view.setText)
-        megapose_receiver.pose_updated.connect(show_megapose_pose_status)
         megapose_receiver.pose_updated.connect(visualization.update_megapose_pose)
         megapose_receiver.start()
         app.aboutToQuit.connect(megapose_receiver.stop)
@@ -136,14 +128,7 @@ def main():
             window,
         )
         window.set_megapose_widget(megapose_camera)
-        megapose_camera.pose_updated.connect(show_megapose_pose_status)
         megapose_camera.pose_updated.connect(visualization.update_megapose_pose)
-        megapose_camera.failed.connect(
-            lambda message: window.set_megapose_status("MEGAPOSE ERROR: " + message)
-        )
-        megapose_camera.stopped.connect(
-            lambda: window.set_megapose_status("MEGAPOSE CAMERA STOPPED")
-        )
         app.aboutToQuit.connect(megapose_camera.stop)
 
     def on_trajectory_process_state(state, message):
