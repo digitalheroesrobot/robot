@@ -139,7 +139,7 @@ def main():
         if window.active_page == "REAL":
             active_robots = ", ".join(str(robot) for robot in ACTIVE_ROBOTS)
             pause_warning = (
-                "\\n\\nPAUSE WAS NOT CONFIRMED. Physically verify that every robot "
+                "\n\nPAUSE WAS NOT CONFIRMED. Physically verify that every robot "
                 "is completely stationary before allowing HOME motion."
                 if painting_orchestrator._state == "PAUSE_FAILED" else ""
             )
@@ -147,9 +147,9 @@ def main():
                 window,
                 "REAL ROBOT HOME MOTION",
                 "RESET will move all active real robots to HOME simultaneously. "
-                f"Active robots: {active_robots}.\\n\\n"
+                f"Active robots: {active_robots}.\n\n"
                 "Make sure every robot workspace is clear and it is safe to move."
-                f"{pause_warning}\\n\\n"
+                f"{pause_warning}\n\n"
                 "Continue?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
