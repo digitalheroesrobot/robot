@@ -296,8 +296,8 @@ class TrajectoryVisualizationManager(QObject):
         try:
             object_id = int(pose["object_id"])
             x = float(pose["x"])
-            y = float(pose["y"])
-            z = float(pose["z"])
+            y = float(INITIAL_PRODUCT_POSITION[1])
+            z = float(INITIAL_PRODUCT_POSITION[2])
             rpy = tuple(float(pose[key]) for key in ("roll", "pitch", "yaw"))
             velocity = tuple(float(value) for value in pose["velocity"])
             if len(velocity) != 3:
@@ -338,6 +338,8 @@ class TrajectoryVisualizationManager(QObject):
             entry_event["x"] = MEGAPOSE_ENTRY_X
             entry_event["entry_x"] = MEGAPOSE_ENTRY_X
             entry_event["observed_x"] = x
+            entry_event["y"] = y
+            entry_event["z"] = z
             entry_event["velocity"] = velocity
             entry_event["velocity_valid"] = velocity_valid
             entry_event["monotonic_timestamp"] = crossing_time
