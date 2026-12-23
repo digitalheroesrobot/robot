@@ -1294,7 +1294,7 @@ class OpenArmXCSVTcpJsonPath(Node):
 
             try:
                 rclpy.spin_until_future_complete(
-                    self, result_future, timeout_sec=0.20
+                    self, result_future, timeout_sec=0.10
                 )
             except KeyboardInterrupt:
                 self.get_logger().warning(
