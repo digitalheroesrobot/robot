@@ -364,7 +364,15 @@ def analyze_interactive_trajectory(
             # Tool-local surface offsets are invariant under the rigid
             # product-to-robot transform; keep this metadata separate from
             # the legacy exported route schema.
-            surface_metadata = {"route_method": "HOLE" if hole else "SURFACE"}
+            side = (fixed_x_filter and not hole
+                    and record.get("_atx_side_source_group") is not None
+                    and record.get("surface_point_source")!="INTERNAL_BORE_SURFACE")
+            surface_metadata = {"route_method": "HOLE" if hole else ("SIDE_SURFACE" if side else "SURFACE")}
+            if side:
+                # Internal analysis metadata only; the controller export is unchanged.
+                window = record.get("_atx_window_s")
+                if window is not None and np.isfinite(float(window)) and float(window)>0:
+                    surface_metadata["side_window_s"] = f"{float(window):.12f}"
             if not hole and recorded_distance is not None and working_distance_mm is not None:
                 surface = np.asarray(record["surface_point_product"], dtype=float)
                 offset = Rotation.from_quat(quaternion).as_matrix().T @ (surface-point) * scale_to_m
@@ -397,6 +405,8 @@ def analyze_interactive_trajectory(
         if timing_metadata:
             fields.extend(timing_fields)
         fields.extend(surface_fields)
+        if any("side_window_s" in row for row in input_rows):
+            fields.append("side_window_s")
         if progress_callback is not None and working_distance_mm is not None and recorded_distances:
             progress_callback(
                 f"[CONTROL STATION] Nominal={working_distance_mm:.3f}mm; "

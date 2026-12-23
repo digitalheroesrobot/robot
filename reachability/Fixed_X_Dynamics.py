@@ -320,6 +320,44 @@ def recover_unplanned_hole(node,start,targets):
     return None
 
 
+def recover_side_surface(node,start,targets,reference,seeds,limits,speed):
+    """Keep original side hits, fixed speed and slot; certify every candidate."""
+    from Side_Surface_Recovery import side_recovery_window, common_axis_candidates
+    window=side_recovery_window(node,targets)
+    if window is None:
+        return None
+    model,v,a,j=limits
+    constraints=node.alternative_constraints
+    log=lambda msg:node.get_logger().info(f"[FIXED X SIDE] {msg}")
+    for q,poses,distance in common_axis_candidates(model,targets,reference,seeds,constraints,
+            node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+            node.MAX_CARTESIAN_JUMP_RAD,node.check_stop):
+        try:
+            check_surface=surface_sample_validator(node,targets,constraints,model,distance)
+            def geometry_check(plan):
+                validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
+                                        sample_validator=check_surface)
+            plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,geometry_check=geometry_check,
+                              fixed_adaptive_speed=True)
+            if plan is None or plan["duration"]>window+1e-8:
+                raise PlanRejected("Common-axis paint duration exceeds the original ATX slot")
+            geometry_check(plan)
+            candidate=_live_smoothed_candidate(node,start,targets,reference,q,poses,distance,
+                np.zeros(len(reference)),limits,speed,hole=False,strict_bore=False)
+            timing=node._fixed_x_timing_profile
+            if (not timing or timing["duration_s"]>window+1e-8
+                    or abs(timing["min_cruise_mm_s"]-speed*1000.)>1e-7
+                    or abs(timing["max_cruise_mm_s"]-speed*1000.)>1e-7):
+                node._fixed_x_timing_profile=None
+                raise PlanRejected("Live common-axis timing does not fit the original fixed ATX slot")
+            log("Common-axis surface-hit recovery certified at unchanged ATX cruise")
+            return candidate
+        except (PlanRejected,TimeoutError) as exc:
+            node._fixed_x_timing_profile=None
+            log(f"Common-axis candidate rejected: {exc}")
+    return None
+
+
 def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
     node._fixed_x_timing_profile=None
     method=method or (result[3] if len(result)>3 else "CARTESIAN_COMPLETE")
@@ -379,6 +417,12 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
         seeds=source_seeds(model,section["segments"][-1]["positions"],section["poses"],
                            node.check_stop,lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
         reference=np.asarray(section["poses"],float)
+        # Explicit exterior Side Surface only; all other methods retain the
+        # original optimizer and timing. The failed original fast path is
+        # always tried first.
+        side_candidate=recover_side_surface(node,start,targets,reference,seeds,limits,speed)
+        if side_candidate is not None:
+            return side_candidate,side_candidate[3],None
         # Numerical seed shaping may use equivalent TCP speed; the final
         # timing and all admission tests always use the actual surface metric.
         seed_speed=speed
