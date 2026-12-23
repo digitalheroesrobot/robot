@@ -1012,6 +1012,20 @@ class OpenArmXCSVTcpJsonPath(Node):
             if t0 <= sample_time <= t1:
                 duration = t1 - t0
                 u = (sample_time - t0) / duration
+                if (
+                    len(first.velocities) == 7 and len(second.velocities) == 7
+                    and len(first.accelerations) == 7
+                    and len(second.accelerations) == 7
+                ):
+                    return [
+                        OpenArmXCSVTcpJsonPath._quintic_boundary_state(
+                            first.positions[j], first.velocities[j],
+                            first.accelerations[j], second.positions[j],
+                            second.velocities[j], second.accelerations[j],
+                            duration, sample_time - t0,
+                        )[0]
+                        for j in range(7)
+                    ]
                 if len(first.velocities) == 7 and len(second.velocities) == 7:
                     u2, u3 = u * u, u * u * u
                     h00 = 2.0 * u3 - 3.0 * u2 + 1.0
@@ -1193,6 +1207,8 @@ class OpenArmXCSVTcpJsonPath(Node):
                 list(map(float,end_velocities))
                 if end_velocities is not None else [0.0]*7
             )
+            candidate.joint_trajectory.points[0].accelerations=[0.0]*7
+            candidate.joint_trajectory.points[-1].accelerations=[0.0]*7
             if (
                 product_time_offset is not None
                 and not self._validate_transition_against_moving_product(
