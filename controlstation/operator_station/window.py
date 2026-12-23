@@ -189,7 +189,7 @@ class OperatorHMI(QMainWindow):
         paths = {
             "start": '<path d="M28 18 76 48 28 78Z" fill="{color}" stroke="none"/>',
             "stop": '<rect x="23" y="23" width="50" height="50" rx="7" fill="{color}" stroke="none"/>',
-            "reset": '<path d="M48 13a35 35 0 1 1-31 19"/><path d="M17 13v22h22"/><path d="M48 29v21l15 9"/>',
+            "reset": '<path d="m48 10 31 18v39L48 85 17 67V28Z"/><path d="M64 39a19 19 0 1 0 3 19"/><path d="M64 27v14H50"/>',
             "product": '<path d="m48 10 31 18v39L48 85 17 67V28Z"/><path d="m17 28 31 19 31-19M48 47v38M32 19l32 19"/>',
             "expand": '<path d="M14 36V14h22M60 14h22v22M82 60v22H60M36 82H14V60"/>',
             "retry": '<path d="M17 34a34 34 0 1 1-2 25"/><path d="M17 14v22h22"/>',
@@ -216,19 +216,13 @@ class OperatorHMI(QMainWindow):
             "ADMIN": '<path d="M48 9 76 20v22c0 19-12 31-28 40C32 73 20 61 20 42V20L48 9Z"/><path d="m35 47 9 9 19-21"/><path d="M48 9v12" opacity=".65"/>',
             "GUIDE": '<path d="M48 23c-10-9-22-10-34-7v55c13-3 25-2 34 7 9-9 21-10 34-7V16c-12-3-24-2-34 7Z"/><path d="M48 23v55M24 32c7-1 13 0 18 4M24 45c7-1 13 0 18 4M72 32c-7-1-13 0-18 4M72 45c-7-1-13 0-18 4"/>',
         }
-        icon_colors = {
-            "REAL": "#55E6D2",
-            "SIMULATION": "#42C7F5",
-            "ANALYSIS": "#A58BFF",
-            "ADMIN": "#F0B45B",
-            "GUIDE": "#83B9D2",
-        }
-        color = icon_colors.get(name, "#55E6D2")
+        # Keep all navigation icons in the same vivid cyan as the REAL icon.
+        color = "#55E6D2"
         artwork = icons.get(name, icons["GUIDE"])
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
-            f'<g fill="none" stroke="{color}" stroke-width="9" stroke-linecap="round" '
-            f'stroke-linejoin="round" opacity="0.22">{artwork}</g>'
+            f'<g fill="none" stroke="{color}" stroke-width="11" stroke-linecap="round" '
+            f'stroke-linejoin="round" opacity="0.30">{artwork}</g>'
             f'<g fill="none" stroke="{color}" stroke-width="3.5" stroke-linecap="round" '
             f'stroke-linejoin="round">{artwork}</g></svg>'
         )
@@ -532,9 +526,9 @@ class OperatorHMI(QMainWindow):
         separator = QLabel("/")
         separator.setObjectName("MetricSeparator")
         separator.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        separator.setFixedWidth(28)
+        separator.setFixedWidth(36)
         separator.setStyleSheet(
-            "color:#83E9F4;font-size:23px;font-weight:800;"
+            "color:#83E9F4;font-size:29px;font-weight:900;"
             "background:transparent;padding-bottom:3px;"
         )
         values.addWidget(entry, 1)
