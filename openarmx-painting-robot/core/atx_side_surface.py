@@ -51,7 +51,7 @@ def side_group_ids(catalogue):
     return {gid for gid,methods in groups.items() if "side_surface" in methods}
 
 
-def select_side_groups(catalogue, gids, selected_windows, reserved=()):
+def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=lambda:None):
     """Schedule nonoverlapping, bottom-up or top-down dense-guide fragments.
 
     Greedy chronological scheduling, not a global optimality claim. A one-grid
@@ -70,6 +70,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=()):
     passed={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
     ends=[{} for _ in grid]
     for i in range(len(grid)-1,-1,-1):
+        stop()
         following=ends[i+1] if i+1<len(grid) else {}
         ends[i]={p:following.get(p,i) for p in passed.get(i,())}
     occupied=np.zeros(max(0,len(grid)-1),bool)
@@ -77,6 +78,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=()):
         occupied |= (grid[:-1]<b-1e-10)&(grid[1:]>a+1e-10)
     ready=[];failed=[]
     for gid in sorted(gids):
+        stop()
         patches=sorted(int(p) for p,g in catalogue["surface_groups"].items() if int(g)==gid)
         if any(catalogue["surface_methods"][str(p)]!="side_surface" for p in patches):
             failed.append(dict(group=gid,reason="Assign side surfaces their own source group, separate from Circle, Edge and Hole."))
@@ -105,10 +107,12 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=()):
             free_end[k]=k if occupied[k] else free_end[k+1]
         used_edges=set();partials=[];i=lo
         while i<hi:
+            stop()
             if occupied[i]:i+=1;continue
             free=int(free_end[i])
             best=None
             for si,items,xyz,arc in tracks:
+                stop()
                 for a,(idx,p) in enumerate(items[:-1]):
                     if (si,a) in used_edges or ends[i].get(idx,i)<=i:continue
                     last=min(free,ends[i][idx]);j0=p["standard_point_index"]

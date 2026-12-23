@@ -14,7 +14,7 @@ from core.atx_group_availability import catalogue_filename,surfaces_without_spar
 
 
 class ATXPoseReport(QDialog):
-    def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None,availability=None):
+    def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None,availability=None, optimize_side=True, selected_windows=None, excluded_groups=()):
         super().__init__(parent)
         self.result=result
         self.provisional=result.get("status")=="ATX_HOLE_IK_PROVISIONAL"
@@ -23,7 +23,13 @@ class ATXPoseReport(QDialog):
         self.finish_requested=False
         self.routes=list((prepared or {}).get("groups",[]))
         self.failed_groups=list((prepared or {}).get("failed_groups",[]))
-        self._selected_windows={}
+        from core.atx_side_surface import side_group_ids
+        self._side_groups=side_group_ids(result)
+        self._optimize_side=optimize_side
+        self._excluded_groups=set(excluded_groups)
+        self._selected_windows=dict(selected_windows or {})
+        self.routes=[r for r in self.routes if r["group"] not in self._excluded_groups]
+        self.failed_groups=[r for r in self.failed_groups if r["group"] not in self._excluded_groups]
         self._availability=availability
         self._window_dirty=False
         self.route_plot=None; self.plot=None
@@ -102,11 +108,14 @@ class ATXPoseReport(QDialog):
                 "Apply ATX groups to materialize and CAD-check their routes automatically. "
                 "The selected X area is retained. The configured cruise is preferred, increased only if needed to fit; "
                 "AT2 and AT4 must still pass the proposed speed.")
+            if self._side_groups and not self._optimize_side:
+                summary.setText(summary.text()+"\nSide surfaces: choose an X area, close this report, "
+                    "then click OPTIMIZE SIDE SURFACE to build connected vertical strokes.")
             if self.failed_groups:
                 summary.setText(summary.text()+"\n"+"\n".join(
                     f"Group {r['group']}: {r['reason']}" for r in self.failed_groups))
             summary.setWordWrap(True); layout.addWidget(summary)
-        if self.routes:
+        if self.routes or (self._side_groups and self._optimize_side):
             route_view=QWidget(self); route_layout=QVBoxLayout(route_view)
             self.route_choice=QComboBox()
             for route in self.routes:
@@ -118,7 +127,7 @@ class ATXPoseReport(QDialog):
             self.route_choice.currentIndexChanged.connect(self.draw_route)
             self.route_choice.currentIndexChanged.connect(self._route_group_changed)
         controls=QHBoxLayout()
-        if self.routes:
+        if self.routes or (self._side_groups and self._optimize_side):
             self.save_button=QPushButton("Apply selected ATX group")
             self.save_button.clicked.connect(self.save_group); controls.addWidget(self.save_button)
             self.finish_button=QPushButton("Apply all ATX groups")
@@ -145,10 +154,14 @@ class ATXPoseReport(QDialog):
         gid=self.graph.groups.currentData()
         route=next((r for r in self.routes if r["group"]==gid),None)
         grid=self.result["world_x_m"]
+        deferred=gid in self._side_groups and not self._optimize_side
+        excluded=gid in self._excluded_groups
+        chosen=self._selected_windows.get(gid,(0,len(grid)-1))
+        self.window_start.setEnabled(not excluded);self.window_end.setEnabled(not excluded)
         self.window_start.blockSignals(True);self.window_end.blockSignals(True)
         try:
-            self.window_start.setCurrentIndex(grid.index(route["start_x_m"]) if route else 0)
-            self.window_end.setCurrentIndex(grid.index(route["end_x_m"]) if route else len(grid)-1)
+            self.window_start.setCurrentIndex(grid.index(route["start_x_m"]) if route else chosen[0])
+            self.window_end.setCurrentIndex(grid.index(route["end_x_m"]) if route else chosen[1])
         finally:
             self.window_start.blockSignals(False);self.window_end.blockSignals(False)
         self._window_dirty=False
@@ -162,6 +175,13 @@ class ATXPoseReport(QDialog):
             if hasattr(self,"route_choice"):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
                 self.route_choice.setCurrentIndex(index)
+        elif deferred:
+            self.window_info.setText("Side surface — X area retained for OPTIMIZE SIDE SURFACE. "
+                                     "No connected route has been generated yet.")
+            self.graph.plot.set_window(grid[chosen[0]],grid[chosen[1]])
+        elif excluded:
+            self.window_info.setText("This group is not part of side-surface optimization; its area is unchanged.")
+            self.graph.plot.set_window(grid[chosen[0]],grid[chosen[1]])
         else:
             self.window_info.setText("No available area for this group.")
             self.graph.plot.set_window(None,None)
@@ -189,13 +209,19 @@ class ATXPoseReport(QDialog):
         self.draw_route()
 
     def apply_window(self):
-        from core.atx_route_draft import select_sampled_groups
         gid=self.graph.groups.currentData()
-        if gid is None:return
+        if gid is None or gid in self._excluded_groups:return
         windows=dict(self._selected_windows)
         windows[gid]=(self.window_start.currentData(),self.window_end.currentData())
-        selection=select_sampled_groups(self.result,availability=self._availability,
-                                        selected_windows=windows)
+        if gid in self._side_groups and not self._optimize_side:
+            lo,hi=windows[gid]
+            if lo>=hi:
+                QMessageBox.warning(self,"ATX X area","Select two increasing sampled X stations.")
+                return
+            self._selected_windows=windows
+            self.sync_window()
+            return
+        selection=self._select_windows(windows)
         if not any(r["group"]==gid for r in selection["groups"]):
             reason=next((r["reason"] for r in selection["failed_groups"] if r["group"]==gid),
                         "Selected X area unavailable.")
@@ -211,10 +237,14 @@ class ATXPoseReport(QDialog):
         self._refresh_route_choices()
 
     def reset_window(self):
-        from core.atx_route_draft import select_sampled_groups
         gid=self.graph.groups.currentData()
+        if gid in self._excluded_groups:return
         windows=dict(self._selected_windows);windows.pop(gid,None)
-        selection=select_sampled_groups(self.result,availability=self._availability,selected_windows=windows)
+        if gid in self._side_groups and not self._optimize_side:
+            self._selected_windows=windows
+            self.sync_window()
+            return
+        selection=self._select_windows(windows)
         lost={r["group"] for r in self.routes if r["group"]!=gid}-{r["group"] for r in selection["groups"]}
         if lost:
             QMessageBox.warning(self,"ATX X area","Recommended area conflicts with group(s) "+", ".join(map(str,sorted(lost))))
@@ -222,6 +252,13 @@ class ATXPoseReport(QDialog):
         self._selected_windows=windows
         self.routes=selection["groups"];self.failed_groups=selection["failed_groups"]
         self._refresh_route_choices()
+
+    def _select_windows(self,windows):
+        from core.atx_route_draft import select_sampled_groups
+        selection=select_sampled_groups(self.result,availability=self._availability,
+            selected_windows=windows,optimize_side=self._optimize_side)
+        return {key:[r for r in rows if r["group"] not in self._excluded_groups]
+                for key,rows in selection.items()}
 
     def _draw_visible_tab(self,index):
         if index==1:

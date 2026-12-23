@@ -17,5 +17,21 @@ def prepare_atx_report(operation, context, *args, **kwargs):
     result = operation(*args, **kwargs)
     kwargs["progress_callback"]("[ATX] Preparing group availability and report…")
     availability = group_availability(result)
-    selection = select_sampled_groups(result, availability=availability)
+    selection = select_sampled_groups(result, availability=availability, optimize_side=False)
     return result, selection, availability, context_signature(*context)
+
+def prepare_side_optimization(result, availability, selected_windows, cancel_event, *, progress_callback):
+    """Optimize only from the validated in-memory catalogue, without rerunning IK."""
+    from core.atx_route_draft import select_sampled_groups
+    from core.atx_side_surface import side_group_ids
+    def stop():
+        if cancel_event.is_set():
+            raise RuntimeError("Side surface optimization cancelled.")
+    stop()
+    if not side_group_ids(result):
+        raise ValueError("No side-surface groups in the ATX result.")
+    progress_callback("[ATX] Optimizing vertical strokes from saved reachability samples…")
+    selection = select_sampled_groups(result, availability=availability,
+                                      selected_windows=selected_windows, optimize_side=True, stop=stop)
+    stop()
+    return selection

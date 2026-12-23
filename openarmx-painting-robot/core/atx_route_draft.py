@@ -192,10 +192,11 @@ def retime_group_records(rows,speed,bounds):
     return out
 
 
-def select_sampled_groups(catalogue, *, availability=None, selected_windows=None):
+def select_sampled_groups(catalogue, *, availability=None, selected_windows=None, optimize_side=True, stop=lambda:None):
     """Select the greatest common set of passed controls over adjacent X samples.
 
     Pure catalogue arithmetic: no new IK, CAD generation or interpolation.
+    UI scans defer side scheduling until the explicit optimization action.
     An isolated terminal station may retain controls for stationary AT2.
     It does not establish a moving availability window. Explicit selected
     windows use inclusive station indices and never fall back to ranking.
@@ -295,9 +296,9 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             uncovered_surface_ids=sorted(set(patches)-{p["surface_id"] for p in selected}),
             surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p for a in selected),
                                         total=sum(a["surface_id"]==p for a in all_poses)) for p in patches]))
-    if side_ids:
+    if side_ids and optimize_side:
         side_ready,side_failed=select_side_groups(catalogue,side_ids,selected_windows,
-            reserved=[(r["start_x_m"],r["end_x_m"]) for r in ready])
+            reserved=[(r["start_x_m"],r["end_x_m"]) for r in ready],stop=stop)
         ready.extend(side_ready);failed.extend(side_failed)
     geometry=catalogue.get("_standard_geometry")
     for route in ready:

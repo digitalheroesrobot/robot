@@ -70,6 +70,54 @@ class SideTests(unittest.TestCase):
             self.assertAlmostEqual(group[0]["_atx_target_speed_mm_s"],part["speed_mm_s"])
             self.assertTrue(all(r["spray_on"] for r in group))
 
+    def test_explicit_optimizer_only_after_atx_report(self):
+        import threading
+        from core.ui_analysis_preparation import prepare_atx_report,prepare_side_optimization
+        context=(*self.mesh,self.profile,5.,45.)
+        progress=lambda _:None
+        with patch("core.atx_side_surface.select_side_groups",side_effect=AssertionError("premature optimization")):
+            catalogue,selection,availability,signature=prepare_atx_report(
+                lambda **kw:self.cat,context,progress_callback=progress)
+        self.assertIs(catalogue,self.cat)
+        self.assertEqual(selection,dict(groups=[],failed_groups=[]))
+        self.assertGreater(availability[1]["best_pass_count"],0)
+        before=copy.deepcopy(catalogue["stations"])
+        selection=prepare_side_optimization(catalogue,availability,{1:(6,11)},
+                                            threading.Event(),progress_callback=progress)
+        self.assertEqual(selection["groups"][0]["covered_pose_ids"],[4,5,6])
+        self.assertEqual(catalogue["stations"],before)
+        stopped=threading.Event();stopped.set()
+        with self.assertRaisesRegex(RuntimeError,"cancelled"):
+            prepare_side_optimization(catalogue,availability,{},stopped,progress_callback=progress)
+
+    def test_deferred_mixed_report_keeps_regular_group_selection(self):
+        import threading
+        from core.ui_analysis_preparation import prepare_atx_report,prepare_side_optimization
+        c=copy.deepcopy(self.cat)
+        # Independent regular group added to the same catalogue, beyond the
+        # last side guide's window. The explicit optimizer may not modify it.
+        c["surface_groups"]["2"]=2;c["surface_methods"]["2"]="circular"
+        c["selected_surface_ids"].append(2);c["selected_group_ids"].append(2)
+        for p in c["poses"][:2]:
+            row=copy.deepcopy(p);row.update(group_id=2,surface_id=2,pose_id=len(c["poses"])+1)
+            c["poses"].append(row)
+        for st in c["stations"][-3:]:
+            st["checked_ids"]+=[9,10];st["solutions"] += [dict(pose_index=9),dict(pose_index=10)]
+            st["reach_bound_count"]+=2;c["reach_bound_counts"][st["index"]]+=2
+        progress=lambda _:None
+        _,initial,availability,_=prepare_atx_report(lambda **kw:c,
+            (*self.mesh,self.profile,5.,45.),progress_callback=progress)
+        self.assertEqual([r["group"] for r in initial["groups"]],[2])
+        after=prepare_side_optimization(c,availability,{},threading.Event(),progress_callback=progress)
+        regular=[r for r in after["groups"] if r["group"]==2]
+        self.assertEqual(regular[0]["covered_pose_ids"],initial["groups"][0]["covered_pose_ids"])
+        self.assertEqual(regular[0]["start_x_m"],initial["groups"][0]["start_x_m"])
+        self.assertEqual(regular[0]["end_x_m"],initial["groups"][0]["end_x_m"])
+        self.assertTrue(any(r.get("side_partials") for r in after["groups"]))
+        for r in after["groups"]:
+            for part in r.get("side_partials",[]):
+                self.assertLessEqual(part["end_x_m"],regular[0]["start_x_m"])
+
     def test_automatic_mixed_group_separation(self):
         from core.atx_side_surface import separate_side_assignments
         original={1:1,2:1,3:1,4:2,5:2,6:3,7:3,8:4}
@@ -150,7 +198,12 @@ class SideTests(unittest.TestCase):
                         workspace_conveyor_speed_mm_s=30.),threading.Event(),tilt_deg=45.,
                     progress_callback=lambda _:None,side_speed_bounds=(30.,100.,250.))
         self.assertEqual(loaded["_side_schedule"]["preferred"],100.)
-        self.assertEqual(len(select_sampled_groups(loaded)["groups"][0]["side_partials"]),3)
+        from core.ui_analysis_preparation import prepare_atx_report,prepare_side_optimization
+        _,initial,availability,_=prepare_atx_report(lambda **kw:loaded,
+            (*self.mesh,self.profile,5.,45.),progress_callback=lambda _:None)
+        self.assertEqual(initial["groups"],[])
+        optimized=prepare_side_optimization(loaded,availability,{},threading.Event(),progress_callback=lambda _:None)
+        self.assertEqual(len(optimized["groups"][0]["side_partials"]),3)
 
     def test_vertical_generation_uses_world_axis(self):
         class Clear:
