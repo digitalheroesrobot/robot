@@ -54,7 +54,8 @@ def main():
         #PaintingSpeedDigits { background:transparent; border:0; padding:0; }
         #MetricName { color:#AFC1D2; font-size:13px; font-weight:800; letter-spacing:0.5px; }
         #MetricDigits { background:transparent; border:0; padding:0; }
-        #MetricUnit { color:#91A9BC; font-size:11px; font-weight:700; }\n        #MetricSeparator { color:#7892AA; font-size:19px; font-weight:700; padding:0 3px; }
+        #MetricUnit { color:#91A9BC; font-size:11px; font-weight:700; }
+        #MetricSeparator { color:#7892AA; font-size:19px; font-weight:700; padding:0 3px; }
         #StartButton { color:#E9FFF8; background:#176B60; border:1px solid #2FC5A5; border-radius:5px; font-size:18px; font-weight:900; padding:8px 24px; spacing:12px; }
         #StartButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #StopButton { color:#FFF0F1; background:#812F3A; border:1px solid #E65B68; border-radius:5px; font-size:18px; font-weight:900; padding:8px 24px; spacing:12px; }
