@@ -115,7 +115,7 @@ class OperatorHMI(QMainWindow):
         self.clock_label.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
         self.clock_label.setSmallDecimalPoint(True)
         clock_palette = self.clock_label.palette()
-        clock_palette.setColor(QPalette.ColorRole.WindowText, QColor("#398AF3"))
+        clock_palette.setColor(QPalette.ColorRole.WindowText, QColor("#83E9F4"))
         clock_palette.setColor(QPalette.ColorRole.Light, QColor("#DCEBFA"))
         clock_palette.setColor(QPalette.ColorRole.Dark, QColor("#183B5B"))
         self.clock_label.setPalette(clock_palette)
@@ -129,7 +129,7 @@ class OperatorHMI(QMainWindow):
         header.addWidget(language)
         self.object_button = QPushButton("PRODUCT SELECT")
         self.object_button.setObjectName("ObjectSelect")
-        self.object_button.setIcon(self._draw_action_icon("product", "#4A9BEE"))
+        self.object_button.setIcon(self._draw_action_icon("product", "#55E6D2"))
         self.object_button.setIconSize(QSize(24, 24))
         self.object_button.setFixedHeight(52)
         self.object_button.clicked.connect(self._select_object)
@@ -211,7 +211,7 @@ class OperatorHMI(QMainWindow):
         # Render consistent, scalable HUD icons from SVG line artwork.
         icons = {
             "REAL": '<rect x="13" y="21" width="70" height="52" rx="10"/><path d="M28 21l6-9h22l6 9"/><circle cx="48" cy="47" r="17"/><circle cx="48" cy="47" r="7"/><path d="M70 31h3"/>',
-            "SIMULATION": '<path d="M48 9 83 28 48 47 13 28 48 9Z"/><path d="M13 28v39l35 20 35-20V28M48 47v40"/><path d="m39 35 20 12-20 12V35Z" fill="#398AF3" stroke="none"/><path d="m24 34 15 9M72 34 57 43" opacity=".65"/>',
+            "SIMULATION": '<path d="M48 9 83 28 48 47 13 28 48 9Z"/><path d="M13 28v39l35 20 35-20V28M48 47v40"/><path d="m39 35 20 12-20 12V35Z" fill="#55E6D2" stroke="none"/><path d="m24 34 15 9M72 34 57 43" opacity=".65"/>',
             "ANALYSIS": '<rect x="15" y="13" width="66" height="70" rx="8"/><path d="M25 70V55h12v15M45 70V39h12v31M65 70V25h7v45"/><path d="m24 46 17-12 13 5 18-18M65 21h7v7" stroke="#BBD5EC"/>',
             "ADMIN": '<path d="M48 9 76 20v22c0 19-12 31-28 40C32 73 20 61 20 42V20L48 9Z"/><path d="m35 47 9 9 19-21"/><path d="M48 9v12" opacity=".65"/>',
             "GUIDE": '<path d="M48 23c-10-9-22-10-34-7v55c13-3 25-2 34 7 9-9 21-10 34-7V16c-12-3-24-2-34 7Z"/><path d="M48 23v55M24 32c7-1 13 0 18 4M24 45c7-1 13 0 18 4M72 32c-7-1-13 0-18 4M72 45c-7-1-13 0-18 4"/>',
