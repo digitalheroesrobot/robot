@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, QSize, QByteArray, Signal
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtGui import QIcon, QPainter, QPixmap, QPalette
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLCDNumber, QMainWindow, QPushButton,
@@ -112,7 +112,13 @@ class OperatorHMI(QMainWindow):
         self.clock_label = QLCDNumber()
         self.clock_label.setObjectName("Clock")
         self.clock_label.setDigitCount(8)
-        self.clock_label.setSegmentStyle(QLCDNumber.SegmentStyle.Flat)
+        self.clock_label.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
+        self.clock_label.setSmallDecimalPoint(True)
+        clock_palette = self.clock_label.palette()
+        clock_palette.setColor(QPalette.ColorRole.WindowText, Qt.GlobalColor.cyan)
+        clock_palette.setColor(QPalette.ColorRole.Light, Qt.GlobalColor.white)
+        clock_palette.setColor(QPalette.ColorRole.Dark, Qt.GlobalColor.darkCyan)
+        self.clock_label.setPalette(clock_palette)
         self.clock_label.setFrameShape(QFrame.Shape.NoFrame)
         self.clock_label.setFixedSize(252, 54)
         self.clock_label.setStyleSheet("background:transparent; border:0;")
@@ -123,6 +129,8 @@ class OperatorHMI(QMainWindow):
         header.addWidget(language)
         self.object_button = QPushButton("PRODUCT SELECT")
         self.object_button.setObjectName("ObjectSelect")
+        self.object_button.setIcon(self._draw_action_icon("product", "#55E6D2"))
+        self.object_button.setIconSize(QSize(24, 24))
         self.object_button.setFixedHeight(52)
         self.object_button.clicked.connect(self._select_object)
         header.addWidget(self.object_button)
@@ -141,9 +149,9 @@ class OperatorHMI(QMainWindow):
         body.setSpacing(0)
         self.menu_widget = QWidget()
         self.menu_widget.setObjectName("Menu")
-        self.menu_widget.setFixedWidth(144)
+        self.menu_widget.setFixedWidth(124)
         menu_layout = QVBoxLayout(self.menu_widget)
-        menu_layout.setContentsMargins(6, 8, 6, 0)
+        menu_layout.setContentsMargins(5, 7, 5, 0)
         menu_layout.setSpacing(0)
         self.menu_buttons = {}
         for name, glyph in self.MENU:
@@ -151,14 +159,14 @@ class OperatorHMI(QMainWindow):
             button.setObjectName("MenuButton")
             button.setText(name)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            button.setIconSize(QSize(70, 70))
+            button.setIconSize(QSize(58, 58))
             button.setIcon(self._draw_menu_icon(name))
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            button.setMinimumWidth(128)
+            button.setMinimumWidth(108)
             button.setAutoRaise(True)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setCheckable(True)
-            button.setMinimumHeight(112)
+            button.setMinimumHeight(98)
             button.clicked.connect(lambda checked=False, page=name: self._select_page(page))
             menu_layout.addWidget(button)
             self.menu_buttons[name] = button
@@ -176,6 +184,26 @@ class OperatorHMI(QMainWindow):
 
         self._build_real_page()
         self._select_page("REAL")
+
+    def _draw_action_icon(self, name, color):
+        paths = {
+            "start": '<path d="M28 18 76 48 28 78Z" fill="{color}" stroke="none"/>',
+            "stop": '<rect x="23" y="23" width="50" height="50" rx="7" fill="{color}" stroke="none"/>',
+            "reset": '<path d="M48 13a35 35 0 1 1-31 19"/><path d="M17 13v22h22"/><path d="M48 29v21l15 9"/>',
+            "product": '<path d="m48 10 31 18v39L48 85 17 67V28Z"/><path d="m17 28 31 19 31-19M48 47v38M32 19l32 19"/>',
+        }
+        body = paths.get(name, paths["product"]).format(color=color)
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
+            f'<g fill="none" stroke="{color}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">{body}</g>'
+            '</svg>'
+        )
+        pixmap = QPixmap(96, 96)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        QSvgRenderer(QByteArray(svg.encode("utf-8"))).render(painter)
+        painter.end()
+        return QIcon(pixmap)
 
     def _draw_menu_icon(self, name):
         # Render consistent, scalable HUD icons from SVG line artwork.
@@ -224,9 +252,14 @@ class OperatorHMI(QMainWindow):
         controls.setSpacing(20)
         controls.addStretch(1)
         self.control_buttons = []
-        for label, name in (("START", "StartButton"), ("STOP", "StopButton")):
+        for label, name, icon_name, icon_color in (
+            ("START", "StartButton", "start", "#55E6D2"),
+            ("STOP", "StopButton", "stop", "#F07A82"),
+        ):
             button = QPushButton(label)
             button.setObjectName(name)
+            button.setIcon(self._draw_action_icon(icon_name, icon_color))
+            button.setIconSize(QSize(30, 30))
             button.setMinimumSize(230, 68)
             button.setEnabled(False)
             button.setToolTip("Select a product and wait for the robot environment to be ready.")
@@ -235,6 +268,8 @@ class OperatorHMI(QMainWindow):
         controls.addStretch(1)
         reset_button = QPushButton("RESET")
         reset_button.setObjectName("ResetButton")
+        reset_button.setIcon(self._draw_action_icon("reset", "#42C7F5"))
+        reset_button.setIconSize(QSize(30, 30))
         reset_button.setMinimumSize(230, 68)
         reset_button.setEnabled(False)
         reset_button.setToolTip("RESET is available only after STOP has completed.")
@@ -340,11 +375,11 @@ class OperatorHMI(QMainWindow):
 
         paint_tile = QFrame()
         paint_tile.setObjectName("PaintingSpeedTile")
-        paint_tile.setFixedHeight(120)
+        paint_tile.setFixedHeight(148)
         paint_tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         paint_layout = QVBoxLayout(paint_tile)
-        paint_layout.setContentsMargins(9, 3, 9, 3)
-        paint_layout.setSpacing(1)
+        paint_layout.setContentsMargins(10, 7, 10, 7)
+        paint_layout.setSpacing(4)
         paint_title = QLabel("PAINTING SPEED")
         paint_title.setObjectName("PaintingSpeedTitle")
         paint_layout.addWidget(paint_title)
@@ -361,12 +396,18 @@ class OperatorHMI(QMainWindow):
             robot_name.setStyleSheet("color:#B7D0D9;font-size:10px;font-weight:800;letter-spacing:0.7px;")
             speed = QLCDNumber()
             speed.setObjectName("PaintingSpeedDigits")
-            speed.setDigitCount(5)
-            speed.setSegmentStyle(QLCDNumber.SegmentStyle.Flat)
+            speed.setDigitCount(4)
+            speed.setSmallDecimalPoint(True)
+            speed.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
             speed.setFrameShape(QFrame.Shape.NoFrame)
-            speed.setMinimumHeight(52)
+            speed.setMinimumHeight(68)
             speed.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            speed.setStyleSheet("background:transparent; border:0; color:#83E9F4;")
+            speed_palette = speed.palette()
+            speed_palette.setColor(QPalette.ColorRole.WindowText, Qt.GlobalColor.cyan)
+            speed_palette.setColor(QPalette.ColorRole.Light, Qt.GlobalColor.white)
+            speed_palette.setColor(QPalette.ColorRole.Dark, Qt.GlobalColor.darkCyan)
+            speed.setPalette(speed_palette)
+            speed.setStyleSheet("background:transparent; border:0;")
             speed.display("--.-")
             unit = QLabel("mm/s")
             unit.setAlignment(Qt.AlignmentFlag.AlignCenter)
