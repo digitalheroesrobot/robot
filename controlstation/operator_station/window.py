@@ -115,9 +115,9 @@ class OperatorHMI(QMainWindow):
         self.clock_label.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
         self.clock_label.setSmallDecimalPoint(True)
         clock_palette = self.clock_label.palette()
-        clock_palette.setColor(QPalette.ColorRole.WindowText, QColor("#83E9F4"))
-        clock_palette.setColor(QPalette.ColorRole.Light, QColor("#D8FCFF"))
-        clock_palette.setColor(QPalette.ColorRole.Dark, QColor("#2C7180"))
+        clock_palette.setColor(QPalette.ColorRole.WindowText, QColor("#398AF3"))
+        clock_palette.setColor(QPalette.ColorRole.Light, QColor("#DCEBFA"))
+        clock_palette.setColor(QPalette.ColorRole.Dark, QColor("#183B5B"))
         self.clock_label.setPalette(clock_palette)
         self.clock_label.setFrameShape(QFrame.Shape.NoFrame)
         self.clock_label.setFixedSize(252, 54)
@@ -211,13 +211,13 @@ class OperatorHMI(QMainWindow):
         # Render consistent, scalable HUD icons from SVG line artwork.
         icons = {
             "REAL": '<rect x="13" y="21" width="70" height="52" rx="10"/><path d="M28 21l6-9h22l6 9"/><circle cx="48" cy="47" r="17"/><circle cx="48" cy="47" r="7"/><path d="M70 31h3"/>',
-            "SIMULATION": '<path d="M48 9 83 28 48 47 13 28 48 9Z"/><path d="M13 28v39l35 20 35-20V28M48 47v40"/><path d="m39 35 20 12-20 12V35Z" fill="#55E6D2" stroke="none"/><path d="m24 34 15 9M72 34 57 43" opacity=".65"/>',
-            "ANALYSIS": '<rect x="15" y="13" width="66" height="70" rx="8"/><path d="M25 70V55h12v15M45 70V39h12v31M65 70V25h7v45"/><path d="m24 46 17-12 13 5 18-18M65 21h7v7" stroke="#D8F8F4"/>',
+            "SIMULATION": '<path d="M48 9 83 28 48 47 13 28 48 9Z"/><path d="M13 28v39l35 20 35-20V28M48 47v40"/><path d="m39 35 20 12-20 12V35Z" fill="#398AF3" stroke="none"/><path d="m24 34 15 9M72 34 57 43" opacity=".65"/>',
+            "ANALYSIS": '<rect x="15" y="13" width="66" height="70" rx="8"/><path d="M25 70V55h12v15M45 70V39h12v31M65 70V25h7v45"/><path d="m24 46 17-12 13 5 18-18M65 21h7v7" stroke="#BBD5EC"/>',
             "ADMIN": '<path d="M48 9 76 20v22c0 19-12 31-28 40C32 73 20 61 20 42V20L48 9Z"/><path d="m35 47 9 9 19-21"/><path d="M48 9v12" opacity=".65"/>',
             "GUIDE": '<path d="M48 23c-10-9-22-10-34-7v55c13-3 25-2 34 7 9-9 21-10 34-7V16c-12-3-24-2-34 7Z"/><path d="M48 23v55M24 32c7-1 13 0 18 4M24 45c7-1 13 0 18 4M72 32c-7-1-13 0-18 4M72 45c-7-1-13 0-18 4"/>',
         }
         svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
-               '<g fill="none" stroke="#55E6D2" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">'
+               '<g fill="none" stroke="#8EAAC2" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">'
                + icons.get(name, icons["GUIDE"]) + '</g></svg>')
         pixmap = QPixmap(96, 96)
         pixmap.fill(Qt.GlobalColor.transparent)
@@ -854,7 +854,7 @@ class OperatorHMI(QMainWindow):
             dialog.setFixedWidth(520)
             layout = QVBoxLayout(dialog)
             title = QLabel("SHUTTING DOWN ROBOT SYSTEM")
-            title.setStyleSheet("color:#55E6D2; font-size:20px; font-weight:800;")
+            title.setStyleSheet("color:#398AF3; font-size:20px; font-weight:800;")
             layout.addWidget(title)
             self._shutdown_status = QLabel(message)
             self._shutdown_status.setWordWrap(True)
@@ -864,7 +864,7 @@ class OperatorHMI(QMainWindow):
             self._shutdown_progress.setRange(0, 0)
             self._shutdown_progress.setTextVisible(False)
             layout.addWidget(self._shutdown_progress)
-            dialog.setStyleSheet("QDialog { background:#0B1118; border:1px solid #286071; }")
+            dialog.setStyleSheet("QDialog { background:#081B2D; border:1px solid #31516D; }")
             self._shutdown_dialog = dialog
         self._shutdown_status.setText(message)
         self._shutdown_dialog.show()
