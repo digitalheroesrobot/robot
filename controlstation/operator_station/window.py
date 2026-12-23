@@ -377,8 +377,8 @@ class OperatorHMI(QMainWindow):
         data_rows.setContentsMargins(0, 5, 4, 5)
         data_rows.setSpacing(8)
         self.metric_labels = {}
-        time_tile = self._create_metric_tile("TIME")
-        self.metric_labels["time"] = self._metric_value_label(time_tile)
+        time_tile, time_digits = self._create_numeric_metric_tile("OPERATING TIME", 8, "000:00:00")
+        self.metric_labels["time"] = time_digits
         data_rows.addWidget(time_tile)
 
         paint_tile = QFrame()
@@ -428,15 +428,14 @@ class OperatorHMI(QMainWindow):
         paint_layout.addLayout(paint_values)
         data_rows.addWidget(paint_tile)
 
-        for caption, key in (
-            ("OBJECT SPEED", "object_speed"),
-            ("OBJECT COUNT", "count"),
-        ):
-            tile = self._create_metric_tile(caption)
-            value_label = self._metric_value_label(tile)
-            value_label.setText("--.- mm/s" if key == "object_speed" else "0000 / 0000")
-            self.metric_labels[key] = value_label
-            data_rows.addWidget(tile)
+        speed_tile, speed_digits = self._create_numeric_metric_tile("OBJECT SPEED", 3, "--.-", "mm/s")
+        self.metric_labels["object_speed"] = speed_digits
+        data_rows.addWidget(speed_tile)
+
+        count_tile = self._create_count_metric_tile()
+        self.metric_labels["entry_count"] = count_tile[0]
+        self.metric_labels["painted_count"] = count_tile[1]
+        data_rows.addWidget(count_tile[2])
         data_rows.addStretch(1)
         self.data_scroll.setWidget(data_content)
         data_layout.addWidget(self.data_scroll, 1)
@@ -453,6 +452,76 @@ class OperatorHMI(QMainWindow):
 
         self.bottom_line = self._line()
         self.page_layout.addWidget(self.bottom_line)
+
+    @staticmethod
+    def _create_numeric_metric_tile(caption, digits, initial, unit=None):
+        tile = QFrame()
+        tile.setObjectName("MetricTile")
+        tile.setMinimumHeight(88)
+        tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        layout = QVBoxLayout(tile)
+        layout.setContentsMargins(12, 7, 12, 7)
+        layout.setSpacing(1)
+        name = QLabel(caption)
+        name.setObjectName("MetricName")
+        name.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        value_row = QHBoxLayout()
+        value_row.setContentsMargins(0, 0, 0, 0)
+        value_row.setSpacing(5)
+        value = QLCDNumber()
+        value.setObjectName("MetricDigits")
+        value.setDigitCount(digits)
+        value.setSmallDecimalPoint(True)
+        value.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
+        value.setFrameShape(QFrame.Shape.NoFrame)
+        value.setMinimumHeight(48)
+        value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        value.setStyleSheet("background:transparent; border:0;")
+        value.display(initial)
+        value_row.addWidget(value, 1)
+        if unit:
+            unit_label = QLabel(unit)
+            unit_label.setObjectName("MetricUnit")
+            unit_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+            value_row.addWidget(unit_label, 0)
+        layout.addWidget(name)
+        layout.addLayout(value_row, 1)
+        return tile, value
+
+    @staticmethod
+    def _create_count_metric_tile():
+        tile = QFrame()
+        tile.setObjectName("MetricTile")
+        tile.setMinimumHeight(88)
+        tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        layout = QVBoxLayout(tile)
+        layout.setContentsMargins(12, 7, 12, 7)
+        layout.setSpacing(1)
+        name = QLabel("OBJECT COUNT")
+        name.setObjectName("MetricName")
+        values = QHBoxLayout()
+        values.setContentsMargins(0, 0, 0, 0)
+        values.setSpacing(4)
+        entry = QLCDNumber()
+        painted = QLCDNumber()
+        for display in (entry, painted):
+            display.setObjectName("MetricDigits")
+            display.setDigitCount(4)
+            display.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
+            display.setFrameShape(QFrame.Shape.NoFrame)
+            display.setMinimumHeight(48)
+            display.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            display.setStyleSheet("background:transparent; border:0;")
+            display.display("0000")
+        separator = QLabel("/")
+        separator.setObjectName("MetricSeparator")
+        separator.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        values.addWidget(entry, 1)
+        values.addWidget(separator, 0)
+        values.addWidget(painted, 1)
+        layout.addWidget(name)
+        layout.addLayout(values, 1)
+        return entry, painted, tile
 
     @staticmethod
     def _create_metric_tile(caption):
@@ -503,15 +572,34 @@ class OperatorHMI(QMainWindow):
     def set_production_metrics(self, object_speed_mm_s, entry_count, fully_painted_count):
         speed_label = self.metric_labels.get("object_speed")
         if speed_label is not None:
-            speed_label.setText(
-                "--.- mm/s" if object_speed_mm_s is None
-                else f"{float(object_speed_mm_s):06.1f} mm/s"
-            )
-        count_label = self.metric_labels.get("count")
-        if count_label is not None:
-            count_label.setText(
-                f"{int(entry_count):04d} / {int(fully_painted_count):04d}"
-            )
+            if object_speed_mm_s is None:
+                speed_label.setDigitCount(3)
+                speed_label.display("--.-")
+            else:
+                speed_value = float(object_speed_mm_s)
+                if abs(speed_value) < 100.0:
+                    speed_label.setDigitCount(3)
+                    display_value = f"{speed_value:.1f}"
+                elif abs(speed_value) < 1000.0:
+                    speed_label.setDigitCount(4)
+                    display_value = f"{speed_value:.1f}"
+                elif abs(speed_value) < 100000.0:
+                    speed_label.setDigitCount(5)
+                    display_value = f"{speed_value:.0f}"
+                else:
+                    speed_label.setDigitCount(3)
+                    display_value = "OVR"
+                speed_label.display(display_value)
+        entry_label = self.metric_labels.get("entry_count")
+        if entry_label is not None:
+            entry_value = max(0, int(entry_count))
+            entry_label.setDigitCount(max(4, len(str(entry_value))))
+            entry_label.display(str(entry_value))
+        painted_label = self.metric_labels.get("painted_count")
+        if painted_label is not None:
+            painted_value = max(0, int(fully_painted_count))
+            painted_label.setDigitCount(max(4, len(str(painted_value))))
+            painted_label.display(str(painted_value))
 
     def set_robot_status(self, robot, status, message):
         index = int(robot) - 1
@@ -751,7 +839,7 @@ class OperatorHMI(QMainWindow):
         total_seconds = int(elapsed)
         hours, remainder = divmod(total_seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
-        self.metric_labels["time"].setText(
+        self.metric_labels["time"].display(
             f"{hours:03d}:{minutes:02d}:{seconds:02d}"
         )
 
