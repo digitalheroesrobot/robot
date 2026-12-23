@@ -45,6 +45,7 @@ class PaintingOrchestrator(QObject):
         self._reset_launch_failures = []
         self._stop_unverified_robots = []
         self._stop_started_at = None
+        self._pause_started_at = None
         self._timer = QTimer(self)
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._poll)
@@ -103,6 +104,74 @@ class PaintingOrchestrator(QObject):
         return True
 
     def stop(self):
+        return self.pause_or_resume()
+
+    def pause_or_resume(self):
+        if self._state == "PAUSED":
+            return self.resume()
+        return self.pause()
+
+    def pause(self):
+        if self._state != "RUNNING":
+            self.state_changed.emit("FAILED", f"PAUSE is unavailable while state is {self._state}.")
+            return False
+        self._pause_started_at = time.monotonic()
+        self._set_state("PAUSING", "PAUSE requested. Waiting for every active robot to confirm its stopped position.")
+        for robot, current in self._current.items():
+            if current is None:
+                continue
+            try:
+                current["pause_file"].write_text("PAUSE\n", encoding="utf-8")
+                self._write_log("ROBOT_PAUSE_REQUESTED", f"robot={robot} pid={current['process'].pid}")
+            except OSError as error:
+                self._write_log("ROBOT_PAUSE_REQUEST_FAILED", f"robot={robot}: {error}")
+        self._timer.start()
+        self._poll()
+        return True
+
+    def resume(self):
+        if self._state != "PAUSED":
+            self.state_changed.emit("FAILED", f"RESUME is unavailable while state is {self._state}.")
+            return False
+        paused_for = max(0.0, time.monotonic() - (self._pause_started_at or time.monotonic()))
+        for robot, current in self._current.items():
+            if current is None:
+                continue
+            current["task"]["arrival_time"] += paused_for
+            try:
+                current["resume_file"].write_text("RESUME\n", encoding="utf-8")
+            except OSError as error:
+                self._write_log("ROBOT_RESUME_REQUEST_FAILED", f"robot={robot}: {error}")
+                self._set_state("PAUSE_FAILED", f"Could not signal RESUME to robot {robot}: {error}")
+                return False
+        for queue in self._queues.values():
+            for task in queue:
+                task["arrival_time"] += paused_for
+        self._pause_started_at = None
+        self._armed = True
+        self._set_state("RUNNING", f"RESUME requested. Continuing saved trajectory positions; paused for {paused_for:.2f}s.")
+        self._timer.start()
+        self._poll()
+        return True
+
+    def _poll_pause(self):
+        pending = []
+        failures = []
+        for robot, current in self._current.items():
+            if current is None:
+                continue
+            if current["process"].poll() is not None:
+                failures.append(robot)
+                continue
+            if self._read_marker(current["pause_ack_file"]) != "PAUSED":
+                pending.append(robot)
+        if failures:
+            self._set_state("PAUSE_FAILED", f"Robot controller(s) exited before PAUSE confirmation: {tuple(failures)}. Do not RESUME; inspect robot state.")
+            return
+        if not pending:
+            self._set_state("PAUSED", "All active robots confirmed PAUSE. Queued tasks and integrated trajectories are preserved; RESUME continues from the nearest saved trajectory waypoint.")
+            self._timer.stop()
+
         retrying = self._state == "STOP_FAILED"
         if self._state not in ("RUNNING", "STOP_FAILED"):
             self.state_changed.emit(
@@ -183,7 +252,7 @@ class PaintingOrchestrator(QObject):
         return True
 
     def reset(self):
-        if self._state not in ("STOPPED", "RESET_FAILED"):
+        if self._state not in ("STOPPED", "PAUSED", "RESET_FAILED"):
             self.state_changed.emit(
                 "FAILED", f"RESET is available only after STOP has completed; current state={self._state}."
             )
@@ -209,6 +278,24 @@ class PaintingOrchestrator(QObject):
 
         self._reset_processes.clear()
         self._reset_launch_failures = []
+        if self._state == "PAUSED":
+            for robot, current in self._current.items():
+                if current is None:
+                    continue
+                try:
+                    current["process"].terminate()
+                    current["process"].wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    current["process"].kill()
+                    current["process"].wait(timeout=1.0)
+                except OSError as error:
+                    self._write_log("PAUSED_CONTROLLER_CLOSE_FAILED", f"robot={robot}: {error}")
+                try:
+                    current["log"].close()
+                except OSError:
+                    pass
+                self._cleanup_task_files(current)
+                self._current[robot] = None
         self._set_state(
             "RESETTING",
             f"Starting HOME return for active robots simultaneously: {ACTIVE_ROBOTS}.",
@@ -350,7 +437,10 @@ class PaintingOrchestrator(QObject):
         stop_failed_file = self.IPC_DIR / f"{task_id}.stop_failed"
         stop_retry_file = self.IPC_DIR / f"{task_id}.stop_retry"
         phase_file = self.IPC_DIR / f"{task_id}.phase"
-        for path in (ready_file, trigger_file, stop_ack_file, stop_failed_file, stop_retry_file, phase_file):
+        pause_file = self.IPC_DIR / f"{task_id}.pause"
+        resume_file = self.IPC_DIR / f"{task_id}.resume"
+        pause_ack_file = self.IPC_DIR / f"{task_id}.pause_ack"
+        for path in (ready_file, trigger_file, stop_ack_file, stop_failed_file, stop_retry_file, phase_file, pause_file, resume_file, pause_ack_file):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -370,7 +460,10 @@ class PaintingOrchestrator(QObject):
             f"--stop-ack-file {shlex.quote(str(stop_ack_file))} "
             f"--stop-failed-file {shlex.quote(str(stop_failed_file))} "
             f"--stop-retry-file {shlex.quote(str(stop_retry_file))} "
-            f"--phase-file {shlex.quote(str(phase_file))}"
+            f"--phase-file {shlex.quote(str(phase_file))} "
+            f"--pause-file {shlex.quote(str(pause_file))} "
+            f"--resume-file {shlex.quote(str(resume_file))} "
+            f"--pause-ack-file {shlex.quote(str(pause_ack_file))}"
         )
         log = None
         try:
@@ -396,6 +489,8 @@ class PaintingOrchestrator(QObject):
             "stop_ack_file": stop_ack_file, "stop_failed_file": stop_failed_file,
             "stop_retry_file": stop_retry_file,
             "phase_file": phase_file,
+            "pause_file": pause_file, "resume_file": resume_file,
+            "pause_ack_file": pause_ack_file,
             "triggered": False, "log_path": log_path,
         }
         self._write_log(
@@ -422,7 +517,8 @@ class PaintingOrchestrator(QObject):
         for path in (
             current["ready_file"], current["trigger_file"],
             current["stop_ack_file"], current["stop_failed_file"], current["stop_retry_file"],
-            current["phase_file"],
+            current["phase_file"], current.get("pause_file"), current.get("resume_file"),
+            current.get("pause_ack_file"),
         ):
             try:
                 path.unlink()
@@ -540,6 +636,9 @@ class PaintingOrchestrator(QObject):
         else:
             self._armed = False
             self._product = None
+            self._sequence = 0
+            self._pause_started_at = None
+            self._current = {robot: None for robot in ACTIVE_ROBOTS}
             self._seen_objects.clear()
             self._objects.clear()
             for queue in self._queues.values():
@@ -551,6 +650,11 @@ class PaintingOrchestrator(QObject):
         self._timer.stop()
 
     def _poll(self):
+        if self._state == "PAUSING":
+            self._poll_pause()
+            return
+        if self._state == "PAUSED":
+            return
         if self._state in ("STOPPING", "STOP_FAILED") and self._stop_started_at is not None:
             self._poll_stop()
             return
