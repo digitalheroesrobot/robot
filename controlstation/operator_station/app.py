@@ -122,7 +122,10 @@ def main():
     def on_painting_orchestrator_state(state, message):
         window.set_trajectory_process_state(state, message)
         if state == "RUNNING":
-            visualization.resume_product_motion()
+            if message.startswith("START armed"):
+                visualization.arm_product_motion()
+            else:
+                visualization.resume_product_motion()
         elif state in ("PAUSING", "PAUSED", "PAUSE_FAILED", "STOPPING", "STOP_FAILED", "STOPPED"):
             visualization.pause_product_motion()
         elif state == "READY":
@@ -171,9 +174,13 @@ def main():
 
     rviz_widget = RvizRenderPanelWidget(window.trajectory_pane)
     # Wait for the restarted RViz displays to initialize before replaying cached markers.
-    rviz_widget.embedded.connect(
-        lambda: QTimer.singleShot(1000, visualization.publish_now)
-    )
+    def republish_visualization_after_embed():
+        # RViz may recreate its MarkerArray subscriptions after a mode switch.
+        # Replay cached STL/path markers several times while DDS discovery settles.
+        for delay_ms in (500, 1500, 3000, 5000):
+            QTimer.singleShot(delay_ms, visualization.publish_now)
+
+    rviz_widget.embedded.connect(republish_visualization_after_embed)
     window.set_environment_widget(rviz_widget)
     environment = RobotEnvironmentManager(rviz_widget, window)
     environment.state_changed.connect(window.set_environment_state)
