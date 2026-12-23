@@ -1,16 +1,16 @@
 """Fixed-clock, trust-region spline proposals for AT4.
 
-Sequential linear programs enforce the spline derivative hull and linearized
-task-space constraints together. The nonlinear merit is evaluated after every
-step. Nothing here replaces AT4's independent dense certification.
+Bounded sparse trust-region least squares proposes joint control updates
+against derivative hull and task-space residuals. The nonlinear merit is
+evaluated after every step. Nothing here replaces AT4's independent dense certification.
 """
 import math
 import time
 
 import numpy as np
 from scipy.interpolate import BSpline, BPoly, CubicHermiteSpline
-from scipy.optimize import linprog
-from scipy.sparse import bsr_matrix, csr_matrix, diags, eye, hstack, kron, vstack
+from scipy.optimize import least_squares
+from scipy.sparse import bsr_matrix, csr_matrix, diags, eye, kron, vstack
 from scipy.spatial.transform import Rotation, Slerp
 
 from Compute_Backend import get_backend, optimizer_fk_batch
@@ -44,32 +44,48 @@ def _block_jacobian(basis, local):
 
 
 def _linear_step(residual, jac, coeff, low, high, radius, deadline):
-    """Minimax feasibility with L1 trust-region tie-breaker.
+    """Sparse bounded TRF/LSMR step; no HiGHS simplex basis or crossover.
 
-    One nonnegative slack is shared by all normalized constraints. Position
-    limits on spline control points are hard even during a proposal. Slack
-    is not a modification to the final joint or painting limits.
+    A weighted hinge penalizes normalized constraint violations, with an
+    interior target for numerical margin. This is only a proposal: the
+    original nonlinear max-violation merit and independent certification
+    still govern acceptance. Joint control bounds remain hard.
     """
-    n = coeff.size
-    m = len(residual)
-    I = eye(n, format="csr")
-    zero = csr_matrix((n, 1))
-    aux = csr_matrix((m, n))
-    slack = csr_matrix(-np.ones((m, 1)))
-    A = vstack([hstack([jac, aux, slack]),
-                hstack([-jac, aux, slack]),
-                hstack([I, -I, zero]),
-                hstack([-I, -I, zero])], format="csr")
-    rhs = np.r_[1.-residual, 1.+residual, np.zeros(2*n)]
-    lower = np.maximum(np.tile(low, len(coeff))-coeff.ravel(), -radius)
-    upper = np.minimum(np.tile(high, len(coeff))-coeff.ravel(), radius)
-    bounds = list(zip(lower, upper))+[(0., radius)]*n+[(0., None)]
-    objective = np.r_[np.zeros(n), np.full(n, 1e-5/max(1, n)), 1.]
-    result = linprog(objective, A_ub=A, b_ub=rhs, bounds=bounds, method="highs",
-                     options={"time_limit": max(.1, deadline-time.monotonic())})
-    if not result.success:
+    n=coeff.size
+    lower=np.maximum(np.tile(low,len(coeff))-coeff.ravel(),-radius)
+    upper=np.minimum(np.tile(high,len(coeff))-coeff.ravel(),radius)
+    if (not np.isfinite(residual).all() or not np.isfinite(jac.data).all()
+            or np.any(lower>=upper)):
         return None
-    return result.x[:n].reshape(coeff.shape)
+    excess=np.maximum(np.abs(residual)-1.,0.)
+    weights=1.+4.*excess/max(1.,float(excess.max()))
+    regularization=1e-3/max(radius,1e-8)
+    I=eye(n,format="csr")*regularization
+    best={}
+    def evaluate(x, with_jac=False):
+        if time.monotonic()>=deadline:
+            raise TimeoutError("AT4 sparse trust-region step budget")
+        r=residual+jac@x
+        if with_jac:
+            return vstack([jac.multiply((weights*(np.abs(r)>.90))[:,None]),I],format="csr")
+        violation=np.maximum(np.abs(r)-1.,0.)
+        score=float(violation.max()+.02*violation.mean())
+        if score<best.get("score",np.inf):
+            best.update(score=score,x=x.copy())
+        return np.r_[weights*np.sign(r)*np.maximum(np.abs(r)-.90,0.),regularization*x]
+    try:
+        fit=least_squares(evaluate,np.clip(np.zeros(n),lower,upper),
+            jac=lambda x:evaluate(x,True),bounds=(lower,upper),
+            method="trf",tr_solver="lsmr",tr_options={"maxiter":min(n,100)},
+            max_nfev=18,ftol=1e-6,xtol=1e-7,gtol=1e-7)
+        if not np.isfinite(fit.x).all():
+            return None
+    except (TimeoutError,ValueError,np.linalg.LinAlgError):
+        pass
+    step=best.get("x")
+    if step is None or not np.isfinite(step).all() or np.any(step<lower) or np.any(step>upper):
+        return None
+    return step.reshape(coeff.shape)
 
 
 def warp_clock(times, fraction):
@@ -195,7 +211,7 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
         r,_=evaluate(coeff,False)
         score=merit(r)
         radius=.20
-        log(f"[AT4 CONSTRAINED] global fixed-time spline, {count} controls, {backend.name}; initial violation {score:.3g}")
+        log(f"[AT4 CONSTRAINED] global fixed-time spline, {count} controls, {backend.name}, sparse TRF/LSMR; initial violation {score:.3g}")
         for iteration in range(24):
             stop()
             if time.monotonic()>=stage_deadline or radius<.0003 or score<1e-6:

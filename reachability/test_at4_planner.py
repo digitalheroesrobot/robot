@@ -557,6 +557,61 @@ class AT4Tests(unittest.TestCase):
                                    Rotation.from_quat(item["poses"][:,3:]).as_matrix()[:,:,2],atol=1e-12)
         self.assertTrue(np.all(plan["spline"](plan["times"])[:,6]<0))
 
+    def test_hole_guide_retry_uses_second_resolution(self):
+        from unittest.mock import patch
+        from scipy.spatial.transform import Rotation
+        from AT4_Planner import schedule_paint_only, hole_arc_guide
+        class RollRobot(LinearRobot):
+            def fk(self,q):
+                p,_,jp,ja=super().fk(q)
+                return p,Rotation.from_rotvec([0.,0.,q[6]]).as_matrix(),jp,ja
+            def seeds(self,current,count):
+                yield np.r_[current[:6],.8]
+            def solve(self,p,r,seed):
+                if abs(seed[6])<.5:
+                    return None
+                q=seed.copy(); q[:3]=p
+                return q,np.degrees(q[6]),0.,0.
+        g=self.atx_group(1,.72,60.,window=2.5)
+        for row in g["validated_job"]["source_records"]:
+            row.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",
+                       face_index=-1,surface_point_product=row["nozzle_point_product"].copy())
+        model=RollRobot()
+        items=prepare([g],model,self.limits,self.settings,lambda:None)
+        visited=[]
+        def guide(*args,**kwargs):
+            visited.append(kwargs["sample_step"])
+            return hole_arc_guide(*args,**kwargs)
+        def moving_seeds(model,targets,stationary,ts,limits,stop,log,reverse,**kwargs):
+            # Force no available solution on the first grid only.
+            if visited[-1]==.0175:
+                return
+            q=stationary.copy()
+            q[:,:3]=[p for p,r in targets]
+            q[:,6]=.8
+            yield q
+        with patch("AT4_Planner.hole_arc_guide",side_effect=guide), \
+             patch("AT4_Planner.moving_axial_seeds",side_effect=moving_seeds):
+            phases,_=schedule_paint_only(items,model,self.limits,self.settings,lambda *_:True)
+        self.assertEqual(visited,[.0175,.025])
+        self.assertAlmostEqual(phases[0][1]["duration"],2.5)
+        self.assertAlmostEqual(phases[0][1]["cruise_speed"],.06)
+
+    def test_sparse_trust_step_handles_rank_deficient_constraints(self):
+        import time
+        from scipy.sparse import csr_matrix
+        from AT4_Constrained_Recovery import _linear_step
+        # Duplicate and dependent rows: no invertible simplex basis required.
+        J=csr_matrix([[1.,1.],[1.,1.],[2.,2.],[0.,0.]])
+        r=np.array([2.,2.,4.,0.])
+        coeff=np.zeros((1,2))
+        step=_linear_step(r,J,coeff,np.full(2,-1.),np.full(2,1.),.9,time.monotonic()+5.)
+        self.assertIsNotNone(step)
+        self.assertTrue(np.isfinite(step).all())
+        self.assertLessEqual(float(np.max(np.abs(step))),.9)
+        self.assertLess(float(np.max(np.abs(r+J@step.ravel()))),1.01)
+        self.assertIsNone(_linear_step(r,J,coeff,np.full(2,-1.),np.full(2,1.),.9,time.monotonic()-1.))
+
     def test_hole_differential_spline_is_c2_and_preserves_guide_velocity(self):
         from AT4_Planner import differential_hole_spline
         model=self.model

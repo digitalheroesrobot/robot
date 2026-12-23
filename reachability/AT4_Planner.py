@@ -351,7 +351,7 @@ def axial_recovery_reference(poses, source_times, spline, model):
     return revised,float(np.max(np.abs(rolls)))
 
 
-def hole_arc_guide(points,poses,model,duration,speed,stop):
+def hole_arc_guide(points,poses,model,duration,speed,stop,*,sample_step=.0175):
     """Smooth AT2 FK guide at the same ATX duration; not a certificate.
 
     One source joint knot per selected pose is required. The original source
@@ -384,7 +384,7 @@ def hole_arc_guide(points,poses,model,duration,speed,stop):
     source_times[0],source_times[-1]=0.,duration
     # Uniform breakpoints avoid the amplification of IK noise at nearby
     # source times. Exact original source witnesses are separately sampled.
-    count=min(1000,max(41,int(round(duration/.0175))+1))
+    count=min(1000,max(41,int(round(duration/sample_step))+1))
     ts=np.linspace(0.,duration,count)
     joints=guide(ts/duration*length)
     derivatives=guide(ts/duration*length,1)*length/duration
@@ -556,13 +556,22 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
     axial_attempted=set()
     if (getattr(check,"at4_manual_hole",False) and ik is full_pose_ik
             and hasattr(model,"solve") and "_at4_hole_source_joints" in ref):
-        guide=hole_arc_guide(ref["_at4_hole_source_joints"],poses,model,
-                             ref["duration"],ref["cruise_speed"],stop)
-        if guide is not None:
-            gt,source_times,gq,guide_samples=guide
-            moving=[(p+offset+velocity*t,r) for (p,r,_,_),t in zip(guide_samples,gt)]
-            log("[AT4 HOLE] smooth AT2 TCP arc guide; immutable ATX duration and speed")
-            for reverse in (True,False):
+        # A new successful AT2 fit can change the shape of the joint
+        # reference slightly. Try several uniform grids rather than betting
+        # the entire fixed-time certificate on one interpolation resolution.
+        guides={}
+        for reverse in (True,False):
+            for sample_step in (.0175,.025,.020,.035):
+                stop()
+                if sample_step not in guides:
+                    guides[sample_step]=hole_arc_guide(ref["_at4_hole_source_joints"],poses,model,
+                        ref["duration"],ref["cruise_speed"],stop,sample_step=sample_step)
+                guide=guides[sample_step]
+                if guide is None:
+                    break
+                gt,source_times,gq,guide_samples=guide
+                moving=[(p+offset+velocity*t,r) for (p,r,_,_),t in zip(guide_samples,gt)]
+                log(f"[AT4 HOLE] smooth AT2 TCP arc guide, {len(gt)} knots; immutable ATX duration and speed")
                 for q in moving_axial_seeds(model,moving,gq,gt,limits,stop,log,reverse,diverse=True):
                     for spline in (BPoly.from_power_basis(CubicSpline(gt,q,axis=0,bc_type="natural")),
                                    differential_hole_spline(gt,q,guide_samples,model,velocity,stop)):
