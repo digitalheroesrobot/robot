@@ -10,8 +10,23 @@ ROBOT_START_X = {
     3: 0.950,
 }
 
-MEGAPOSE_ENTRY_X = 0.1
+PRODUCT_INFEED_X = 0.1
+MEGAPOSE_ENTRY_X = PRODUCT_INFEED_X
 CONVEYOR_MAX_X = 5.1
+
+ROBOT_FRAMES = {
+    1: "openarmx_body_link0",
+    2: "openarmx_robot2_body_link0",
+    3: "openarmx_robot3_body_link0",
+}
+ROBOT_TOPICS = {
+    1: "/paint_visualization",
+    2: "/robot2/paint_visualization",
+    3: "/robot3/paint_visualization",
+}
+
+INITIAL_PRODUCT_POSITION = (PRODUCT_INFEED_X, 0.005, 1.200)
+INITIAL_PRODUCT_RPY = (126.2, 17.0, 107.0)
 
 ROBOT_CONTROL_SCRIPTS = {
     1: "openarmx_csv_tcp_json_path.py",
