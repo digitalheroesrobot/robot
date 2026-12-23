@@ -1233,7 +1233,13 @@ class OpenArmXCSVTcpJsonPath(Node):
         if not self._wait_for_resume(label):
             return False
 
-        measured = self.build_measured_start_state()
+        measured = None
+        joint_state_deadline = time.monotonic() + 2.0
+        while rclpy.ok() and time.monotonic() < joint_state_deadline:
+            measured = self.build_measured_start_state()
+            if measured is not None:
+                break
+            rclpy.spin_once(self, timeout_sec=0.05)
         points = trajectory.joint_trajectory.points
         names = list(trajectory.joint_trajectory.joint_names)
         if measured is None or not points or names != self.expected_joint_names:
