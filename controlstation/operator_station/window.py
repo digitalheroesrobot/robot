@@ -314,21 +314,21 @@ class OperatorHMI(QMainWindow):
         self.data_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.data_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.data_scroll.setStyleSheet(
-            "QScrollArea { background:#07121A; border:0; }"
-            "QScrollArea > QWidget > QWidget { background:#07121A; }"
-            "QScrollBar:vertical { background:#0B1820; width:7px; margin:2px 0; border:0; }"
+            "QScrollArea { background:transparent; border:0; }"
+            "QScrollArea > QWidget > QWidget { background:transparent; }"
+            "QScrollBar:vertical { background:transparent; width:7px; margin:2px 0; border:0; }"
             "QScrollBar::handle:vertical { background:#315C68; min-height:30px; border-radius:3px; }"
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }"
-            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:#0B1820; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }"
         )
-        self.data_scroll.viewport().setStyleSheet("background:#07121A;")
+        self.data_scroll.viewport().setStyleSheet("background:transparent;")
         data_content = QWidget()
         data_content.setObjectName("ProductionContent")
         data_content.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        data_content.setStyleSheet("background:#07121A;")
+        data_content.setStyleSheet("background:transparent;")
         data_rows = QVBoxLayout(data_content)
-        data_rows.setContentsMargins(0, 5, 2, 5)
-        data_rows.setSpacing(11)
+        data_rows.setContentsMargins(0, 5, 4, 5)
+        data_rows.setSpacing(8)
         self.metric_labels = {}
         time_tile = self._create_metric_tile("TIME")
         self.metric_labels["time"] = self._metric_value_label(time_tile)
@@ -336,11 +336,11 @@ class OperatorHMI(QMainWindow):
 
         paint_tile = QFrame()
         paint_tile.setObjectName("MetricTile")
-        paint_tile.setMinimumHeight(148)
+        paint_tile.setMinimumHeight(142)
         paint_tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         paint_layout = QVBoxLayout(paint_tile)
-        paint_layout.setContentsMargins(12, 10, 12, 10)
-        paint_layout.setSpacing(8)
+        paint_layout.setContentsMargins(12, 9, 12, 9)
+        paint_layout.setSpacing(6)
         paint_title = QLabel("PAINTING SPEED")
         paint_title.setObjectName("MetricName")
         paint_layout.addWidget(paint_title)
@@ -358,15 +358,10 @@ class OperatorHMI(QMainWindow):
             speed = QLabel("--")
             speed.setObjectName("MetricValue")
             speed.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            speed.setMinimumHeight(48)
-            speed.setStyleSheet(
-                "font-family:'DejaVu Sans Mono';font-size:31px;font-weight:900;"
-                "color:#DDFBF5;background:#02090D;border:1px solid #31515D;"
-                "border-radius:4px;padding:3px 2px;"
-            )
+            speed.setMinimumHeight(42)
             unit = QLabel("mm/s")
             unit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            unit.setStyleSheet("color:#A4BAC4;font-size:12px;font-weight:800;letter-spacing:1px;")
+            unit.setStyleSheet("color:#A4BAC4;font-size:13px;font-weight:800;letter-spacing:1px;")
             robot_column.addWidget(robot_name)
             robot_column.addWidget(speed)
             robot_column.addWidget(unit)
@@ -377,13 +372,11 @@ class OperatorHMI(QMainWindow):
 
         for caption, key in (
             ("OBJECT SPEED", "object_speed"),
-            ("ENTRY / FULLY PAINTED", "count"),
+            ("OBJECT COUNT", "count"),
         ):
             tile = self._create_metric_tile(caption)
             value_label = self._metric_value_label(tile)
             value_label.setText("--.- mm/s" if key == "object_speed" else "0000 / 0000")
-            if key == "count":
-                tile.layout().itemAt(0).widget().setStyleSheet("font-size:12px;")
             self.metric_labels[key] = value_label
             data_rows.addWidget(tile)
         data_rows.addStretch(1)
@@ -407,23 +400,18 @@ class OperatorHMI(QMainWindow):
     def _create_metric_tile(caption):
         tile = QFrame()
         tile.setObjectName("MetricTile")
-        tile.setMinimumHeight(82)
+        tile.setMinimumHeight(88)
         tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        layout = QHBoxLayout(tile)
-        layout.setContentsMargins(14, 8, 12, 8)
-        layout.setSpacing(8)
+        layout = QVBoxLayout(tile)
+        layout.setContentsMargins(12, 7, 12, 7)
+        layout.setSpacing(1)
         name = QLabel(caption)
         name.setObjectName("MetricName")
         value = QLabel("--")
         value.setObjectName("MetricValue")
-        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        value.setMinimumHeight(42)
-        value.setStyleSheet(
-            "font-family:'DejaVu Sans Mono';font-size:20px;font-weight:900;"
-            "color:#DDFBF5;background:#02090D;border:1px solid #31515D;"
-            "border-radius:4px;padding:4px 7px;"
-        )
-        layout.addWidget(name, 1)
+        value.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        value.setMinimumHeight(43)
+        layout.addWidget(name)
         layout.addWidget(value, 1)
         return tile
 
