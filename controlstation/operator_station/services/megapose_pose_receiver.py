@@ -3,11 +3,12 @@
 
 import json
 import math
-import os
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
+
+from ..config import USE_FAKE_MEGAPOSE
 
 
 class MegaPosePoseReceiver(QObject):
@@ -26,7 +27,7 @@ class MegaPosePoseReceiver(QObject):
         self._timer.timeout.connect(self._poll_pose)
 
     def start(self):
-        if os.environ.get("OPENARMX_FAKE_MEGAPOSE", "0") != "1":
+        if int(USE_FAKE_MEGAPOSE) != 1:
             self.status_changed.emit("FAKE MEGAPOSE INPUT DISABLED")
             return
         self._last_mtime_ns = 0
