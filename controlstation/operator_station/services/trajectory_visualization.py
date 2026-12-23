@@ -22,6 +22,7 @@ from ..config import (
     INITIAL_PRODUCT_RPY,
     MEGAPOSE_ENTRY_X,
     ROBOT_FRAMES,
+    ROBOT_TCP_FRAMES,
     ROBOT_TOPICS,
 )
 
@@ -32,6 +33,7 @@ class TrajectoryVisualizationManager(QObject):
     error = Signal(str)
     status_changed = Signal(str)
     entry_crossed = Signal(dict)
+    tcp_speed_changed = Signal(int, object)
 
     # Select which robot visualizations are active for the current test.
     PATH_COLORS = (
@@ -56,6 +58,10 @@ class TrajectoryVisualizationManager(QObject):
         self._tf_buffer = None
         self._tf_listener = None
         self._transform_stamped_type = None
+        self._speed_timer = None
+        self._robot_painting_active = {robot: False for robot in (1, 2, 3)}
+        self._tcp_last_samples = {}
+        self._speed_lock = threading.Lock()
         self._product_pose = None
         self._publishers = {}
         self._marker_type = None
@@ -131,6 +137,7 @@ class TrajectoryVisualizationManager(QObject):
 
             # TF carries the frequently changing product pose without reloading the STL.
             self._pose_timer = node.create_timer(0.05, self._publish_product_transform)
+            self._speed_timer = node.create_timer(0.05, self._sample_robot_tcp_speeds)
             # RViz may start before robot_state_publisher restores robot-base TF
             # after a REAL/SIMULATION switch. Replay cached markers until it does.
             self._marker_timer = node.create_timer(
@@ -201,6 +208,63 @@ class TrajectoryVisualizationManager(QObject):
         except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
             self.error.emit(f"Product visualization could not be loaded: {exc}")
             return False
+
+    def set_robot_painting_active(self, robot, active):
+        robot = int(robot)
+        if robot not in self._robot_painting_active:
+            return
+        with self._speed_lock:
+            self._robot_painting_active[robot] = bool(active)
+            self._tcp_last_samples.pop(robot, None)
+        if not active:
+            self.tcp_speed_changed.emit(robot, None)
+
+    def _sample_robot_tcp_speeds(self):
+        if self._tf_buffer is None:
+            return
+        now = time.monotonic()
+        for robot in (1, 2, 3):
+            with self._speed_lock:
+                active = self._robot_painting_active[robot]
+            if not active:
+                continue
+            try:
+                transform = self._tf_buffer.lookup_transform(
+                    ROBOT_FRAMES[robot], ROBOT_TCP_FRAMES[robot],
+                    self._time_type(),
+                )
+                translation = transform.transform.translation
+                position = (
+                    float(translation.x), float(translation.y), float(translation.z)
+                )
+                if not all(math.isfinite(value) for value in position):
+                    raise ValueError("TCP transform contains a non-finite position")
+            except Exception:
+                with self._speed_lock:
+                    self._tcp_last_samples.pop(robot, None)
+                self.tcp_speed_changed.emit(robot, None)
+                continue
+
+            with self._speed_lock:
+                previous = self._tcp_last_samples.get(robot)
+                self._tcp_last_samples[robot] = (position, now)
+            if previous is None:
+                self.tcp_speed_changed.emit(robot, None)
+                continue
+            previous_position, previous_time = previous
+            dt = now - previous_time
+            if dt <= 0.0:
+                self.tcp_speed_changed.emit(robot, None)
+                continue
+            distance = math.sqrt(sum(
+                (position[index] - previous_position[index]) ** 2
+                for index in range(3)
+            ))
+            self.tcp_speed_changed.emit(robot, distance / dt * 1000.0)
+
+    def _time_type(self):
+        from rclpy.time import Time
+        return Time()
 
     def update_product_pose(self, position, rpy_degrees):
         """Update only the World-frame STL pose; robot CSV paths stay unchanged."""
@@ -658,6 +722,9 @@ class TrajectoryVisualizationManager(QObject):
         if self._pose_timer is not None:
             self._pose_timer.cancel()
             self._pose_timer = None
+        if self._speed_timer is not None:
+            self._speed_timer.cancel()
+            self._speed_timer = None
         if self._marker_timer is not None:
             self._marker_timer.cancel()
             self._marker_timer = None
@@ -685,6 +752,9 @@ class TrajectoryVisualizationManager(QObject):
         self._tf_buffer = None
         self._tf_listener = None
         self._marker_timer = None
+        self._speed_timer = None
+        self._tcp_last_samples.clear()
+        self._robot_painting_active = {robot: False for robot in (1, 2, 3)}
         self._transform_stamped_type = None
         self._product_pose = None
         self._executor = None
