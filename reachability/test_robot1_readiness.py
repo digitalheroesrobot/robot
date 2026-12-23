@@ -1,6 +1,8 @@
 """ROS/Qt-independent regression tests for startup readiness and runtime ownership."""
 import json
 import fcntl
+import os
+import signal
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +13,7 @@ from unittest.mock import patch
 
 from Robot1_Readiness import evaluate, graph_snapshot, JOINTS, PARAM_PREFIX, TRAJECTORY_SERVICES
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
-from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
+from core.robot1_reachability_runtime import Robot1ReachabilityRuntime, AbandonedLaunch
 
 
 class ReadinessTests(unittest.TestCase):
@@ -219,6 +221,17 @@ class RuntimeOwnershipTests(unittest.TestCase):
                 self.assertIn("cancelled",result["trajectory_reason"])
                 start.assert_called_once()
 
+    def test_ensure_ready_recovers_verified_abandoned_launch(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            missing=runtime.blocked("No global /move_group found.")
+            with patch.object(runtime,"readiness",side_effect=[missing,missing,self.ready()]), \
+                 patch.object(runtime,"start",side_effect=["launch_slot_busy","started"]) as start, \
+                 patch.object(runtime,"_recover_abandoned_launch",return_value=True) as recover:
+                self.assertTrue(runtime.ensure_ready(startup_timeout_s=0,poll_interval_s=0)["trajectory_ready"])
+                recover.assert_called_once()
+                self.assertEqual(start.call_count,2)
+
     def test_ensure_ready_does_not_start_on_duplicate(self):
         with TemporaryDirectory() as d:
             runtime=self.make_runtime(d)
@@ -318,6 +331,145 @@ class RuntimeOwnershipTests(unittest.TestCase):
                 command=probe.call_args.args[0][-1]
                 self.assertNotIn("--discover",command)
                 self.assertIn("source ",command)
+
+
+class AbandonedRuntimeTests(unittest.TestCase):
+    make_runtime = RuntimeOwnershipTests.make_runtime
+    def setUp(self):
+        self.temp=TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.runtime=self.make_runtime(self.temp.name)
+        self.runtime.ros_setup=Path("/opt/ros/humble/setup.bash")
+        self.procroot=Path(self.temp.name)/"proc"
+        self.runtime._proc_root=self.procroot
+        self.procroot.mkdir()
+        (self.procroot/"uptime").write_text("36000.0 0")
+        boot=self.procroot/"sys/kernel/random/boot_id"
+        boot.parent.mkdir(parents=True)
+        boot.write_text("test-boot")
+        self.env=patch.dict(os.environ,{"ROS_DOMAIN_ID":"25","ROS_LOCALHOST_ONLY":"0",
+            "OPENARMX_ROS_OWNER":str(self.runtime.workspace_root)+":painting"},clear=True)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.runtime.launch_lock_path.touch()
+        self.guard=self.runtime.launch_lock_path.open("r+")
+        self.addCleanup(self.guard.close)
+        fcntl.flock(self.guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        self.proc=self.make_proc(1234)
+        self.identity=AbandonedLaunch(1234,1,100)
+        self.lock_stat=os.fstat(self.guard.fileno())
+
+    def make_proc(self,pid,parent=1,owner=True,domain="25",start=100,
+                  launch="robot1_reachability.launch.py",locked=True):
+        proc=self.procroot/str(pid)
+        proc.mkdir(exist_ok=True)
+        fields=["S",str(parent),str(pid),str(pid)]+["0"]*15+[str(start)]
+        (proc/"stat").write_text(f"{pid} (ros2) "+" ".join(fields))
+        (proc/"cmdline").write_bytes(b"\0".join(
+            os.fsencode(arg) for arg in ("/usr/bin/python3","/opt/ros/humble/bin/ros2",
+                "launch","openarmx_bimanual_moveit_config",launch))+b"\0")
+        env=[f"ROS_DOMAIN_ID={domain}","ROS_LOCALHOST_ONLY=0"]
+        if owner:
+            env.append(f"OPENARMX_ROS_OWNER={self.runtime.workspace_root}:painting")
+        (proc/"environ").write_bytes(b"\0".join(map(os.fsencode,env))+b"\0")
+        if not (proc/"cwd").exists():
+            (proc/"cwd").symlink_to(self.runtime.workspace_root)
+        (proc/"fd").mkdir(exist_ok=True)
+        (proc/"fdinfo").mkdir(exist_ok=True)
+        target=proc/"fd"/"35"
+        if not target.exists():
+            target.symlink_to(self.runtime.launch_lock_path)
+        (proc/"fdinfo"/"35").write_text("lock:\t1: FLOCK ADVISORY WRITE 99 00:00:12 0 EOF\n" if locked else "pos: 0\n")
+        return proc
+
+    def test_verified_detached_app_owned_launcher_matches(self):
+        self.assertEqual(self.runtime._find_abandoned_launch(self.lock_stat),self.identity)
+
+    @unittest.skipUnless(Path("/usr/lib/systemd/systemd").exists(),"systemd executable unavailable")
+    def test_user_systemd_subreaper_matches_reported_case(self):
+        parent=self.procroot/"1911"
+        parent.mkdir()
+        (parent/"cmdline").write_bytes(b"/lib/systemd/systemd\0--user\0")
+        (parent/"exe").symlink_to("/usr/lib/systemd/systemd")
+        self.make_proc(1234,parent=1911)
+        self.assertEqual(self.runtime._find_abandoned_launch(self.lock_stat),
+                         AbandonedLaunch(1234,1911,100))
+
+    def test_non_painting_app_cannot_recover(self):
+        with patch.dict(os.environ,{"OPENARMX_ROS_OWNER":"other:control"}), \
+             patch("core.robot1_reachability_runtime.signal.pidfd_send_signal") as send:
+            self.assertFalse(self.runtime._recover_abandoned_launch())
+            send.assert_not_called()
+
+    def test_different_dds_configuration_never_matches(self):
+        with patch.dict(os.environ,{"RMW_IMPLEMENTATION":"rmw_cyclonedds_cpp"}):
+            self.assertIsNone(self.runtime._find_abandoned_launch(self.lock_stat))
+
+    def test_live_application_parent_not_recovered(self):
+        self.make_proc(1234,parent=5678)
+        self.assertIsNone(self.runtime._find_abandoned_launch(self.lock_stat))
+
+    def test_other_launch_domain_or_missing_owner_never_matches(self):
+        for kwargs in ({"launch":"hardware.launch.py"},{"domain":"26"},{"owner":False},
+                       {"locked":False},{"start":35999*os.sysconf("SC_CLK_TCK")}):
+            self.make_proc(1234,**kwargs)
+            self.assertIsNone(self.runtime._find_abandoned_launch(self.lock_stat),kwargs)
+
+    def test_multiple_candidates_are_ambiguous(self):
+        self.make_proc(1235)
+        self.assertIsNone(self.runtime._find_abandoned_launch(self.lock_stat))
+
+    def test_recovery_revalidates_graph_then_gracefully_releases(self):
+        def shutdown(fd,sig):
+            self.assertEqual(sig,signal.SIGINT)
+            self.guard.close()
+        with patch.object(self.runtime,"_existing_runtime",return_value=False) as discover, \
+             patch("core.robot1_reachability_runtime.os.pidfd_open",side_effect=lambda pid:os.open("/dev/null",os.O_RDONLY)) as open_pid, \
+             patch("core.robot1_reachability_runtime.signal.pidfd_send_signal",side_effect=shutdown) as send:
+            self.assertTrue(self.runtime._recover_abandoned_launch())
+            discover.assert_called_once()
+            open_pid.assert_called_once_with(1234)
+            send.assert_called_once()
+
+    def test_visible_runtime_never_signalled(self):
+        with patch.object(self.runtime,"_existing_runtime",return_value=True), \
+             patch("core.robot1_reachability_runtime.os.pidfd_open",side_effect=lambda pid:os.open("/dev/null",os.O_RDONLY)), \
+             patch("core.robot1_reachability_runtime.signal.pidfd_send_signal") as send:
+            self.assertFalse(self.runtime._recover_abandoned_launch())
+            send.assert_not_called()
+
+    def test_changed_pid_identity_never_signalled(self):
+        with patch.object(self.runtime,"_abandoned_launch",side_effect=[self.identity,AbandonedLaunch(1234,1,101)]), \
+             patch.object(self.runtime,"_find_abandoned_launch",return_value=self.identity), \
+             patch.object(self.runtime,"_existing_runtime",return_value=False), \
+             patch("core.robot1_reachability_runtime.os.pidfd_open",side_effect=lambda pid:os.open("/dev/null",os.O_RDONLY)), \
+             patch("core.robot1_reachability_runtime.signal.pidfd_send_signal") as send:
+            self.assertFalse(self.runtime._recover_abandoned_launch())
+            send.assert_not_called()
+
+    def test_still_held_lock_never_repeatedly_signalled(self):
+        self.runtime.ORPHAN_SHUTDOWN_WAIT_S=0
+        with patch.object(self.runtime,"_existing_runtime",return_value=False), \
+             patch("core.robot1_reachability_runtime.os.pidfd_open",side_effect=lambda pid:os.open("/dev/null",os.O_RDONLY)), \
+             patch("core.robot1_reachability_runtime.signal.pidfd_send_signal") as send:
+            self.assertFalse(self.runtime._recover_abandoned_launch())
+            self.assertFalse(self.runtime._recover_abandoned_launch())
+            send.assert_called_once()
+
+    def test_discovery_failure_never_signalled(self):
+        with patch.object(self.runtime,"_existing_runtime",side_effect=RuntimeError("DDS failure")), \
+             patch("core.robot1_reachability_runtime.os.pidfd_open",side_effect=lambda pid:os.open("/dev/null",os.O_RDONLY)), \
+             patch("core.robot1_reachability_runtime.signal.pidfd_send_signal") as send:
+            self.assertFalse(self.runtime._recover_abandoned_launch())
+            send.assert_not_called()
+
+    def test_cancelled_recovery_never_signalled(self):
+        import threading
+        event=threading.Event()
+        event.set()
+        with patch("core.robot1_reachability_runtime.signal.pidfd_send_signal") as send:
+            self.assertFalse(self.runtime._recover_abandoned_launch(event))
+            send.assert_not_called()
 
 
 if __name__=="__main__":

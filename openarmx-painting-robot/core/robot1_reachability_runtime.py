@@ -8,16 +8,28 @@ import json
 import shlex
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class AbandonedLaunch:
+    pid: int
+    parent: int
+    start_ticks: int
 
 
 class Robot1ReachabilityRuntime:
-    """Start the Robot1 reachability launch once and stop only our own process."""
+    """Supervise the hardware-free Robot1 runtime without touching external launches."""
 
     # Any one of these at the global namespace indicates an existing
     # (possibly still starting) runtime. Do not start a duplicate.
+    # Allow slow DDS startup and avoid restarting a newly orphaned process.
+    ORPHAN_MIN_AGE_S = 60.
+    ORPHAN_SHUTDOWN_WAIT_S = 12.
     REQUIRED_SERVICES = ("/compute_ik", "/check_state_validity", "/move_group/get_parameters",
                          "/get_planning_scene", "/compute_cartesian_path", "/plan_kinematic_path")
 
@@ -32,6 +44,7 @@ class Robot1ReachabilityRuntime:
         # Never unlink it: a competing process may still hold its inode.
         domain = int(os.environ.get("ROS_DOMAIN_ID", "0"))
         self.launch_lock_path = Path(tempfile.gettempdir()) / f"openarmx-robot1-{os.getuid()}-domain-{domain}.lock"
+        self._proc_root = Path("/proc")
         self._log_file = None
         self._lock = threading.Lock()
         self._launch_log_offset = 0
@@ -92,9 +105,13 @@ class Robot1ReachabilityRuntime:
     def _existing_runtime(self):
         """Inspect the live graph directly instead of trusting cached CLI services."""
         graph=self._probe(discover=True)
-        if graph["move_group_count"]>1:
+        count, services = graph["move_group_count"], graph["services"]
+        if (type(count) is not int or count < 0 or not isinstance(services, list)
+                or any(not isinstance(service, str) for service in services)):
+            raise RuntimeError("Invalid ROS graph discovery; refusing to launch or recover MoveIt.")
+        if count>1:
             raise RuntimeError("Multiple global /move_group nodes found. Resolve duplicates before analysis.")
-        return graph["move_group_count"]==1 or bool(set(graph["services"])&set(self.REQUIRED_SERVICES))
+        return count==1 or bool(set(services)&set(self.REQUIRED_SERVICES))
 
     def owns_running_runtime(self):
         with self._lock:
@@ -224,6 +241,177 @@ class Robot1ReachabilityRuntime:
         return {**result, **{key: result[key] if detail in result[key] else result[key]+" "+detail
                              for key in ("trajectory_reason", "workspace_reason")}}
 
+    @staticmethod
+    def _proc_args(proc):
+        return [os.fsdecode(arg) for arg in (proc / "cmdline").read_bytes().split(b"\0") if arg]
+
+    def _is_reaper(self, pid):
+        # An orphan may be adopted by PID 1 or the user's systemd subreaper.
+        # A living application parent is never considered abandoned.
+        if pid == 1:
+            return True
+        parent = self._proc_root / str(pid)
+        try:
+            args = self._proc_args(parent)
+            return (parent.stat().st_uid == os.getuid() and len(args) >= 2
+                    and Path(args[0]).name == "systemd" and "--user" in args[1:]
+                    and (parent / "exe").resolve(strict=True)
+                    == Path("/usr/lib/systemd/systemd").resolve(strict=True))
+        except (OSError, ValueError):
+            return False
+
+    @staticmethod
+    def _holds_launch_lock(proc, lock_stat):
+        # Match the actual inode AND the write flock in fdinfo. An open file
+        # by itself, or a filename matching the lock, is not sufficient.
+        for fd in (proc / "fd").iterdir():
+            try:
+                st = fd.stat()
+                if (st.st_dev, st.st_ino) != (lock_stat.st_dev, lock_stat.st_ino):
+                    continue
+                for line in (proc / "fdinfo" / fd.name).read_text().splitlines():
+                    if (line.startswith("lock:") and
+                            "FLOCK" in line.split() and "WRITE" in line.split()):
+                        return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    def _abandoned_launch(self, proc, lock_stat):
+        """Prove the identity of an old, detached, app-owned launch (Linux)."""
+        try:
+            pid = int(proc.name)
+            if proc.stat().st_uid != os.getuid():
+                return None
+            fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+            state, parent, group, session = fields[:4]
+            parent, group, session = map(int, (parent, group, session))
+            start_ticks = int(fields[19])
+            age = (float((self._proc_root / "uptime").read_text().split()[0])
+                   - start_ticks / os.sysconf("SC_CLK_TCK"))
+            if (state in ("Z", "X") or group != pid or session != pid
+                    or age < self.ORPHAN_MIN_AGE_S or not self._is_reaper(parent)):
+                return None
+            args = self._proc_args(proc)
+            if (len(args) != 5
+                    or Path(args[0]).resolve() != Path("/usr/bin/python3").resolve()
+                    or args[1:] != [str(self.ros_setup.parent / "bin" / "ros2"), "launch",
+                                    "openarmx_bimanual_moveit_config",
+                                    "robot1_reachability.launch.py"]):
+                return None
+            if (proc / "cwd").resolve(strict=True) != self.workspace_root:
+                return None
+            env = dict(item.split(b"=", 1) for item in
+                       (proc / "environ").read_bytes().split(b"\0") if b"=" in item)
+            if (env.get(b"OPENARMX_ROS_OWNER") != os.fsencode(str(self.workspace_root) + ":painting")
+                    or env.get(b"ROS_DOMAIN_ID", b"0") != os.fsencode(os.environ.get("ROS_DOMAIN_ID", "0"))
+                    or env.get(b"ROS_LOCALHOST_ONLY", b"0") != os.fsencode(os.environ.get("ROS_LOCALHOST_ONLY", "0"))):
+                return None
+            for key in ("RMW_IMPLEMENTATION", "CYCLONEDDS_URI", "ROS_DISCOVERY_SERVER",
+                        "FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_DEFAULT_PROFILES_FILE",
+                        "ROS_SECURITY_ENABLE", "ROS_SECURITY_STRATEGY", "ROS_SECURITY_KEYSTORE"):
+                if env.get(os.fsencode(key), b"") != os.fsencode(os.environ.get(key, "")):
+                    return None
+            if not self._holds_launch_lock(proc, lock_stat):
+                return None
+            return AbandonedLaunch(pid, parent, start_ticks)
+        except (OSError, ValueError, IndexError, KeyError, TypeError):
+            # Inaccessible /proc, raced process exit or missing owner marker:
+            # never guess its identity, never send a signal.
+            return None
+
+    def _find_abandoned_launch(self, lock_stat):
+        candidates = [candidate for proc in self._proc_root.iterdir()
+                      if proc.name.isdigit()
+                      for candidate in (self._abandoned_launch(proc, lock_stat),)
+                      if candidate is not None]
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _recover_abandoned_launch(self, cancel_event=None):
+        """Recover a verified detached analysis launch, never a live owner.
+
+        Serialize competing recovery attempts. Only graceful SIGINT through
+        a pidfd is permitted; PID reuse cannot redirect a signal. A complete
+        empty DDS discovery and fresh identity proof are required immediately
+        before shutdown. If anything is ambiguous, keep the old runtime.
+        """
+        cancelled = lambda: cancel_event is not None and cancel_event.is_set()
+        if (cancelled() or os.environ.get("OPENARMX_ROS_OWNER") != str(self.workspace_root) + ":painting"
+                or not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal")):
+            return False
+        recovery_guard = lock_fd = pidfd = None
+        try:
+            recovery_guard = os.open(str(self.launch_lock_path) + ".recovery",
+                                     os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            recovery_stat = os.fstat(recovery_guard)
+            if (not stat.S_ISREG(recovery_stat.st_mode) or recovery_stat.st_uid != os.getuid()
+                    or recovery_stat.st_nlink != 1):
+                return False
+            fcntl.flock(recovery_guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_fd = os.open(self.launch_lock_path, os.O_RDWR | os.O_NOFOLLOW)
+            lock_stat = os.fstat(lock_fd)
+            if (not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_uid != os.getuid()
+                    or lock_stat.st_nlink != 1):
+                return False
+            def slot_released():
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return True
+                except BlockingIOError:
+                    return False
+            if slot_released():
+                return True
+            candidate = self._find_abandoned_launch(lock_stat)
+            if candidate is None or cancelled():
+                return False
+            pidfd = os.pidfd_open(candidate.pid)
+            proc = self._proc_root / str(candidate.pid)
+            if self._abandoned_launch(proc, lock_stat) != candidate:
+                return False
+            # The earlier readiness failure could have been transient.
+            if self._existing_runtime() or cancelled():
+                return False
+            if self._abandoned_launch(proc, lock_stat) != candidate:
+                return False
+            # Persist a single shutdown request per process identity and boot.
+            # Multiple GUI instances or repeated retries must not send repeated
+            # SIGINTs (which a launcher may interpret as escalation).
+            identity = {"boot": (self._proc_root / "sys/kernel/random/boot_id").read_text().strip(),
+                        "pid": candidate.pid, "start_ticks": candidate.start_ticks}
+            previous = os.read(recovery_guard, 4096)
+            if previous and json.loads(previous) == identity:
+                return False
+            os.lseek(recovery_guard, 0, os.SEEK_SET)
+            os.ftruncate(recovery_guard, 0)
+            payload = json.dumps(identity).encode("utf-8")
+            if os.write(recovery_guard, payload) != len(payload):
+                return False
+            os.fsync(recovery_guard)
+            if cancelled() or self._abandoned_launch(proc, lock_stat) != candidate:
+                return False
+            print(f"[REACHABILITY] Verified abandoned Robot1 analysis launch PID {candidate.pid}; "
+                  "requesting graceful shutdown before automatic restart.", flush=True)
+            signal.pidfd_send_signal(pidfd, signal.SIGINT)
+            deadline = time.monotonic() + self.ORPHAN_SHUTDOWN_WAIT_S
+            while not cancelled():
+                if slot_released():
+                    print("[REACHABILITY] Abandoned launch slot released.", flush=True)
+                    return True
+                if time.monotonic() >= deadline:
+                    break
+                if cancel_event is not None:
+                    cancel_event.wait(.25)
+                else:
+                    time.sleep(.25)
+            # Never SIGKILL or bypass a lock still held by a child.
+            return False
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+            return False
+        finally:
+            for fd in (pidfd, lock_fd, recovery_guard):
+                if fd is not None:
+                    os.close(fd)
+
     @property
     def waiting_for_launch_slot(self):
         """Allow the GUI health monitor to retry a contended slot later."""
@@ -234,8 +422,8 @@ class Robot1ReachabilityRuntime:
         """Supervisor for the application-owned hardware-free planning runtime.
 
         Wait for genuine service/model readiness, including slow DDS startup.
-        Only a confirmed crashed parent/child can be restarted once per request.
-        A live launch with inconclusive DDS discovery is left running.
+        Only a confirmed crashed owned launch or a verified abandoned,
+        undiscoverable app-owned analysis launch may be restarted.
         A contended launch slot is retried until discovery succeeds or the
         slot becomes available. External runtimes are never stopped.
         No robot motion commands are sent.
@@ -329,10 +517,19 @@ class Robot1ReachabilityRuntime:
                     return {**result, "trajectory_reason":result["trajectory_reason"]+
                             " External ROS nodes were left untouched."}
                 if status == "launch_slot_busy":
+                    if (attempt+1 < max(1, attempts)
+                            and "no global /move_group" in result["trajectory_reason"].lower()
+                            and self._recover_abandoned_launch(cancel_event)):
+                        # The old launch released its lock. start() must still
+                        # perform duplicate-safe discovery and acquire the slot.
+                        continue
+                    if cancelled():
+                        return cancelled_result()
                     self._last_startup_failure = (
                         "MoveIt launch slot still occupied by another local process; "
-                        "automatic discovery/retry will continue. If an older launch "
-                        "is stuck, close it from its original application or terminal. "
+                        "automatic discovery/retry will continue. No safely recoverable "
+                        "abandoned analysis launch was verified, or shutdown is pending. "
+                        "Close a stuck older launch from its original application or terminal. "
                         f"Log: {self.log_path}")
                     return self.with_launch_diagnostic(result)
                 # A previously discovered external runtime may have exited.
@@ -423,8 +620,8 @@ class Robot1ReachabilityRuntime:
                     self._log_file = None
                     raise
                 # The child inherited this open file description. Closing the
-                # GUI's copy in finally leaves the lock held only by the launch
-                # process, so a crashed launch releases it even if the GUI lives.
+                # GUI's copy in finally leaves the lock with the launch and any
+                # inheriting children, rather than with a surviving GUI.
                 print(
                     "[REACHABILITY] Robot1 MoveIt startup requested. "
                     f"Launch log: {self.log_path}", flush=True,
