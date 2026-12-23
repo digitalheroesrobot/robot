@@ -64,4 +64,4 @@ ROBOT_RESET_LOG_FILES = {
 }
 
 # 1: retain the synthetic MegaPose input; 0: use the live RealSense MegaPose process.
-USE_FAKE_MEGAPOSE = 1
+USE_FAKE_MEGAPOSE = 0
