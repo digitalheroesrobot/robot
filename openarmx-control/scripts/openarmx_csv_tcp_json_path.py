@@ -213,6 +213,56 @@ class OpenArmXCSVTcpJsonPath(Node):
         state.is_diff = True
         return state
 
+    def wait_for_measured_start_state(self, timeout=5.0):
+        """Wait for fresh, complete feedback before planning the initial approach."""
+        deadline = time.monotonic() + float(timeout)
+        state = None
+
+        while rclpy.ok() and time.monotonic() < deadline:
+            state = self.build_measured_start_state()
+            if state is not None:
+                return state
+            rclpy.spin_once(self, timeout_sec=min(0.05, max(0.0, deadline - time.monotonic())))
+
+        message = self._joint_state
+        received_at = self._joint_state_received_at
+        if message is None or received_at is None:
+            reason = 'no /joint_states message has been received'
+        else:
+            age = max(0.0, time.monotonic() - received_at)
+            name_set = set(message.name)
+            missing = [
+                name for name in self.expected_joint_names
+                if name not in name_set
+            ]
+            if len(message.name) != len(message.position):
+                reason = (
+                    f'/joint_states name/position length mismatch '
+                    f'({len(message.name)}/{len(message.position)})'
+                )
+            elif missing:
+                reason = 'missing expected joints: ' + ', '.join(missing)
+            else:
+                try:
+                    values = [
+                        float(dict(zip(message.name, message.position))[name])
+                        for name in self.expected_joint_names
+                    ]
+                    invalid = [
+                        name for name, value in zip(self.expected_joint_names, values)
+                        if not math.isfinite(value)
+                    ]
+                except (TypeError, ValueError, KeyError):
+                    invalid = list(self.expected_joint_names)
+                if invalid:
+                    reason = 'non-finite or invalid positions: ' + ', '.join(invalid)
+                else:
+                    reason = f'latest feedback is stale (age={age:.3f}s; limit=0.500s)'
+
+        raise RuntimeError(
+            f'Fresh measured seven-joint start state unavailable after {timeout:.1f}s: {reason}.'
+        )
+
     def get_current_tcp_pose(self):
         deadline = time.monotonic() + self.tf_timeout
         previous_pose = None
@@ -1924,9 +1974,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                 start_at_rest=start_at_rest,end_at_rest=end_at_rest,
             )
 
-        current_state=self.build_measured_start_state()
-        if current_state is None:
-            raise RuntimeError('Fresh measured seven-joint start state is unavailable.')
+        current_state = self.wait_for_measured_start_state(timeout=5.0)
         current_q=list(current_state.joint_state.position)
         first_id,_=csv_items[0]
         first_q=self._planned_group_waypoints[first_id]['joint_waypoints'][0]
