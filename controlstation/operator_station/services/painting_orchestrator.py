@@ -198,7 +198,7 @@ class PaintingOrchestrator(QObject):
 
 
     def reset(self):
-        if self._state not in ("STOPPED", "PAUSED", "RESET_FAILED"):
+        if self._state not in ("STOPPED", "PAUSED", "PAUSE_FAILED", "RESET_FAILED"):
             self.state_changed.emit(
                 "FAILED", f"RESET is available only after STOP has completed; current state={self._state}."
             )
@@ -617,7 +617,23 @@ class PaintingOrchestrator(QObject):
             process = current["process"]
             return_code = process.poll()
             if return_code is not None:
-                current["log"].close()
+                phase = self._read_marker(current["phase_file"])
+                if return_code != 0 and phase in (
+                    "PAUSE_FAILED", "RESUME_FAILED", "RESUME_EXECUTING", "PAUSED"
+                ):
+                    if not current.get("log_closed"):
+                        current["log"].close()
+                        current["log_closed"] = True
+                    self._set_state(
+                        "PAUSE_FAILED",
+                        f"Robot {robot} could not safely resume its preserved trajectory "
+                        f"(phase={phase}, return_code={return_code}). Queued work is retained; "
+                        "do not START another task.",
+                    )
+                    return
+                if not current.get("log_closed"):
+                    current["log"].close()
+                    current["log_closed"] = True
                 task = current["task"]
                 event = "ROBOT_TASK_COMPLETED" if return_code == 0 else "ROBOT_TASK_FAILED"
                 self._write_log(
