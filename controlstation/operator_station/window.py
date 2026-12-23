@@ -482,7 +482,7 @@ class OperatorHMI(QMainWindow):
         state = self._operation_state
 
         self.start_button.setEnabled(environment_ready and state == "READY")
-        self.stop_button.setEnabled(state == "RUNNING")
+        self.stop_button.setEnabled(state in ("RUNNING", "STOP_FAILED"))
         self.reset_button.setEnabled(state in ("STOPPED", "RESET_FAILED"))
 
         self.start_button.setText("START")
@@ -491,7 +491,7 @@ class OperatorHMI(QMainWindow):
         elif state == "STOPPED":
             self.stop_button.setText("STOPPED")
         elif state == "STOP_FAILED":
-            self.stop_button.setText("STOP NOT VERIFIED")
+            self.stop_button.setText("RETRY STOP")
         else:
             self.stop_button.setText("STOP")
         if state == "RESETTING":
@@ -511,7 +511,10 @@ class OperatorHMI(QMainWindow):
             start_reason = "Ready to start painting."
         self.start_button.setToolTip(start_reason)
         self.stop_button.setToolTip(
-            "Request a controlled stop of active robot motion." if state == "RUNNING"
+            "Retry the controlled stop and wait for MoveIt STOP acknowledgement."
+            if state == "STOP_FAILED"
+            else "Request a controlled stop of active robot motion."
+            if state == "RUNNING"
             else "STOP is available only while START is active."
         )
         self.reset_button.setToolTip(
