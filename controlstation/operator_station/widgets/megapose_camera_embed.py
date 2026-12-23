@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer, Signal, Qt, QRect
 from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QWidget, QPushButton
 
 
 class MegaPoseCameraWidget(QWidget):
@@ -59,6 +59,18 @@ class MegaPoseCameraWidget(QWidget):
         self.last_stop_was_camera_disconnect = False
         self.last_stop_was_unexpected = False
         self._stop_requested = False
+        self.retry_button = QPushButton("↻  RETRY", self)
+        self.retry_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.retry_button.setFixedSize(176, 58)
+        self.retry_button.setStyleSheet(
+            "QPushButton { color:#55E6D2; background:#0B1C26; "
+            "border:2px solid #39CFC3; border-radius:6px; "
+            "font-size:19px; font-weight:800; padding:6px 16px; }"
+            "QPushButton:hover { background:#153541; }"
+            "QPushButton:pressed { background:#1B4850; }"
+        )
+        self.retry_button.clicked.connect(self._retry_camera)
+        self.retry_button.hide()
 
     @property
     def is_embedded(self):
@@ -67,6 +79,20 @@ class MegaPoseCameraWidget(QWidget):
     @property
     def is_running(self):
         return self._process is not None and self._process.poll() is None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.retry_button.move(
+            (self.width() - self.retry_button.width()) // 2,
+            (self.height() - self.retry_button.height()) // 2,
+        )
+
+    def _retry_camera(self):
+        self.retry_button.hide()
+        self._message = "STARTING REALSENSE AND MEGAPOSE..."
+        self._pixmap = QPixmap()
+        self.update()
+        QTimer.singleShot(0, self.start)
 
     def _send(self, action, **values):
         if not self.is_running or self._process.stdin is None:
@@ -197,7 +223,8 @@ class MegaPoseCameraWidget(QWidget):
         self.log_output.emit(
             f"===== MEGAPOSE STARTED (PID {self._process.pid}) =====\n"
         )
-        self._message = "STARTING REALSENSE AND MEGAPOSE..."
+        self._message = ""
+        self.retry_button.hide()
         self._announced = False
         self._poll.start()
         self._health.start()
@@ -303,12 +330,14 @@ class MegaPoseCameraWidget(QWidget):
             self.last_stop_was_unexpected = not self._stop_requested
             self.last_stop_was_camera_disconnect = self._detect_camera_disconnect()
             self._finish_stop()
-            self._message = (
-                "CAMERA DISCONNECTED. CHECK USB CONNECTION AND RESTART CAMERA."
-                if self.last_stop_was_camera_disconnect
-                else "MEGAPOSE STOPPED. Press RESTART CAMERA to start again."
-            )
+            self._message = ""
             self._pixmap = QPixmap()
+            self.retry_button.show()
+            self.retry_button.raise_()
+            self.retry_button.move(
+                (self.width() - self.retry_button.width()) // 2,
+                (self.height() - self.retry_button.height()) // 2,
+            )
             self.update()
             return
         if self._stop_deadline and time.monotonic() >= self._stop_deadline:
@@ -343,7 +372,14 @@ class MegaPoseCameraWidget(QWidget):
         return any(error in recent_log for error in camera_errors)
 
     def _fail(self, message):
-        self._message = "MEGAPOSE CAMERA UNAVAILABLE\n" + message
+        self._message = ""
+        self._pixmap = QPixmap()
+        self.retry_button.show()
+        self.retry_button.raise_()
+        self.retry_button.move(
+            (self.width() - self.retry_button.width()) // 2,
+            (self.height() - self.retry_button.height()) // 2,
+        )
         self.update()
         self.failed.emit(message)
 
