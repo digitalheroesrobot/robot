@@ -212,9 +212,9 @@ class OperatorHMI(QMainWindow):
         controls = QHBoxLayout()
         controls.setContentsMargins(22, 10, 22, 10)
         controls.setSpacing(20)
-        controls.addStretch()
+        controls.addStretch(1)
         self.control_buttons = []
-        for label, name in (("START", "StartButton"), ("STOP", "StopButton"), ("RESET", "ResetButton")):
+        for label, name in (("START", "StartButton"), ("STOP", "StopButton")):
             button = QPushButton(label)
             button.setObjectName(name)
             button.setMinimumSize(230, 68)
@@ -222,11 +222,18 @@ class OperatorHMI(QMainWindow):
             button.setToolTip("Select a product and wait for the robot environment to be ready.")
             controls.addWidget(button)
             self.control_buttons.append(button)
+        controls.addStretch(1)
+        reset_button = QPushButton("RESET")
+        reset_button.setObjectName("ResetButton")
+        reset_button.setMinimumSize(230, 68)
+        reset_button.setEnabled(False)
+        reset_button.setToolTip("RESET is available only after STOP has completed.")
+        controls.addWidget(reset_button)
+        self.control_buttons.append(reset_button)
         self.start_button, self.stop_button, self.reset_button = self.control_buttons
         self.start_button.clicked.connect(lambda: self.start_requested.emit(self.selected_product))
         self.stop_button.clicked.connect(self.stop_requested.emit)
         self.reset_button.clicked.connect(self.reset_requested.emit)
-        controls.addStretch()
         center_layout.addLayout(controls)
 
         self.right_rail = QWidget()
