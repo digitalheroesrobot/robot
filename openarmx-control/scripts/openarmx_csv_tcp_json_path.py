@@ -2266,6 +2266,8 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
     def plan_trajectories(self):
+        if self.product_motion_enabled:
+            self._remove_dynamic_product_collision()
         csv_groups, metadata = self.load_csv_groups(self.csv_file)
         json_groups, json_path = self.load_json_joint_groups()
         csv_items = list(csv_groups.items())
