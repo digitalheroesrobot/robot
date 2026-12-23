@@ -71,6 +71,7 @@ class TrajectoryVisualizationManager(QObject):
         self._conveyor_motion_quaternion = None
         self._conveyor_motion_last_time = None
         self._conveyor_velocity_x = None
+        self._visualization_paused = False
 
     @property
     def selected_product_name(self):
@@ -169,6 +170,7 @@ class TrajectoryVisualizationManager(QObject):
                 self._conveyor_motion_x = None
                 self._conveyor_motion_last_time = None
                 self._conveyor_velocity_x = None
+                self._visualization_paused = False
                 self._product_marker = self._make_product_marker(mesh_path)
                 self._trajectory_markers = {
                     robot: self._make_trajectory_markers(robot, points_by_robot[robot])
@@ -229,7 +231,7 @@ class TrajectoryVisualizationManager(QObject):
 
         entry_event = None
         with self._lock:
-            if self._product_marker is None:
+            if self._product_marker is None or self._visualization_paused:
                 return False
             previous_sample = self._last_megapose_sample_by_object.get(object_id)
             self._last_megapose_sample_by_object[object_id] = {
@@ -275,6 +277,71 @@ class TrajectoryVisualizationManager(QObject):
         )
         return True
 
+
+    def pause_product_motion(self):
+        """Freeze the visualized product at its current simulated conveyor position."""
+        now = time.monotonic()
+        with self._lock:
+            if self._conveyor_motion_active and self._conveyor_motion_x is not None:
+                previous_time = self._conveyor_motion_last_time or now
+                elapsed = max(0.0, now - previous_time)
+                speed_x = self._conveyor_velocity_x or 0.0
+                self._conveyor_motion_x = min(
+                    CONVEYOR_MAX_X, self._conveyor_motion_x + speed_x * elapsed
+                )
+                if self._product_pose is not None:
+                    _, quaternion = self._product_pose
+                    self._product_pose = (
+                        (
+                            self._conveyor_motion_x,
+                            self._conveyor_motion_y,
+                            self._conveyor_motion_z,
+                        ),
+                        quaternion,
+                    )
+            self._conveyor_motion_active = False
+            self._conveyor_motion_last_time = None
+            self._visualization_paused = True
+        self._publish_product_transform()
+        self.status_changed.emit("Product visualization paused at its current conveyor position.")
+
+    def resume_product_motion(self):
+        """Resume the visualized conveyor from the frozen product position."""
+        with self._lock:
+            if self._product_pose is None:
+                return False
+            self._visualization_paused = False
+            if (
+                self._conveyor_motion_x is not None
+                and self._conveyor_velocity_x is not None
+                and self._conveyor_velocity_x > 0.0
+                and self._conveyor_motion_x < CONVEYOR_MAX_X
+            ):
+                self._conveyor_motion_last_time = time.monotonic()
+                self._conveyor_motion_active = True
+        self.status_changed.emit("Product visualization resumed from its saved conveyor position.")
+        return True
+
+    def reset_product_pose(self):
+        """Return the visualized product to its configured INITIAL pose."""
+        with self._lock:
+            if self._product_marker is None:
+                return False
+            quaternion = self._quaternion_from_rpy(*self.INITIAL_PRODUCT_RPY)
+            self._product_pose = (self.INITIAL_PRODUCT_POSITION, quaternion)
+            self._conveyor_motion_x = self.INITIAL_PRODUCT_POSITION[0]
+            self._conveyor_motion_y = self.INITIAL_PRODUCT_POSITION[1]
+            self._conveyor_motion_z = self.INITIAL_PRODUCT_POSITION[2]
+            self._conveyor_motion_quaternion = quaternion
+            self._conveyor_velocity_x = None
+            self._conveyor_motion_last_time = None
+            self._conveyor_motion_active = False
+            self._visualization_paused = False
+            self._last_megapose_sample_by_object.clear()
+        self._publish_product_transform()
+        self.status_changed.emit("Product visualization returned to its configured INITIAL pose.")
+        return True
+
     def clear(self):
         """Remove the current product and all three trajectory marker sets from RViz."""
         with self._lock:
@@ -286,6 +353,7 @@ class TrajectoryVisualizationManager(QObject):
             self._conveyor_motion_active = False
             self._conveyor_motion_last_time = None
             self._conveyor_velocity_x = None
+            self._visualization_paused = False
             self._clear_pending = {robot: True for robot in ACTIVE_ROBOTS}
         self._publish_all()
 
