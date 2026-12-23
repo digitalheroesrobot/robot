@@ -483,7 +483,7 @@ class OperatorHMI(QMainWindow):
 
         self.start_button.setEnabled(environment_ready and state == "READY")
         self.stop_button.setEnabled(state in ("RUNNING", "PAUSED"))
-        self.reset_button.setEnabled(state in ("PAUSED", "RESET_FAILED", "STOPPED"))
+        self.reset_button.setEnabled(state in ("PAUSED", "PAUSE_FAILED", "RESET_FAILED", "STOPPED"))
 
         self.start_button.setText("START")
         if state == "PAUSING":
@@ -518,7 +518,7 @@ class OperatorHMI(QMainWindow):
             else "PAUSE is available only while painting is active."
         )
         self.reset_button.setToolTip(
-            "Return all active robots to HOME, then clear the saved task state." if state in ("PAUSED", "STOPPED", "RESET_FAILED")
+            "Return all active robots to HOME, then clear the saved task state." if state in ("PAUSED", "PAUSE_FAILED", "STOPPED", "RESET_FAILED")
             else "RESET is available after all robots are paused."
         )
 
