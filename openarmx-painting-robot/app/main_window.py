@@ -2203,6 +2203,13 @@ class MainWindow(QMainWindow):
         self.side_compensated_preview_button.toggled.connect(self._toggle_side_compensated_preview)
         self.side_compensated_preview_button.hide()
         action_layout.addWidget(self.side_compensated_preview_button)
+        self.side_virtual_preview_button=QPushButton("VIRTUAL SIDE ALIGNMENT (REFERENCE ONLY)")
+        self.side_virtual_preview_button.setObjectName("SecondaryButton")
+        self.side_virtual_preview_button.setCheckable(True)
+        self.side_virtual_preview_button.setChecked(True)
+        self.side_virtual_preview_button.toggled.connect(lambda _:self._toggle_side_compensated_preview(self.side_compensated_preview_button.isChecked()))
+        self.side_virtual_preview_button.hide()
+        action_layout.addWidget(self.side_virtual_preview_button)
         self.merge_at4_button = QPushButton("MERGE AT4 TRAJECTORIES")
         self.merge_at4_button.setObjectName("SecondaryButton")
         self.merge_at4_button.setMinimumHeight(40)
@@ -3963,6 +3970,8 @@ class MainWindow(QMainWindow):
         has_side=any(r.get("_atx_side_source_group") is not None for r in current_records)
         self.side_compensated_preview_button.setVisible(route_page and self.selected_robot=="robot1" and has_side)
         self.side_compensated_preview_button.setEnabled(not self._operation_running and has_side)
+        self.side_virtual_preview_button.setVisible(route_page and self.selected_robot=="robot1" and has_side)
+        self.side_virtual_preview_button.setEnabled(not self._operation_running and has_side)
         self.optimize_side_surface_button.setVisible(route_page and self.selected_robot=="robot1")
         self.optimize_side_surface_button.setEnabled(route_page and not self._operation_running
             and self._side_optimization_available())
@@ -6973,7 +6982,7 @@ class MainWindow(QMainWindow):
             from ui.world_robot_settings import workspace_motion_settings
             motion=workspace_motion_settings(self.world_robot_settings)
             self.viewer.set_side_compensated_preview(enabled,self._product_world_transform_m(),
-                motion["workspace_conveyor_speed_mm_s"]/1000.)
+                motion["workspace_conveyor_speed_mm_s"]/1000.,virtual=self.side_virtual_preview_button.isChecked())
         except Exception as exc:
             QMessageBox.warning(self,"Side baseline preview",str(exc))
 
@@ -7001,7 +7010,7 @@ class MainWindow(QMainWindow):
             from PySide6.QtWidgets import QInputDialog
             from core.atx_side_surface import DEFAULT_CORRIDOR_MM
             prefs=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
-            width,ok=QInputDialog.getDouble(self,"Strict Side Surface","Baseline corridor half-width (± mm)",
+            width,ok=QInputDialog.getDouble(self,"Side Surface Coverage","Preferred baseline half-width (± mm; coverage first)",
                 float(prefs.value("atx/side_corridor_mm",DEFAULT_CORRIDOR_MM)),1.,500.,1)
             if not ok:return
             prefs.setValue("atx/side_corridor_mm",width)
@@ -7222,7 +7231,7 @@ class MainWindow(QMainWindow):
             from ui.world_robot_settings import workspace_motion_settings
             motion=workspace_motion_settings(self.world_robot_settings)
             self.viewer.set_side_compensated_preview(True,self._product_world_transform_m(),
-                motion["workspace_conveyor_speed_mm_s"]/1000.,refresh=False)
+                motion["workspace_conveyor_speed_mm_s"]/1000.,refresh=False,virtual=self.side_virtual_preview_button.isChecked())
             self.side_compensated_preview_button.blockSignals(True)
             self.side_compensated_preview_button.setChecked(True)
             self.side_compensated_preview_button.blockSignals(False)

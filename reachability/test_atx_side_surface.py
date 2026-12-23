@@ -176,16 +176,17 @@ class SideTests(unittest.TestCase):
         self.assertGreater(baseline["original_span_mm"],90.)
         self.assertEqual(c["poses"],original)
         for part in route["side_partials"]:
-            self.assertAlmostEqual(part["speed_mm_s"],150.)
+            self.assertGreaterEqual(part["speed_mm_s"],30.)
+            self.assertLessEqual(part["speed_mm_s"],300.)
             self.assertGreaterEqual(part["start_x_m"],route["start_x_m"])
             self.assertLessEqual(part["end_x_m"],route["end_x_m"])
             guide=c["_standard_geometry"]["strokes"][part["standard_stroke_index"]]["points"]
             xyz=[p["nozzle"] for p in guide]
             if part["reverse"]:xyz.reverse()
-            world=compensated_guide_points(xyz,c["product_world_transform"],part["start_x_m"],.03,150.)
+            world=compensated_guide_points(xyz,c["product_world_transform"],part["start_x_m"],.03,part["speed_mm_s"])
             np.testing.assert_allclose(world[:,0].min()/1000.,part["compensated_world_x_m"][0])
             np.testing.assert_allclose(world[:,0].max()/1000.,part["compensated_world_x_m"][1])
-            self.assertAlmostEqual(world[-1,0]-world[0,0],8.)
+            self.assertAlmostEqual(world[-1,0]-world[0,0],30.*part["painting_time_s"])
         rows=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.mesh,self.profile,5.,45.))
         dense=finish_sparse_groups(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
         self.assertEqual(len(dense),15)
@@ -253,16 +254,53 @@ class SideTests(unittest.TestCase):
         self.assertEqual(merged[0]["area_x"],(route["start_x_m"],route["end_x_m"]))
         self.assertEqual(merged[1],metrics[3])
 
-    def test_strict_corridor_never_falls_back_to_scattered_strokes(self):
+    def test_coverage_first_retains_all_anchors_with_reported_envelope(self):
         c=copy.deepcopy(self.cat)
         c["_side_schedule"]["corridor_mm"]=20.
         route=select_sampled_groups(c)["groups"][0]
-        self.assertLessEqual(route["side_baseline"]["span_mm"],40.+1e-6)
-        self.assertGreater(len(route["uncovered_reachable_pose_ids"]),0)
-        self.assertGreater(route["side_baseline"]["original_span_mm"],40.)
+        self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
+        self.assertFalse(route["uncovered_reachable_pose_ids"])
+        baseline=route["side_baseline"]
+        self.assertEqual(baseline["target_corridor_mm"],20.)
+        self.assertGreater(baseline["span_mm"],40.)
         for part in route["side_partials"]:
-            center=route["side_baseline"]["world_x_m"]
-            self.assertLessEqual(max(abs(x-center) for x in part["compensated_world_x_m"]),.020000001)
+            center=baseline["world_x_m"]
+            self.assertLessEqual(max(abs(x-center) for x in part["compensated_world_x_m"]),baseline["corridor_mm"]/1000.+1e-9)
+
+    def test_conveyor_clock_and_unscheduled_pose_retention(self):
+        from core.atx_side_surface import unscheduled_anchors,recorded_unscheduled_points
+        c=copy.deepcopy(self.cat)
+        # One isolated reachable anchor cannot form a checked stroke.
+        for st in c["stations"]:
+            st["solutions"]=[r for r in st["solutions"] if r["pose_index"] not in (7,8)]
+        route=select_sampled_groups(c)["groups"][0]
+        self.assertEqual([p["pose_id"] for p in unscheduled_anchors(route)],[7])
+        self.assertEqual(set(route["covered_pose_ids"])|set(route["uncovered_reachable_pose_ids"]),set(range(1,8)))
+        previous=0.
+        for part in route["side_partials"]:
+            self.assertAlmostEqual(part["start_time_s"],(part["start_x_m"]-route["start_x_m"])/.03)
+            self.assertAlmostEqual(part["end_time_s"]-part["start_time_s"],part["length_mm"]/part["speed_mm_s"])
+            self.assertAlmostEqual(part["spray_off_gap_before_s"],part["start_time_s"]-previous)
+            self.assertGreaterEqual(part["start_time_s"],previous)
+            previous=part["end_time_s"]
+        self.assertAlmostEqual(route["spray_off_time_s"]+sum(p["painting_time_s"] for p in route["side_partials"]),route["available_time_s"])
+        sparse=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.mesh,self.profile,5.,45.))
+        dense=finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
+        self.assertEqual(len(recorded_unscheduled_points(dense,np.eye(4),1.)),1)
+        np.testing.assert_allclose(recorded_unscheduled_points(dense,np.eye(4),1.)[0],c["poses"][6]["nozzle_mm"])
+        from core.trajectory_x_search import ordered_groups
+        for part,rows in zip(route["side_partials"],ordered_groups(dense).values()):
+            self.assertAlmostEqual(rows[0]["_atx_side_start_time_s"],part["start_time_s"])
+            self.assertAlmostEqual(rows[-1]["t_product_s"]-rows[0]["t_product_s"],part["painting_time_s"])
+
+    def test_no_schedule_retains_preview_of_all_reachable_anchors(self):
+        c=copy.deepcopy(self.cat)
+        c["stations"]=[s for s in c["stations"] if s["index"]%2==0]
+        result=select_sampled_groups(c)
+        self.assertFalse(result["groups"])
+        preview=result["failed_groups"][0]["preview_route"]
+        self.assertTrue(preview["preview_only"])
+        self.assertEqual(set(preview["uncovered_reachable_pose_ids"]),set(range(1,10)))
 
     def test_vertical_direction_rejects_horizontal_diagonal_and_reversal(self):
         from core.atx_side_surface import vertical_guide_ok
@@ -283,7 +321,12 @@ class SideTests(unittest.TestCase):
         self.assertEqual(len(preview),len(route["side_partials"]))
         np.testing.assert_array_equal(local,[r["nozzle_point_product"] for r in dense])
         span=np.ptp(np.vstack([p["world_points_mm"] for p in preview])[:,0])
-        self.assertLessEqual(span,40.+1e-6)
+        self.assertAlmostEqual(span,route["side_baseline"]["span_mm"])
+        virtual=compensated_record_strokes(dense,product,np.eye(4),1.,.03,virtual=True)
+        centers=[np.mean([s["display_world_points_mm"][:,0].min(),s["display_world_points_mm"][:,0].max()]) for s in virtual]
+        np.testing.assert_allclose(centers,route["side_baseline"]["world_x_m"]*1000.)
+        for a,b in zip(preview,virtual):
+            np.testing.assert_allclose(a["world_points_mm"],b["world_points_mm"])
 
     def test_automatic_mixed_group_separation(self):
         from core.atx_side_surface import separate_side_assignments
@@ -315,6 +358,8 @@ class SideTests(unittest.TestCase):
         route=select_sampled_groups(self.cat,selected_windows={1:(6,11)})["groups"][0]
         self.assertEqual(route["covered_pose_ids"],[4,5,6])
         self.assertEqual(len(route["side_partials"]),1)
+        part=route["side_partials"][0]
+        self.assertAlmostEqual(part["speed_mm_s"],max(30.,part["length_mm"]/route["available_time_s"]))
         c=copy.deepcopy(self.cat)
         c["stations"]=[s for s in c["stations"] if s["index"]%2==0]
         self.assertFalse(select_sampled_groups(c)["groups"])
@@ -382,8 +427,8 @@ class SideTests(unittest.TestCase):
             (*self.mesh,self.profile,5.,45.),progress_callback=lambda _:None)
         self.assertEqual(initial["groups"],[])
         optimized=prepare_side_optimization(loaded,availability,{},threading.Event(),progress_callback=lambda _:None)
-        self.assertLessEqual(optimized["groups"][0]["side_baseline"]["span_mm"],40.+1e-6)
-        self.assertGreater(len(optimized["groups"][0]["uncovered_reachable_pose_ids"]),0)
+        self.assertEqual(optimized["groups"][0]["covered_pose_ids"],list(range(1,10)))
+        self.assertFalse(optimized["groups"][0]["uncovered_reachable_pose_ids"])
 
     def test_vertical_generation_uses_world_axis(self):
         class Clear:

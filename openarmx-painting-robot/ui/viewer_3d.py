@@ -2522,16 +2522,17 @@ class ProductViewer(QWidget):
         if render:
             self.plotter.render()
 
-    def set_side_compensated_preview(self,enabled,product,conveyor,*,refresh=True):
-        self._side_compensated_preview=(np.asarray(product,float).copy(),float(conveyor)) if enabled else None
+    def set_side_compensated_preview(self,enabled,product,conveyor,*,refresh=True,virtual=False):
+        self._side_compensated_preview=(np.asarray(product,float).copy(),float(conveyor),bool(virtual)) if enabled else None
         if refresh:self._refresh_interactive_recorded_path_actor(invalidate_coverage=False)
 
     def _draw_side_compensated_preview(self,records,config):
         from core.atx_side_surface import compensated_record_strokes
-        product,conveyor=config
+        product,conveyor=config[:2]
+        virtual=len(config)>2 and config[2]
         factor=self._get_source_mm_factor()
         if factor is None or factor<=0:return
-        strokes=compensated_record_strokes(records,product,self._actor_matrix_array(),factor,conveyor)
+        strokes=compensated_record_strokes(records,product,self._actor_matrix_array(),factor,conveyor,virtual=virtual)
         if not strokes:return
         lines=[];cells=[];offset=0
         for stroke in strokes:
@@ -2543,7 +2544,8 @@ class ProductViewer(QWidget):
         self._interactive_spray_route_actors.append(self.plotter.add_points(cloud.points,color="#38d9e6",
             point_size=6.,render_points_as_spheres=True,pickable=False,render=False,reset_camera=False))
         self._interactive_spray_route_actors.append(self.plotter.add_text(
-            "SIDE BASELINE · COMPENSATED TCP PREVIEW\nCAD shown at reference pose; toggle off to edit",
+            ("SIDE BASELINE · VIRTUAL ALIGNMENT ONLY" if virtual else "SIDE BASELINE · COMPENSATED TCP PREVIEW")+
+            "\nOrange = unscheduled original anchors; not motion",
             position="upper_left",font_size=9,color="#38d9e6",render=False,name="side_baseline_preview"))
 
     def _refresh_interactive_recorded_path_actor(self, *, invalidate_coverage=True):
@@ -2579,6 +2581,14 @@ class ProductViewer(QWidget):
             self._draw_side_compensated_preview(records,config)
             # Compensated points are display-only, never editable raw points.
             records=[r for r in records if r.get("_atx_side_source_group") is None]
+        if any(r.get("_atx_side_unscheduled_anchors") for r in self._interactive_spray_records):
+            from core.atx_side_surface import recorded_unscheduled_points
+            factor=self._get_source_mm_factor()
+            if factor and factor>0:
+                missed=recorded_unscheduled_points(self._interactive_spray_records,self._actor_matrix_array(),factor)
+                if len(missed):
+                    self._interactive_spray_route_actors.append(self.plotter.add_points(missed,color="#ff8c42",
+                        point_size=10.,render_points_as_spheres=True,pickable=False,render=False,reset_camera=False))
         if not records:
             self.clear_transfer_previews(render=False)
             self._draw_recorded_group_highlight(render=False)

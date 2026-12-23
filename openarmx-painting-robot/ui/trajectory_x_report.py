@@ -118,14 +118,18 @@ class ATXPoseReport(QDialog):
         if prepared is not None:
             route_view=QWidget(self); route_layout=QVBoxLayout(route_view)
             self.route_choice=QComboBox()
-            for route in self.routes:
-                self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f} m")
+            for route in self._preview_routes():
+                self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f} m"+(" — unscheduled" if route.get("preview_only") else ""))
             route_layout.addWidget(self.route_choice)
             if self._side_groups and self._optimize_side:
                 self.baseline_preview=QCheckBox("Show conveyor-compensated vertical baseline")
                 self.baseline_preview.setChecked(True)
                 self.baseline_preview.toggled.connect(self._baseline_preview_changed)
                 route_layout.addWidget(self.baseline_preview)
+                self.virtual_preview=QCheckBox("Virtual strip alignment (reference only)")
+                self.virtual_preview.setChecked(True)
+                self.virtual_preview.toggled.connect(self._baseline_preview_changed)
+                route_layout.addWidget(self.virtual_preview)
             self.route_info=QLabel(); self.route_info.setWordWrap(True); route_layout.addWidget(self.route_info)
             self.route_view=route_view; self.route_layout=route_layout
             self.tabs.addTab(route_view,"Provisional sparse groups" if self.provisional else "Available sparse groups")
@@ -195,12 +199,19 @@ class ATXPoseReport(QDialog):
             else:
                 self.window_info.setText(reason)
                 self.graph.plot.set_window(None,None)
+        if hasattr(self,"route_choice"):
+            idx=next((i for i,r in enumerate(self._preview_routes()) if r["group"]==gid),-1)
+            if idx>=0:self.route_choice.setCurrentIndex(idx)
         if hasattr(self,"save_button"):self.save_button.setEnabled(bool(route))
         if hasattr(self,"finish_button"):self.finish_button.setEnabled(bool(self.routes))
 
+    def _preview_routes(self):
+        return self.routes+[r["preview_route"] for r in self.failed_groups if "preview_route" in r]
+
     def _route_group_changed(self,index):
-        if not 0<=index<len(self.routes) or self._window_dirty:return
-        gid=self.routes[index]["group"]
+        previews=self._preview_routes()
+        if not 0<=index<len(previews) or self._window_dirty:return
+        gid=previews[index]["group"]
         graph_index=self.graph.groups.findData(gid)
         if graph_index>=0 and graph_index!=self.graph.groups.currentIndex():
             self.graph.groups.setCurrentIndex(graph_index)
@@ -210,8 +221,8 @@ class ATXPoseReport(QDialog):
             self.route_choice.blockSignals(True)
             try:
                 self.route_choice.clear()
-                for route in self.routes:
-                    self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f}–{route['end_x_m']:.6f} m")
+                for route in self._preview_routes():
+                    self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f}–{route['end_x_m']:.6f} m"+(" — unscheduled" if route.get("preview_only") else ""))
             finally:
                 self.route_choice.blockSignals(False)
         self._route_drawn=None
@@ -287,12 +298,12 @@ class ATXPoseReport(QDialog):
         detail+=("Unavailable groups: "+", ".join(str(r["group"]) for r in self.failed_groups)+". "
                  if self.failed_groups else "")
         return QMessageBox.question(self,"Incomplete ATX coverage",detail+
-            "Only the shown available controls will be saved; omitted poses/surfaces remain unplanned. Continue?",
+            "Only scheduled controls become motion rows; unscheduled side anchors remain visible as reference points. Continue?",
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
 
     def save_group(self):
         if self._window_dirty:return
-        gid=(self.routes[self.route_choice.currentIndex()]["group"] if self.tabs.currentIndex()==2
+        gid=(self._preview_routes()[self.route_choice.currentIndex()]["group"] if self.tabs.currentIndex()==2 and self.route_choice.currentIndex()>=0
              else self.graph.groups.currentData())
         routes=[r for r in self.routes if r["group"]==gid]
         if routes and self.confirm_partial(routes):
@@ -311,15 +322,18 @@ class ATXPoseReport(QDialog):
         self.draw_route()
 
     def draw_route(self,*_):
-        if self._closing or self.tabs.currentIndex()!=2 or not self.routes:
+        previews=self._preview_routes()
+        if self._closing or self.tabs.currentIndex()!=2 or not previews:
             return
         index=self.route_choice.currentIndex()
-        if index==self._route_drawn:
+        if index==self._route_drawn or not 0<=index<len(previews):
             return
-        route=self.routes[index]
+        route=previews[index]
         baseline=route.get("side_baseline")
         compensated=bool(baseline and hasattr(self,"baseline_preview") and self.baseline_preview.isChecked())
+        virtual=bool(compensated and hasattr(self,"virtual_preview") and self.virtual_preview.isChecked())
         if hasattr(self,"baseline_preview"):self.baseline_preview.setVisible(bool(baseline))
+        if hasattr(self,"virtual_preview"):self.virtual_preview.setVisible(bool(baseline))
         if self.route_plot is None:
             self.route_plot=QtInteractor(self.route_view,auto_update=False)
             self.route_layout.addWidget(self.route_plot.interactor,1)
@@ -334,12 +348,13 @@ class ATXPoseReport(QDialog):
                 f"{len(route['covered_pose_ids'])}/{route.get('reachable_in_window_count',route['total'])} reachable anchors retained in selected area. "
                 f"Available conveyor time {route.get('available_time_s',0):.2f} s. "+
                 f"Scheduled paint length {sum(p['length_mm'] for p in route['side_partials']):.1f} mm; "+
-                f"paint time {sum(p['painting_time_s'] for p in route['side_partials']):.2f} s. "+
+                f"paint time {sum(p['painting_time_s'] for p in route['side_partials']):.2f} s; "+
+                f"remaining spray-off/idle time {route.get('spray_off_time_s',0.):.3f} s. "+
                 f"Area-average required speed {sum(p['length_mm'] for p in route['side_partials'])/route['available_time_s']:.3f} mm/s (before gaps); "
                 "Each stroke has an independent X slot within checked brackets; spray-off transfers remain unplanned. "+
                 f"Unscheduled guide segments: {route.get('uncovered_guide_edges',0)}.\n"+
                 "\n".join(f"Stroke {i+1}: X {p['start_x_m']:.4f}–{p['end_x_m']:.4f} m · "
-                    f"{p['length_mm']:.1f} mm · {p['speed_mm_s']:.1f} mm/s"
+                    f"{p['length_mm']:.1f} mm · {p['speed_mm_s']:.1f} mm/s · t={p.get('start_time_s',0.):.3f}–{p.get('end_time_s',0.):.3f}s"
                     for i,p in enumerate(route["side_partials"][:12]))+
                 ("\nAdditional strokes are shown in the color preview." if len(route["side_partials"])>12 else ""))
         if baseline:
@@ -348,11 +363,12 @@ class ATXPoseReport(QDialog):
                         if original_span is not None else "(new feasible schedule). ")
             self.route_info.setText(self.route_info.text()+"\n"+
                 f"Virtual World X baseline: {baseline['world_x_m']:.6f} m · "
-                f"compensated X span {baseline['span_mm']:.1f} mm · strict ±{baseline['corridor_mm']:.1f} mm corridor · max {baseline['max_vertical_angle_deg']:.0f}° from vertical. "
+                f"actual compensated X span {baseline['span_mm']:.1f} mm · preferred ±{baseline.get('target_corridor_mm',baseline['corridor_mm']):.1f} mm · planned envelope ±{baseline['corridor_mm']:.1f} mm. "
                 +comparison+
-                ("Moving TCP preview; CAD is shown at the selected start X for reference. "
+                ("Virtual strip alignment only — not actual robot motion. " if virtual else
+                 "Moving TCP preview; CAD is shown at the selected start X for reference. "
                  if compensated else "Product-local guide preview. ")+
-                "Only corridor-compliant dense guides are accepted. AT2/AT4 still validate motion."+
+                "Coverage is prioritized; AT2/AT4 still validate motion."+
                 (" Search budget reached; best available schedule retained." if baseline.get("search_limited") else ""))
         if self.provisional:
             self.route_info.setText(self.route_info.text()+"\nPROVISIONAL: full robot collision checks required at AT2.")
@@ -372,10 +388,16 @@ class ATXPoseReport(QDialog):
         xyz=preview_world_points(self.vertices,matrix)
         self.route_plot.add_mesh(pv.PolyData(xyz,np.c_[np.full(len(self.faces),3),self.faces].ravel()),
                                  color="#8796a5",opacity=.65,render=False)
-        pts=preview_world_points([p["nozzle_mm"] for p in route["poses"]],matrix)
+        from core.atx_side_surface import unscheduled_anchors
+        missed=unscheduled_anchors(route)
+        if missed:
+            self.route_plot.add_points(preview_world_points([p["nozzle_mm"] for p in missed],matrix),
+                color="#ff8c42",point_size=10,render_points_as_spheres=True,render=False)
+            self.route_info.setText(self.route_info.text()+f"\n{len(missed)} reachable unscheduled original anchors retained in orange (not motion).")
+        pts=preview_world_points([p["nozzle_mm"] for p in route["poses"]],matrix) if route["poses"] else np.empty((0,3))
         if route.get("side_partials"):
             colors=["#39b981","#ffca58","#63a9ff","#e994dc","#ff896b","#7dd3fc"]
-            from core.atx_side_surface import compensated_guide_points
+            from core.atx_side_surface import compensated_guide_points,virtual_aligned_points
             by_id={p["pose_id"]:p for p in route["poses"]}
             lines=[]
             for i,part in enumerate(route["side_partials"]):
@@ -388,6 +410,8 @@ class ATXPoseReport(QDialog):
                 line=(compensated_guide_points(local,self.product,part["start_x_m"],
                        baseline["conveyor_mm_s"]/1000.,part["speed_mm_s"]) if compensated
                       else preview_world_points(local,matrix))
+                if virtual:
+                    line=virtual_aligned_points(preview_world_points(local,matrix),baseline["world_x_m"])
                 anchor_indices=[(b-by_id[k]["standard_point_index"] if part["reverse"]
                                  else by_id[k]["standard_point_index"]) for k in part["pose_ids"]]
                 self.route_plot.add_points(line[anchor_indices],color=color,point_size=8,render_points_as_spheres=True,render=False)
@@ -404,7 +428,7 @@ class ATXPoseReport(QDialog):
                 z0,z1=float(cloud[:,2].min()),float(cloud[:,2].max())
                 self.route_plot.add_mesh(pv.lines_from_points(np.array([[x,y,z0],[x,y,z1]])),
                     color="#e5e7eb",line_width=2,render=False)
-        else:
+        elif len(pts):
             self.route_plot.add_points(pts,color="#ffdf65",point_size=10,render_points_as_spheres=True,render=False)
         camera=dict(self.camera)
         delta=np.array([1000*(matrix[0,3]-self.product[0,3]),0,0])

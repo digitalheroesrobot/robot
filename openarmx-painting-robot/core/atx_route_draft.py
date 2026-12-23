@@ -781,6 +781,16 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                                      _atx_side_area_end_x_m=float(route["end_x_m"]))
                 r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
             expanded=expand_standard_drafts(dense,factor,actor,spacing)
+            if side_parts:
+                from core.atx_side_surface import unscheduled_anchors
+                # Keep the full original unscheduled pose records as
+                # display-only metadata, never as motion or export rows.
+                expanded[0]["_atx_side_unscheduled_anchors"]=unscheduled_anchors(route)
+                for r in expanded:
+                    r["_atx_side_start_time_s"]=(start-float(route["start_x_m"]))/conveyor
+                    r["_atx_side_gap_before_s"]=float(part.get("spray_off_gap_before_s",0.))
+                    r["t_product_s"]+=r["_atx_side_start_time_s"]
+                    r["timestamp"]+=r["_atx_side_start_time_s"]
             if stroke.get("hole_route"):
                 for r in expanded:
                     r.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
