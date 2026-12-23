@@ -916,10 +916,14 @@ class OpenArmXCSVTcpJsonPath(Node):
             raise RuntimeError('Timed out while updating the dynamic product collision object.')
         response = future.result()
         if response is None or not response.success:
-            raise RuntimeError('MoveIt rejected the dynamic product collision scene update.')
+            raise RuntimeError(
+                'MoveIt rejected dynamic product collision scene update: '
+                f'id={collision_object.id!r}, operation={collision_object.operation}, '
+                f'frame={collision_object.header.frame_id!r}.'
+            )
 
     def _remove_dynamic_product_collision(self):
-        if not self.product_motion_enabled:
+        if not self.product_motion_enabled or not self._product_collision_registered:
             return
         collision_object = CollisionObject()
         collision_object.header.frame_id = 'world'
@@ -993,11 +997,12 @@ class OpenArmXCSVTcpJsonPath(Node):
             pose.orientation.x, pose.orientation.y,
             pose.orientation.z, pose.orientation.w,
         ) = quaternion
-        collision_object.mesh_poses.append(pose)
         if self._product_collision_registered:
+            collision_object.pose = copy.deepcopy(pose)
             collision_object.operation = CollisionObject.MOVE
         else:
             collision_object.meshes.append(copy.deepcopy(mesh_message))
+            collision_object.mesh_poses.append(copy.deepcopy(pose))
             collision_object.operation = CollisionObject.ADD
         self._call_scene_update(collision_object)
         self._product_collision_registered = True
