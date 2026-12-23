@@ -79,7 +79,7 @@ class OperatorHMI(QMainWindow):
         self.selected_product = ""
         self._environment_ready = False
         self._operation_state = "READY"
-        self._reset_completed = False
+        self._operation_started_since_reset = False
         self._last_robot_mode = "REAL"
         self.active_page = "REAL"
         self.expanded_view = None
@@ -537,12 +537,10 @@ class OperatorHMI(QMainWindow):
             "STOPPING", "STOPPED", "STOP_FAILED", "RESETTING", "RESET_FAILED",
         ):
             self._operation_state = normalized
-        if normalized == "RESETTING":
-            self._reset_completed = False
+        if normalized == "RUNNING":
+            self._operation_started_since_reset = True
         elif normalized == "READY" and previous == "RESETTING":
-            self._reset_completed = True
-        elif normalized in ("RUNNING", "RESET_FAILED"):
-            self._reset_completed = False
+            self._operation_started_since_reset = False
         self._refresh_start_enabled()
         if message:
             self.start_button.setToolTip(message)
@@ -559,15 +557,17 @@ class OperatorHMI(QMainWindow):
 
     def _select_page(self, page):
         if page in ("REAL", "SIMULATION") and page != self._last_robot_mode:
-            if not self._reset_completed or self._operation_state != "READY":
+            if (
+                self._operation_started_since_reset
+                or self._operation_state != "READY"
+            ):
                 for name, button in self.menu_buttons.items():
                     button.setChecked(name == self.active_page)
                 QMessageBox.warning(
                     self,
                     "MODE SWITCH BLOCKED",
-                    "REAL and SIMULATION can be switched only after RESET has "
-                    "successfully returned every active robot to HOME and cleared "
-                    "the current operation state.",
+                    "REAL and SIMULATION cannot be switched after START until "
+                    "RESET has successfully returned every active robot to HOME.",
                 )
                 return
             self._last_robot_mode = page
