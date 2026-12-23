@@ -115,6 +115,10 @@ class MovingScene(Session):
             raise RuntimeError(f"Service timeout: {client.srv_name}")
         return future.result()
 
+    def discover_graph_mode(self, *, allow_missing=True, budget_check=None):
+        return super().discover_graph_mode(allow_missing=allow_missing,
+                                            budget_check=self.budget.check)
+
     def verify_fake(self):
         # The original startup verification establishes the full URDF and
         # exact identity frames. Fake hardware retains the original checks.
@@ -123,14 +127,9 @@ class MovingScene(Session):
         import rclpy
         from rcl_interfaces.srv import GetParameters
         from rcl_interfaces.msg import ParameterType
-        deadline=time.monotonic()+8.
-        while True:
-            self.budget.check()
-            mode=self.graph_mode()
-            if mode is not None: break
-            if time.monotonic()>=deadline:
-                raise RuntimeError("AT4 cannot identify the verified Robot 1 planning runtime")
-            rclpy.spin_once(self.node,timeout_sec=.1)
+        mode=self.discover_graph_mode(budget_check=self.budget.check)
+        if mode is None:
+            raise RuntimeError("AT4 cannot identify the verified Robot 1 planning runtime")
         if mode!=self.runtime_mode:
             raise RuntimeError("AT4 planning runtime changed during analysis")
         # Independent read-only requests, dispatched together. Exact strings
@@ -157,7 +156,7 @@ class MovingScene(Session):
             models.append(values[0].string_value)
         if models!=self.offline_models:
             raise RuntimeError("Hardware-free Robot 1 model changed during AT4")
-        if self.graph_mode()!=mode:
+        if self.discover_graph_mode(allow_missing=False,budget_check=self.budget.check)!=mode:
             raise RuntimeError("Robot 1 planning graph changed during AT4 verification")
 
     fingerprint=staticmethod(background_fingerprint)
@@ -225,3 +224,4 @@ class MovingScene(Session):
                     self.check_product(obj,self.previous_target)
                     self.target=self.previous_target
         return super().restore()
+

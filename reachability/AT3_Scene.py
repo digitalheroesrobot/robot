@@ -65,6 +65,16 @@ def parameter_fingerprint(names, values):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+class GraphDiscoveryChanged(RuntimeError):
+    """A non-runtime ROS node joined or left during an incomplete scan."""
+
+
+def _runtime_nodes(nodes):
+    """Critical identities (including duplicate counts and namespaces)."""
+    return sorted((name,namespace) for name,namespace in nodes
+                  if name in ("move_group","controller_manager",*OFFLINE_PUBLISHERS))
+
+
 def runtime_kind(nodes, services, actions, joint_publishers):
     """Classify the live graph using SERVICE/ACTION SERVER endpoints only.
 
@@ -234,16 +244,55 @@ class Session:
         # even though there is no hardware/controller to receive a goal.
         # Do not allow a failed/incomplete query to authorize scene writes.
         services=[]; actions=[]
-        for name,namespace in sorted(set(nodes)):
-            owner=namespace.rstrip("/")+"/"+name
-            for endpoint,types in self.node.get_service_names_and_types_by_node(name,namespace):
-                services.append((f"{endpoint} [server {owner}]",types))
-            for endpoint,types in get_action_server_names_and_types_by_node(self.node,name,namespace):
-                actions.append((f"{endpoint} [server {owner}]",types))
-        if sorted(self.node.get_node_names_and_namespaces())!=sorted(nodes):
-            raise RuntimeError("ROS node graph changed during AT3 server discovery; retry analysis")
-        return runtime_kind(nodes,services,actions,
-            [(p.node_name,p.node_namespace) for p in self.node.get_publishers_info_by_topic("/joint_states")])
+        def check_changed(after):
+            if sorted(after)==sorted(nodes):
+                return
+            # A changed planning/controller identity is not transient noise.
+            # Keep the existing fail-closed behavior even if it disappears
+            # again on the next graph read.
+            if _runtime_nodes(after)!=_runtime_nodes(nodes):
+                raise RuntimeError("ROS planning/controller node graph changed during AT3 server discovery; retry analysis")
+            # Check already observed server endpoints as well. Never retry
+            # past a known unsafe controller topology.
+            runtime_kind(nodes,services,actions,[])
+            raise GraphDiscoveryChanged("ROS node graph changed during AT3 server discovery; retry analysis")
+        try:
+            for name,namespace in sorted(set(nodes)):
+                owner=namespace.rstrip("/")+"/"+name
+                for endpoint,types in self.node.get_service_names_and_types_by_node(name,namespace):
+                    services.append((f"{endpoint} [server {owner}]",types))
+                for endpoint,types in get_action_server_names_and_types_by_node(self.node,name,namespace):
+                    actions.append((f"{endpoint} [server {owner}]",types))
+        except Exception:
+            # A node disappearing during its endpoint query may cause rclpy
+            # to throw. Only a demonstrated graph change can be retried.
+            check_changed(self.node.get_node_names_and_namespaces())
+            raise
+        publishers=[(p.node_name,p.node_namespace) for p in
+                    self.node.get_publishers_info_by_topic("/joint_states")]
+        check_changed(self.node.get_node_names_and_namespaces())
+        return runtime_kind(nodes,services,actions,publishers)
+
+    def discover_graph_mode(self, *, allow_missing=True, budget_check=lambda:None):
+        """Repeat incomplete benign scans, never reuse their partial answers."""
+        import rclpy
+        deadline=time.monotonic()+8.
+        retries=0
+        while True:
+            budget_check()
+            try:
+                mode=self.graph_mode()
+            except GraphDiscoveryChanged as exc:
+                retries+=1
+                if retries>=80 or time.monotonic()>=deadline:
+                    raise RuntimeError(f"ROS node graph did not stabilize after {retries} discovery attempts; retry analysis") from exc
+                if retries==1:
+                    self.node.get_logger().info("ROS node discovery changed; retrying a complete server scan")
+            else:
+                budget_check()
+                if mode is not None or not allow_missing or time.monotonic()>=deadline:
+                    return mode
+            rclpy.spin_once(self.node,timeout_sec=.1)
 
     def read_description(self,name):
         from rcl_interfaces.srv import GetParameters
@@ -260,17 +309,13 @@ class Session:
         """Verify either supported offline runtime, before any scene write."""
         from controller_manager_msgs.srv import ListHardwareComponents
         import rclpy
-        deadline=time.monotonic()+8.
-        while True:
-            mode=self.graph_mode()
-            if mode is not None: break
-            if time.monotonic()>=deadline:
-                nodes=self.node.get_node_names_and_namespaces()
-                raise RuntimeError("AT3 cannot identify the Robot 1 planning runtime. "
-                    "Expected one /move_group and the two dedicated reachability publishers, "
-                    "or one verified fake-hardware controller manager. "
-                    f"Discovered nodes: {nodes}. Use the painting app's Robot 1 reachability launch.")
-            rclpy.spin_once(self.node,timeout_sec=.1)
+        mode=self.discover_graph_mode()
+        if mode is None:
+            nodes=self.node.get_node_names_and_namespaces()
+            raise RuntimeError("AT3 cannot identify the Robot 1 planning runtime. "
+                "Expected one /move_group and the two dedicated reachability publishers, "
+                "or one verified fake-hardware controller manager. "
+                f"Discovered nodes: {nodes}. Use the painting app's Robot 1 reachability launch.")
         if self.runtime_mode is not None and mode!=self.runtime_mode:
             raise RuntimeError("AT3 planning runtime changed during analysis")
         if mode=="fake_hardware":
@@ -282,7 +327,7 @@ class Session:
                 raise RuntimeError("Hardware-free Robot 1 model changed during AT3")
             self.offline_models=models
             self.identity_frames=frames
-        if self.graph_mode()!=mode:
+        if self.discover_graph_mode(allow_missing=False)!=mode:
             raise RuntimeError("Robot 1 planning graph changed during AT3 verification")
         self.runtime_mode=mode
 
@@ -484,3 +529,4 @@ def main():
 
 if __name__=="__main__":
     sys.exit(main())
+

@@ -372,10 +372,88 @@ class RuntimeTest(unittest.TestCase):
         session=Session.__new__(Session); session.node=Mock()
         session.node.get_node_names_and_namespaces.side_effect=[self.nodes,self.nodes+[("late","/")]]
         session.node.get_service_names_and_types_by_node.return_value=[]
+        session.node.get_publishers_info_by_topic.return_value=[]
         graph=M(get_action_server_names_and_types_by_node=Mock(return_value=[]))
         with patch.dict(sys.modules,{"rclpy.action.graph":graph}):
             with self.assertRaisesRegex(RuntimeError,"graph changed"):
                 session.graph_mode()
+
+    def test_discovery_retries_nonruntime_graph_churn(self):
+        from unittest.mock import Mock
+        session=Session.__new__(Session); session.node=Mock()
+        stable=self.nodes+[("unrelated_cli","/")]
+        session.node.get_node_names_and_namespaces.side_effect=[self.nodes,stable,stable,stable]
+        session.node.get_service_names_and_types_by_node.return_value=[]
+        session.node.get_publishers_info_by_topic.return_value=[
+            M(node_name=self.publishers[0][0],node_namespace="/")]
+        query=Mock(return_value=[])
+        ros=Mock()
+        with patch.dict(sys.modules,{"rclpy":ros,"rclpy.action.graph":M(
+                get_action_server_names_and_types_by_node=query)}):
+            self.assertEqual(session.discover_graph_mode(),"hardware_free")
+            self.assertEqual(query.call_count,len(self.nodes)+len(stable))
+            ros.spin_once.assert_called_once()
+    
+    def test_disappearing_node_query_retries_fresh_snapshot(self):
+        from unittest.mock import Mock
+        session=Session.__new__(Session); session.node=Mock()
+        transient=self.nodes+[("aaa_transient","/")]
+        session.node.get_node_names_and_namespaces.side_effect=[transient,self.nodes,self.nodes,self.nodes]
+        session.node.get_service_names_and_types_by_node.side_effect=[RuntimeError("node gone")]+[[]]*len(self.nodes)
+        session.node.get_publishers_info_by_topic.return_value=[
+            M(node_name=self.publishers[0][0],node_namespace="/")]
+        ros=Mock()
+        with patch.dict(sys.modules,{"rclpy":ros,"rclpy.action.graph":M(
+                get_action_server_names_and_types_by_node=Mock(return_value=[]))}):
+            self.assertEqual(session.discover_graph_mode(allow_missing=False),"hardware_free")
+            ros.spin_once.assert_called_once()
+
+    def test_discovery_never_retries_critical_graph_changes_or_controller_servers(self):
+        from unittest.mock import Mock
+        for after,actions in (
+            (self.nodes+[("controller_manager","/")],[]),
+            (self.nodes+[("move_group","/")],[]),
+            (self.nodes+[("late","/")],[("/arm/follow_joint_trajectory",
+                                         ["control_msgs/action/FollowJointTrajectory"])])):
+            session=Session.__new__(Session); session.node=Mock()
+            session.node.get_node_names_and_namespaces.side_effect=[self.nodes,after]
+            session.node.get_service_names_and_types_by_node.return_value=[]
+            session.node.get_publishers_info_by_topic.return_value=[]
+            ros=Mock()
+            with patch.dict(sys.modules,{"rclpy":ros,"rclpy.action.graph":M(
+                    get_action_server_names_and_types_by_node=Mock(return_value=actions))}):
+                with self.assertRaises(RuntimeError):
+                    session.discover_graph_mode()
+                ros.spin_once.assert_not_called()
+
+    def test_discovery_unstable_fails_and_respects_at4_budget(self):
+        from unittest.mock import Mock
+        from AT3_Scene import GraphDiscoveryChanged
+        from AT4_Scene import MovingScene, BudgetExceeded
+        session=MovingScene.__new__(MovingScene)
+        session.node=Mock()
+        session.graph_mode=Mock(side_effect=GraphDiscoveryChanged("changed"))
+        session.budget=Mock()
+        ros=Mock()
+        with patch.dict(sys.modules,{"rclpy":ros}),patch("AT3_Scene.time.monotonic",side_effect=[0.,9.]):
+            with self.assertRaisesRegex(RuntimeError,"did not stabilize"):
+                session.discover_graph_mode()
+        session.budget.check.side_effect=[None,BudgetExceeded("time exhausted")]
+        with patch.dict(sys.modules,{"rclpy":ros}):
+            with self.assertRaises(BudgetExceeded):
+                session.discover_graph_mode()
+    
+    def test_discovery_does_not_retry_query_error_on_stable_graph(self):
+        from unittest.mock import Mock
+        session=Session.__new__(Session); session.node=Mock()
+        session.node.get_node_names_and_namespaces.return_value=self.nodes
+        session.node.get_service_names_and_types_by_node.side_effect=RuntimeError("query failed")
+        ros=Mock()
+        with patch.dict(sys.modules,{"rclpy":ros,"rclpy.action.graph":M(
+                get_action_server_names_and_types_by_node=Mock(return_value=[]))}):
+            with self.assertRaisesRegex(RuntimeError,"query failed"):
+                session.discover_graph_mode()
+            ros.spin_once.assert_not_called()
 
     def test_mismatched_or_hardware_models_blocked(self):
         hardware=self.description.replace("</robot>","<ros2_control name='real'/></robot>")
@@ -463,3 +541,4 @@ class GeometryTest(unittest.TestCase):
 
 
 if __name__=="__main__": unittest.main()
+
