@@ -27,6 +27,8 @@ class WaypointUIWorkflowTests(unittest.TestCase):
             viewer=SimpleNamespace(_interactive_spray_active=False),
             _commit_atx_handoff=Mock())
         window._pending_atx_routes=MethodType(pending,window)
+        window._atx_applied_for_finish=MethodType(handler("app/main_window.py","_atx_applied_for_finish",STAGE_SPRAY_TRAJECTORY=3),window)
+        window._atx_finish_available=MethodType(handler("app/main_window.py","_atx_finish_available"),window)
         save(window)
         window._commit_atx_handoff.assert_called_once_with()
         window._commit_atx_handoff.reset_mock()
@@ -41,12 +43,12 @@ class WaypointUIWorkflowTests(unittest.TestCase):
     def test_atx_selection_uses_pose_runtime_not_motion_limits(self):
         pending=handler("app/main.py","_selection_pending")
         request=handler("app/main.py","request_analysis")
-        finish=handler("app/main_window.py","_conveyor_native_runtime_finished")
+        finish=handler("app/main_window.py","_atx_runtime_finished")
         worker=Mock()
         window=SimpleNamespace(_operation_running=True,_standard_pending_worker=None,
-            _conveyor_native_pending_worker=worker,status_bar=Mock(),
-            _conveyor_native_stop=threading.Event(),_conveyor_native_progress=Mock(),
-            _conveyor_native_failed=Mock(),_worker=None)
+            _atx_pending_worker=worker,status_bar=Mock(),
+            _atx_stop=threading.Event(),_atx_progress=Mock(),
+            _atx_failed=Mock(),_worker=None)
         monitor=SimpleNamespace(window=window,stopping=False,retry_worker=None,
             pending_analysis=None,_begin_recovery=Mock())
         monitor._selection_pending=MethodType(pending,monitor)
@@ -55,64 +57,48 @@ class WaypointUIWorkflowTests(unittest.TestCase):
         finish(window,dict(trajectory_ready=True,trajectory_reason="ready",workspace_ready=False),target="trajectory")
         worker.start.assert_called_once()
 
-    def test_dynamic_selection_uses_workspace_recovery(self):
-        pending=handler("app/main.py","_selection_pending")
-        request=handler("app/main.py","request_analysis")
-        window=SimpleNamespace(_operation_running=True,_standard_pending_worker=None,
-                               _conveyor_native_pending_worker=Mock(),status_bar=Mock())
-        monitor=SimpleNamespace(window=window,stopping=False,retry_worker=None,
-                                pending_analysis=None,_begin_recovery=Mock())
-        monitor._selection_pending=MethodType(pending,monitor)
-        request(monitor,"dynamic_waypoints")
-        self.assertEqual(monitor.pending_analysis,"dynamic_waypoints")
-        monitor._begin_recovery.assert_called_once_with("workspace")
-        window._conveyor_native_pending_worker=None
-        monitor._begin_recovery.reset_mock()
-        request(monitor,"dynamic_waypoints")
-        monitor._begin_recovery.assert_not_called()
-
-    def test_dynamic_worker_only_starts_when_workspace_ready(self):
-        finish=handler("app/main_window.py","_conveyor_native_runtime_finished")
+    def test_atx_worker_only_starts_when_trajectory_ready(self):
+        finish=handler("app/main_window.py","_atx_runtime_finished")
         for ready,cancelled in ((True,False),(False,False),(True,True)):
             with self.subTest(ready=ready,cancelled=cancelled):
                 worker=Mock(); event=threading.Event()
                 if cancelled: event.set()
-                window=SimpleNamespace(_conveyor_native_pending_worker=worker,
-                    _conveyor_native_stop=event,_conveyor_native_progress=Mock(),
-                    _conveyor_native_failed=Mock(),_worker=None)
-                finish(window,dict(workspace_ready=ready,workspace_reason="test reason"))
-                self.assertIsNone(window._conveyor_native_pending_worker)
+                window=SimpleNamespace(_atx_pending_worker=worker,
+                    _atx_stop=event,_atx_progress=Mock(),
+                    _atx_failed=Mock(),_worker=None)
+                finish(window,dict(trajectory_ready=ready,trajectory_reason="test reason"))
+                self.assertIsNone(window._atx_pending_worker)
                 if ready and not cancelled:
                     worker.start.assert_called_once()
                     self.assertIs(window._worker,worker)
                 else:
                     worker.start.assert_not_called()
                     worker.deleteLater.assert_called_once()
-                    window._conveyor_native_failed.assert_called_once()
-                finish(window,dict(workspace_ready=True,workspace_reason="late result"))
+                    window._atx_failed.assert_called_once()
+                finish(window,dict(trajectory_ready=True,trajectory_reason="late result"))
                 self.assertEqual(worker.start.call_count,int(ready and not cancelled))
 
-    def test_dynamic_cancel_destroys_pending_worker(self):
-        cancel=handler("app/main_window.py","_cancel_conveyor_native_waypoints")
-        finish=handler("app/main_window.py","_conveyor_native_runtime_finished")
+    def test_atx_cancel_destroys_pending_worker(self):
+        cancel=handler("app/main_window.py","_cancel_atx")
+        finish=handler("app/main_window.py","_atx_runtime_finished")
         worker=Mock()
-        window=SimpleNamespace(_conveyor_native_pending_worker=worker,
-            _conveyor_native_stop=threading.Event(),_conveyor_native_failed=Mock())
+        window=SimpleNamespace(_atx_pending_worker=worker,
+            _atx_stop=threading.Event(),_atx_failed=Mock())
         cancel(window)
-        self.assertTrue(window._conveyor_native_stop.is_set())
+        self.assertTrue(window._atx_stop.is_set())
         worker.deleteLater.assert_called_once()
-        finish(window,dict(workspace_ready=True,workspace_reason="late result"))
+        finish(window,dict(trajectory_ready=True,trajectory_reason="late result"))
         worker.start.assert_not_called()
 
-    def test_dynamic_recovery_result_dispatched_to_selected_worker(self):
+    def test_atx_recovery_result_dispatched_to_selected_worker(self):
         finish=handler("app/main.py","_retry_finished")
-        worker=Mock(); worker.result=dict(workspace_ready=True)
+        worker=Mock(); worker.result=dict(trajectory_ready=True)
         window=SimpleNamespace(set_runtime_retry_busy=Mock(),
-                               _conveyor_native_runtime_finished=Mock())
+                               _atx_runtime_finished=Mock())
         monitor=SimpleNamespace(retry_worker=worker,stopping=False,
-            pending_analysis="dynamic_waypoints",window=window,_publish=Mock())
+            pending_analysis="pose_x",window=window,_publish=Mock())
         finish(monitor)
-        window._conveyor_native_runtime_finished.assert_called_once_with(worker.result)
+        window._atx_runtime_finished.assert_called_once_with(worker.result,target="trajectory")
         self.assertIsNone(monitor.pending_analysis)
 
     def test_report_snapshot_survives_dialog_and_route_changes(self):

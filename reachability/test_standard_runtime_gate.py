@@ -4,7 +4,7 @@ import sys
 import threading
 import numpy as np
 from pathlib import Path
-from types import SimpleNamespace
+from types import SimpleNamespace, MethodType
 import unittest
 from unittest.mock import Mock, patch
 
@@ -72,6 +72,7 @@ class StandardRuntimeGateTests(unittest.TestCase):
         request=load_method(APP/"main.py","RuntimeReadinessMonitor","request_analysis",{})
         monitor=SimpleNamespace(stopping=False,window=SimpleNamespace(_operation_running=True,
             _standard_pending_worker=Mock(),status_bar=Mock()),retry_worker=None,_begin_recovery=Mock())
+        monitor._selection_pending=MethodType(load_method(APP/"main.py","RuntimeReadinessMonitor","_selection_pending",{}),monitor)
         request(monitor,"standard_waypoints")
         self.assertEqual(monitor.pending_analysis,"standard_waypoints")
         monitor._begin_recovery.assert_called_once_with("workspace")
@@ -84,6 +85,7 @@ class StandardRuntimeGateTests(unittest.TestCase):
         monitor=SimpleNamespace(stopping=False,window=window,pending_analysis="standard_waypoints",
             retry_worker=None,runtime=Mock(),process=Mock(),watchdog=Mock(),_retry_finished=Mock())
         monitor.process.state.return_value=0
+        monitor._selection_pending=MethodType(load_method(APP/"main.py","RuntimeReadinessMonitor","_selection_pending",{}),monitor)
         begin(monitor,"workspace")
         factory.return_value.start.assert_called_once()
 

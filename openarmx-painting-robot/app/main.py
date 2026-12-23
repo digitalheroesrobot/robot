@@ -87,7 +87,7 @@ class RuntimeReadinessMonitor(QObject):
         # before their actual workers begin. Only these can request recovery
         # while that operation is marked active.
         return ((mode=="standard_waypoints" and self.window._standard_pending_worker is not None)
-                or (mode in ("dynamic_waypoints","pose_x") and self.window._conveyor_native_pending_worker is not None))
+                or (mode=="pose_x" and self.window._atx_pending_worker is not None))
 
     def request_analysis(self, mode):
         """Queue one requested analysis; resume automatically only if verified."""
@@ -96,7 +96,7 @@ class RuntimeReadinessMonitor(QObject):
         self.pending_analysis=mode
         self.window.status_bar.showMessage("Preparing MoveIt — analysis will start when ready.")
         if self.retry_worker is None:
-            self._begin_recovery("workspace" if mode in ("workspace", "standard_waypoints", "dynamic_waypoints") else "trajectory")
+            self._begin_recovery("workspace" if mode=="standard_waypoints" else "trajectory")
 
     def retry(self):
         target="workspace" if self.window._trajectory_runtime_ready and not self.window._workspace_runtime_ready else "trajectory"
@@ -129,17 +129,13 @@ class RuntimeReadinessMonitor(QObject):
             self.pending_analysis=None
             if mode=="standard_waypoints":
                 self.window._standard_runtime_finished(result)
-            elif mode=="dynamic_waypoints":
-                self.window._conveyor_native_runtime_finished(result)
             elif mode=="pose_x":
-                self.window._conveyor_native_runtime_finished(result,target="trajectory")
+                self.window._atx_runtime_finished(result,target="trajectory")
             elif mode is not None:
-                target="workspace" if mode=="workspace" else "trajectory"
+                target="trajectory"
                 if result[target+"_ready"] and not self.window._operation_running:
                     # Each handler rechecks stage, robot, geometry and unit.
-                    if mode=="workspace":
-                        self.window._analyse_painting_workspace()
-                    elif mode=="fixed_x_export":
+                    if mode=="fixed_x_export":
                         self.window._analyse_fixed_x_trajectory(export_after=True)
                     elif mode=="fixed_x":
                         self.window._analyse_fixed_x_trajectory()

@@ -32,7 +32,7 @@ DEFAULT_WORLD_ROBOT_SETTINGS = {
 
 
 def workspace_motion_settings(settings):
-    """Validate settings used by the independent painting workspace scan."""
+    """Validate shared conveyor and product World X analysis settings."""
     values = {}
     for key, low, high in (
         ("workspace_conveyor_speed_mm_s", 0.0, 5000.0),
@@ -246,7 +246,7 @@ class WorldRobotSettingsDialog(QDialog):
         ))
         body_layout.addWidget(product_group)
 
-        conveyor_group = QGroupBox("PAINTING WORKSPACE — CONVEYOR")
+        conveyor_group = QGroupBox("CONVEYOR — WORLD X")
         conveyor_form = QFormLayout(conveyor_group)
         self._workspace_motion_fields = {}
         for key, label, unit, low, high in (
@@ -272,7 +272,7 @@ class WorldRobotSettingsDialog(QDialog):
                 conveyor_form.addRow(label, row)
             else:
                 conveyor_form.addRow(label, spin)
-        workspace_note = QLabel("These settings apply to all conveyor previews and workspace scans. "
+        workspace_note = QLabel("These settings apply to conveyor timing and World X analyses. "
                                 "Set 0 mm/s to keep the product at its configured position.")
         workspace_note.setWordWrap(True)
         workspace_note.setObjectName("UnitNote")

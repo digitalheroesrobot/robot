@@ -212,11 +212,10 @@ class AnalysisButtonTests(unittest.TestCase):
             active_stage=4,_operation_running=False,selected_robot="robot1",
             _trajectory_runtime_ready=False,_workspace_runtime_ready=False,_runtime_retry_busy=False,
             analyse_trajectory_button=Mock(),analyse_trajectory_2_button=Mock(),
-            analyse_workspace_button=Mock(),runtime_retry_button=Mock())
+            runtime_retry_button=Mock())
         fn["_refresh_analysis_buttons"](w)
         w.analyse_trajectory_button.setEnabled.assert_called_once_with(True)
         w.analyse_trajectory_2_button.setEnabled.assert_called_once_with(True)
-        w.analyse_workspace_button.setEnabled.assert_called_once_with(True)
 
     def test_clicked_analysis_queues_without_invoking_planner(self):
         import copy

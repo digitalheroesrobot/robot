@@ -5,7 +5,7 @@ import time
 from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.transform import Rotation
-from Painting_Workspace import BASE, TIP, JOINTS, fast_axial_solve, read_ros_service
+from Robot1_Read_Only import BASE, TIP, JOINTS, fast_axial_solve, read_ros_service
 from Axial_IK import AxialIK
 from Compute_Backend import get_backend, axial_gpu_seed_batch
 from World_X_Search import hand_reach_bound

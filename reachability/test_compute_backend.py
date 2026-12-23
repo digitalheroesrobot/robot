@@ -166,8 +166,8 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(gpu.gpu_calls,2)
         gpu=backend()
         original=_batch_fk
-        with patch("Compute_Backend._batch_fk",side_effect=lambda xp,*args:
-                original(xp,*args) if xp is np else (_ for _ in ()).throw(RuntimeError("CUDA failure"))):
+        with patch("Compute_Backend._batch_fk",side_effect=lambda xp,*args,**kwargs:
+                original(xp,*args,**kwargs) if xp is np else (_ for _ in ()).throw(RuntimeError("CUDA failure"))):
             actual=optimizer_fk_batch(model,q,gpu)
         self.assertEqual(gpu.name,"CPU")
         for a,e in zip(actual,expected):
@@ -265,7 +265,7 @@ class BackendTests(unittest.TestCase):
 
     def test_standard_screen_gpu_proposals_cpu_certified(self):
         from Standard_Workspace import screen
-        from Painting_Workspace import fast_axial_solve
+        from Robot1_Read_Only import fast_axial_solve
         model,_=fixture()
         q=np.array([.25,-.35,.1,.2,-.15,.25,.1])
         p,r,_,_=model.fk(q)

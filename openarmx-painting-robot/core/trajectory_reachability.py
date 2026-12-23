@@ -846,7 +846,7 @@ def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
 
 def _fixed_group_export(preview, groups, robot_name):
     """Freeze each group at its own planned starting World X in robot space."""
-    from core.conveyor_preview import rigid_transform
+    from core.conveyor_export_format import rigid_transform
     context = preview.get("frame_context")
     if not context:
         raise ValueError("Fixed CSV requires the robot World transform from analysis.")
