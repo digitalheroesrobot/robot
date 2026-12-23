@@ -1,0 +1,144 @@
+"""Headless side-surface grouping by checked guides and sampled X windows."""
+import copy
+import unittest
+from unittest.mock import patch
+import numpy as np
+from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups
+from core.atx_catalogue import context_signature
+from core.atx_side_surface import schedule_config
+from core.trajectory_x_pose import standard_controls
+from core.standard_waypoints import generate
+from core.confirmed_world_x import FIELD
+
+
+class SideTests(unittest.TestCase):
+    def setUp(self):
+        self.profile=dict(standoff_mm=50.,spray_cone_angle_deg=50.,overlap_percent=50.)
+        self.v=np.array([[0.,0.,0.],[80.,0.,0.],[80.,0.,100.],[0.,0.,100.]])
+        self.f=np.array([[0,1,2],[0,2,3]])
+        self.labels=np.ones(2,int);self.allowed=np.ones(2,bool)
+        self.mesh=(self.v,self.f,self.labels,self.allowed)
+        # Three independent CAD-checked vertical guides with distinct windows.
+        strokes=[]
+        for x in (10.,35.,60.):
+            points=[dict(nozzle=np.array([x,-50.,z]),surface=np.array([x,0.,z]),
+                         normal=np.array([0.,-1.,0.]),quat=np.array([-.7071067811865476,0.,0.,.7071067811865476]),face=0,patch_id=1)
+                    for z in (10.,20.,30.,40.,50.)]
+            strokes.append(dict(patch_id=1,surface_group_id=1,pattern="contour",points=points,control_indices=[0,2,4]))
+        geom=dict(strokes=strokes)
+        poses=standard_controls(geom,{1:1})
+        grid=np.linspace(.5,.68,19).tolist()
+        stations=[]
+        for i,x in enumerate(grid):
+            ids=[j for j in range(9) if (0<=i<=5 and j<3) or (6<=i<=11 and 3<=j<6) or (12<=i<=18 and j>=6)]
+            stations.append(dict(index=i,x_m=x,checked_ids=ids,reach_bound_count=len(ids),
+                                 solutions=[dict(pose_index=j) for j in ids]))
+        self.cat=dict(poses=poses,world_x_m=grid,stations=stations,reach_bound_counts=[s["reach_bound_count"] for s in stations],
+            surface_methods={"1":"side_surface"},surface_groups={"1":1},selected_surface_ids=[1],selected_group_ids=[1],
+            product_world_transform=np.eye(4).tolist(),_standard_geometry=geom,
+            _side_schedule=schedule_config({"workspace_conveyor_speed_mm_s":30.},(30.,150.,300.)))
+
+    def test_independent_windows_and_materialization(self):
+        result=select_sampled_groups(self.cat)
+        self.assertEqual(result["failed_groups"],[])
+        route=result["groups"][0]; parts=route["side_partials"]
+        self.assertEqual(len(parts),3)
+        self.assertEqual(route["uncovered_pose_ids"],[])
+        self.assertEqual([p["pose_ids"] for p in parts],[[1,2,3],[6,5,4],[7,8,9]])
+        for a,b in zip(parts,parts[1:]):self.assertLess(a["end_x_m"],b["start_x_m"])
+        for part in parts:
+            self.assertLessEqual(part["painting_time_s"],part["window_s"]+1e-8)
+            ids={k-1 for k in part["pose_ids"]}
+            for station in self.cat["stations"]:
+                if part["start_x_m"]<=station["x_m"]<=part["end_x_m"]:
+                    self.assertTrue(ids<={s["pose_index"] for s in station["solutions"]})
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        rows=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        with patch("core.atx_group_connection.join_strokes",side_effect=AssertionError("must not join")):
+            dense=finish_sparse_groups(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
+        self.assertEqual(len({r["group_id"] for r in dense}),3)
+        self.assertEqual({r["_atx_side_source_group"] for r in dense},{1})
+        from core.trajectory_x_search import ordered_groups
+        from core.confirmed_world_x import confirmed_x
+        grouped=ordered_groups(dense)
+        self.assertEqual(len(grouped),3)
+        for rows in grouped.values():confirmed_x(rows,.5)
+        for part,gid in zip(parts,sorted({r["group_id"] for r in dense})):
+            group=[r for r in dense if r["group_id"]==gid]
+            self.assertAlmostEqual(group[0][FIELD],part["start_x_m"])
+            self.assertAlmostEqual(group[0]["_atx_end_x_m"],part["end_x_m"])
+            self.assertAlmostEqual(group[0]["_atx_target_speed_mm_s"],part["speed_mm_s"])
+            self.assertTrue(all(r["spray_on"] for r in group))
+
+    def test_selected_window_restricts_and_unknown_breaks(self):
+        route=select_sampled_groups(self.cat,selected_windows={1:(6,11)})["groups"][0]
+        self.assertEqual(route["covered_pose_ids"],[4,5,6])
+        self.assertEqual(len(route["side_partials"]),1)
+        c=copy.deepcopy(self.cat)
+        c["stations"]=[s for s in c["stations"] if s["index"]%2==0]
+        self.assertFalse(select_sampled_groups(c)["groups"])
+
+    def test_existing_automatic_and_contour_not_changed(self):
+        for method in ("auto","contour","circular","internal_circular"):
+            c=copy.deepcopy(self.cat);c["surface_methods"]={"1":method}
+            with patch("core.atx_side_surface.select_side_groups",side_effect=AssertionError("legacy method changed")):
+                result=select_sampled_groups(c)
+            self.assertTrue(result["groups"])
+            self.assertNotIn("side_partials",result["groups"][0])
+
+    def test_split_track_keeps_boundary_anchor_but_never_repeats_an_edge(self):
+        c=copy.deepcopy(self.cat)
+        # First track edge 1->2 then edge 2->3, separated by an unknown band.
+        for st in c["stations"]:
+            i=st["index"]
+            ids=[0,1] if i<=2 else [1,2] if 4<=i<=6 else []
+            st.update(checked_ids=ids,reach_bound_count=len(ids),solutions=[dict(pose_index=j) for j in ids])
+            c["reach_bound_counts"][i]=len(ids)
+        r=select_sampled_groups(c)["groups"][0]
+        self.assertEqual(r["covered_pose_ids"],[1,2,3])
+        self.assertEqual(r["side_partials"][0]["pose_ids"],[1,2])
+        self.assertEqual(r["side_partials"][1]["pose_ids"],[3,2])
+        self.assertGreater(r["uncovered_guide_edges"],0)  # other tracks remain unplanned
+
+    def test_reload_rebuilds_private_guides_and_current_speed_policy(self):
+        import json,tempfile,threading
+        from pathlib import Path
+        from core.atx_catalogue import load_catalogue,JOINT_NAMES
+        c=copy.deepcopy(self.cat)
+        geometry=c.pop("_standard_geometry");c["_standard_geometry"]={"untrusted":True}
+        c["_side_schedule"]={"untrusted":True}
+        c.update(status="ATX_POSE_FEASIBILITY_ONLY",executable=False,joint_names=JOINT_NAMES,
+            robot_world_transform=np.eye(4).tolist(),complete=True,elapsed_s=2.,
+            reuse_context=context_signature(*self.mesh,self.profile,5.,45.))
+        for st in c["stations"]:
+            st["unresolved_ids"]=[]
+            for sol in st["solutions"]:sol.update(joints_rad=[0.]*7,tcp_robot_m=[0.]*3,quaternion_robot_xyzw=[0.,0.,0.,1.])
+        def regenerate(*args,**kwargs):
+            kwargs["geometry_callback"](geometry)
+            return copy.deepcopy(self.cat["poses"]),{}
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"side.json";path.write_text(json.dumps(c))
+            with patch("core.trajectory_x_pose.generate_sparse_controls",side_effect=regenerate):
+                loaded=load_catalogue(path,*self.mesh,self.profile,5.,np.eye(4),np.eye(4),
+                    dict(workspace_x_min_m=.5,workspace_x_max_m=.68,workspace_x_resolution_mm=10.,
+                        workspace_conveyor_speed_mm_s=30.),threading.Event(),tilt_deg=45.,
+                    progress_callback=lambda _:None,side_speed_bounds=(30.,100.,250.))
+        self.assertEqual(loaded["_side_schedule"]["preferred"],100.)
+        self.assertEqual(len(select_sampled_groups(loaded)["groups"][0]["side_partials"]),3)
+
+    def test_vertical_generation_uses_world_axis(self):
+        class Clear:
+            def visible(self,origin,targets):return [True]*len(targets)
+            def collides(self,*_):return False
+            def closest_point(self,point):return point,0,50.
+        class Gap:
+            def too_close(self,*_):return False
+        g=generate(*self.mesh,[1],self.profile,5.,methods={1:"side_surface"},
+                   surface=Clear(),clearance=Gap(),side_vertical=[0,0,1])
+        self.assertGreater(len(g["strokes"]),1)
+        for stroke in g["strokes"]:
+            p=np.array([p["surface"] for p in stroke["points"]])
+            self.assertLess(np.ptp(p[:,0]),1e-6)
+            self.assertGreater(np.ptp(p[:,2]),90.)
+
+if __name__=="__main__":unittest.main()

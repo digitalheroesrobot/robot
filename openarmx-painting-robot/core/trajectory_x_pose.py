@@ -57,14 +57,14 @@ def standard_controls(geometry,surface_groups):
 
 def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,*,
                              surface_groups,methods,tilt_deg,stop,progress_callback,
-                             geometry_callback=lambda _:None,legacy=False):
+                             geometry_callback=lambda _:None,legacy=False,side_vertical=None):
     if legacy:
         return _legacy_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,
             progress_callback=progress_callback)
     geometry,*_=generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,spacing,
         cancel=stop,progress_callback=progress_callback,methods=methods,
-        geometry_tilt_deg=tilt_deg,surface_groups=surface_groups)
+        geometry_tilt_deg=tilt_deg,surface_groups=surface_groups,side_vertical=side_vertical)
     poses=standard_controls(geometry,surface_groups)
     if not poses:raise ValueError("Standard waypoint generation produced no checked surface controls.")
     geometry_callback(geometry)
@@ -139,14 +139,23 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
 
 
 def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,product,robot,motion,
-                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.):
+                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.,side_speed_bounds=None):
     def stop():
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
     standard_geometry=[]
+    side_config=None
+    if manual_records is None and "side_surface" in methods.values():
+        from core.atx_side_surface import schedule_config
+        side_config=schedule_config(motion,side_speed_bounds)
+        grouped={}
+        for patch,gid in surface_groups.items():
+            grouped.setdefault(gid,set()).add(methods[patch])
+        if any("side_surface" in m and len(m)>1 for m in grouped.values()):
+            raise ValueError("Assign side surfaces their own Group ID, separate from Circle, Edge and Hole.")
     if manual_records is None:
         poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback,
-            geometry_callback=standard_geometry.append)
+            geometry_callback=standard_geometry.append,side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.])
     else:
         poses=manual_controls(manual_records,manual_factor,vertices,faces,labels,allowed,profile,spacing,tilt_deg,stop)
         rejected=0
@@ -211,6 +220,8 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     if manual_records is not None:
         result["control_generation"]="Manual hole insertion-plane controls" if hole_ik_only else "Manual CAD controls"
         result["manual_controls"]=True
+    if side_config is not None:
+        result["_side_schedule"]=side_config
     if standard_geometry:
         result["_standard_geometry"]=standard_geometry[0]
         result["standard_geometry_coverage"]={str(p):100.*v["covered_mm2"]/v["area_mm2"]

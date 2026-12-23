@@ -156,7 +156,8 @@ class ATXPoseReport(QDialog):
             self.window_info.setText(
                 f"{'Selected' if gid in self._selected_windows else 'Recommended'} area: "
                 f"{route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
-                f"{len(route['covered_pose_ids'])}/{route['total']} common available controls.")
+                f"{len(route['covered_pose_ids'])}/{route['total']} available controls." +
+                (f" · {len(route['side_partials'])} scheduled vertical strokes." if route.get("side_partials") else ""))
             self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
             if hasattr(self,"route_choice"):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
@@ -229,7 +230,7 @@ class ATXPoseReport(QDialog):
             QTimer.singleShot(0,self.draw_route)
 
     def confirm_partial(self,routes):
-        partial=[r["group"] for r in routes if r.get("uncovered_pose_ids") or r.get("uncovered_surface_ids")]
+        partial=[r["group"] for r in routes if r.get("uncovered_pose_ids") or r.get("uncovered_surface_ids") or r.get("uncovered_guide_edges")]
         if not partial and not self.failed_groups:return True
         detail=("Partial groups: "+", ".join(map(str,partial))+". " if partial else "")
         detail+=("Unavailable groups: "+", ".join(str(r["group"]) for r in self.failed_groups)+". "
@@ -269,6 +270,16 @@ class ATXPoseReport(QDialog):
             "Sparse controls only; speed and length calculated when applying ATX.\n"+
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
+        if route.get("side_partials"):
+            self.route_info.setText(self.route_info.text()+"\n"+f"{len(route['side_partials'])} separate vertical strokes (provisional; AT2/AT4 required). "+
+                f"Scheduled paint length {sum(p['length_mm'] for p in route['side_partials']):.1f} mm; "+
+                f"paint time {sum(p['painting_time_s'] for p in route['side_partials']):.2f} s. "
+                "Each stroke has an independent sampled X slot; spray-off transfers remain unplanned. "+
+                f"Unscheduled guide segments: {route.get('uncovered_guide_edges',0)}.\n"+
+                "\n".join(f"Stroke {i+1}: X {p['start_x_m']:.4f}–{p['end_x_m']:.4f} m · "
+                    f"{p['length_mm']:.1f} mm · {p['speed_mm_s']:.1f} mm/s"
+                    for i,p in enumerate(route["side_partials"][:12]))+
+                ("\nAdditional strokes are shown in the color preview." if len(route["side_partials"])>12 else ""))
         if self.provisional:
             self.route_info.setText(self.route_info.text()+"\nPROVISIONAL: full robot collision checks required at AT2.")
         if route.get("single_station"):
@@ -288,7 +299,23 @@ class ATXPoseReport(QDialog):
         self.route_plot.add_mesh(pv.PolyData(xyz,np.c_[np.full(len(self.faces),3),self.faces].ravel()),
                                  color="#8796a5",opacity=.65,render=False)
         pts=preview_world_points([p["nozzle_mm"] for p in route["poses"]],matrix)
-        self.route_plot.add_points(pts,color="#ffdf65",point_size=10,render_points_as_spheres=True,render=False)
+        if route.get("side_partials"):
+            colors=["#39b981","#ffca58","#63a9ff","#e994dc","#ff896b","#7dd3fc"]
+            by_id={p["pose_id"]:p for p in route["poses"]}
+            for i,part in enumerate(route["side_partials"]):
+                points=preview_world_points([by_id[k]["nozzle_mm"] for k in part["pose_ids"]],matrix)
+                color=colors[i%len(colors)]
+                self.route_plot.add_points(points,color=color,point_size=8,render_points_as_spheres=True,render=False)
+                # Preview the actual locally reconstructed dense guide, never
+                # draw a line connecting different scheduled partials.
+                guide=route["_standard_strokes"][part["standard_stroke_index"]]["points"]
+                a,b=sorted((by_id[part["pose_ids"][0]]["standard_point_index"],
+                            by_id[part["pose_ids"][-1]]["standard_point_index"]))
+                line=preview_world_points([p["nozzle"] for p in guide[a:b+1]],matrix)
+                if len(line)>1:
+                    self.route_plot.add_mesh(pv.lines_from_points(line),color=color,line_width=3,render=False)
+        else:
+            self.route_plot.add_points(pts,color="#ffdf65",point_size=10,render_points_as_spheres=True,render=False)
         camera=dict(self.camera)
         delta=np.array([1000*(matrix[0,3]-self.product[0,3]),0,0])
         for k in ("position","focal"):camera[k]=(np.asarray(camera[k])+delta).tolist()
@@ -338,7 +365,7 @@ class ATXPoseReport(QDialog):
         if not path: return
         try:
             if not path.lower().endswith(".json"):path+=".json"
-            with open(path,"w",encoding="utf-8") as f: json.dump({k:v for k,v in self.result.items() if k!="_standard_geometry"},f,allow_nan=False,indent=2)
+            with open(path,"w",encoding="utf-8") as f: json.dump({k:v for k,v in self.result.items() if k not in ("_standard_geometry","_side_schedule")},f,allow_nan=False,indent=2)
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 
     def export_csv(self):
@@ -357,3 +384,4 @@ class ATXPoseReport(QDialog):
                         writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
                             station["x_m"],*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"]])
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
+

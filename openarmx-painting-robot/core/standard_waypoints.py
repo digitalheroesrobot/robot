@@ -182,7 +182,7 @@ def _anchored_distances(chain,path,lengths,anchors,spacing,tol):
 
 def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
              *, cancel=lambda:None, max_points=30000, surface=None, progress=lambda _:None,
-             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None, independent_poses=False, independent_spacing_mm=None, independent_anchors=None):
+             methods=None, clearance=None, circle_levels=None, circle_start_reference=None, geometry_tilt_deg=45., hybrid_contour=None, independent_poses=False, independent_spacing_mm=None, independent_anchors=None, side_vertical=None):
     """Slice approved patches; verified planar circular hole arcs may stay connected.
 
     Per-patch interpolated normals approximate the original CAD smooth surface;
@@ -253,7 +253,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
         from core.internal_bore import detect_bore,generate_bore
         internal_requested=requested in ("internal_circular","internal_helical")
         bore=(detect_bore(v,f,np.flatnonzero((labels==patch)&(norms>tol**2)),cross,norms)
-              if requested!="contour" or hybrid_contour is not None else None)
+              if requested not in ("contour","side_surface") or hybrid_contour is not None else None)
         if internal_requested or bore is not None:
             if hybrid_contour is not None:
                 continue
@@ -273,9 +273,22 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
                            done=patch_index,total=len(patches))
             continue
         pattern=(circular_pattern(v,f,ids,cross,norms,np.flatnonzero((labels==patch)&(norms>tol**2)))
-                 if requested!="contour" else None)
+                 if requested not in ("contour","side_surface") else None)
         if requested=="circular" and pattern is None:
             raise ValueError(f"Surface {patch}: Circular requires a recognized planar round face or cylindrical wall. Select Contour or Automatic.")
+        if requested=="side_surface":
+            # The slicing plane contains the configured World vertical.
+            # Only this explicit mode changes the original contour direction.
+            vertical=np.asarray([0.,0.,1.] if side_vertical is None else side_vertical,float)
+            normal=cross[ids].sum(axis=0)
+            if (vertical.shape!=(3,) or not np.isfinite(vertical).all()
+                    or np.linalg.norm(vertical)<1e-9 or np.linalg.norm(normal)<1e-9):
+                raise ValueError(f"Surface {patch}: no reliable side-surface orientation.")
+            vertical/=np.linalg.norm(vertical); normal/=np.linalg.norm(normal)
+            direction=np.cross(normal,vertical)
+            if np.linalg.norm(direction)<.5:
+                raise ValueError(f"Surface {patch}: choose a vertical side surface, not a horizontal face.")
+            direction/=np.linalg.norm(direction)
         method=pattern["kind"] if pattern is not None else "contour"
         if hybrid_contour is not None and method!="contour":
             continue
@@ -569,7 +582,7 @@ def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
 
 def generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,spacing,*,
                                cancel,progress_callback,methods=None,geometry_tilt_deg=45.,
-                               surface_groups=None,group_coverage=True):
+                               surface_groups=None,group_coverage=True,side_vertical=None):
     """Shared checked standard geometry and coverage repair, without ROS screening."""
     selected=list(selected)
     assignments=validate_surface_groups(selected,surface_groups)
@@ -584,7 +597,7 @@ def generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,sp
     surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
     clearance=AdjacentStandoff(vertices,faces,labels)
     result=generate(vertices,faces,labels,allowed,selected,profile,spacing,cancel=cancel,
-                    progress=progress_callback,methods=methods,surface=surface,clearance=clearance,geometry_tilt_deg=geometry_tilt_deg)
+                    progress=progress_callback,methods=methods,surface=surface,clearance=clearance,geometry_tilt_deg=geometry_tilt_deg,side_vertical=side_vertical)
     result["strokes"],splits=refine_tcp_spacing(result["strokes"],vertices,faces,labels,allowed,
         surface,spacing,float(profile["standoff_mm"]),cancel,clearance=clearance)
     if splits:

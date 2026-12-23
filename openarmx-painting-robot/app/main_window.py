@@ -6654,7 +6654,7 @@ class MainWindow(QMainWindow):
             mode_title="Analyse Trajectory X" if pose_x else "Optimal Painting Zone & Trajectory V2" if zone else "Dynamic feasibility-first planner" if dynamic else "Hybrid conveyor-aware waypoints" if hybrid else "Conveyor-native waypoints"
             if manual_records is None:
                 dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
-                    world_product=product,camera=camera,robot_bases={"robot1":robot},robot="robot1")
+                    world_product=product,camera=camera,robot_bases={"robot1":robot},robot="robot1",allow_side_surface=pose_x)
                 dialog.setWindowTitle(mode_title+" — select surfaces and groups")
                 if dialog.exec()!=QDialog.Accepted:
                     return
@@ -6697,7 +6697,8 @@ class MainWindow(QMainWindow):
                     tilt_deg=fixed_x_tilt_limit(self.robot_settings),
                     progress_callback=lambda line:self._worker.progress.emit(line),
                     preview_callback=lambda poses:worker.preview.emit(poses),
-                    manual_records=manual_records,manual_factor=factor)
+                    manual_records=manual_records,manual_factor=factor,
+                    side_speed_bounds=(minimum,maximum,float(self.robot_settings["at2_max_paint_speed_mm_s"])))
                 worker.preview.connect(self._show_atx_scan_preview)
             else:
                 worker=OperationWorker(generate,vertices,faces,labels,allowed,selected,profile,
@@ -6911,6 +6912,8 @@ class MainWindow(QMainWindow):
             worker=OperationWorker(prepare_atx_report,load_catalogue,context,path,vertices,faces,labels,allowed,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,self._conveyor_native_stop,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),
+                side_speed_bounds=(float(self.robot_settings["at2_min_paint_speed_mm_s"]),
+                    float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),
                 progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._conveyor_native_progress.update_progress)
             worker.succeeded.connect(self._conveyor_native_completed)
@@ -6966,7 +6969,7 @@ class MainWindow(QMainWindow):
                     or signature!=handoff["signature"]):
                 self._atx_handoff=None
                 raise ValueError("ATX geometry or robot settings changed; run ATX again.")
-            if not confirmed and (handoff["failures"] or any(r["uncovered_pose_ids"] or r["uncovered_surface_ids"] for r in routes)):
+            if not confirmed and (handoff["failures"] or any(r["uncovered_pose_ids"] or r["uncovered_surface_ids"] or r.get("uncovered_guide_edges") for r in routes)):
                 if QMessageBox.question(self,"Partial ATX availability",
                     "Only available sparse controls will be saved. Other selected controls or surfaces "
                     "are not certified. Continue?",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
@@ -6995,7 +6998,7 @@ class MainWindow(QMainWindow):
                 or getattr(self.viewer,"_interactive_spray_recording",False)):
             raise ValueError("Finish any pending manual groups first.")
         target=product.copy()
-        target[0,3]=min(r["start_x_m"] for r in results)
+        target[0,3]=min(r["side_partials"][0]["start_x_m"] if r.get("side_partials") else r["start_x_m"] for r in results)
         factor=float(MM_PER_UNIT[self.coordinate_unit])
         actor=self.viewer.get_product_transform().copy()
         drafts=[sparse_group_records(r,factor,actor,float(self.robot_settings[
@@ -7004,7 +7007,7 @@ class MainWindow(QMainWindow):
         if not self.viewer._interactive_spray_active:self._start_interactive_spray_path(resume_existing=True)
         if not self.viewer._interactive_spray_active:raise ValueError("Route recording could not be initialized.")
         merged=list(self.viewer._interactive_spray_records)
-        existing={int(r["surface_group_id"]) for r in merged
+        existing={int(r.get("_atx_side_source_group",r["surface_group_id"])) for r in merged
                   if ("_atx_target_speed_mm_s" in r or "_atx_sparse_control_id" in r) and "surface_group_id" in r}
         if existing.intersection(r["group"] for r in results):
             raise ValueError("An ATX source group is already saved. Remove it before saving a replacement.")

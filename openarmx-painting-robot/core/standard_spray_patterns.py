@@ -3,7 +3,7 @@ import math
 from collections import defaultdict
 import numpy as np
 
-METHOD_LABELS = {"contour": "Contour", "circular": "Circular", "auto": "Automatic", "internal_circular": "Internal circular", "internal_helical": "Internal helical"}
+METHOD_LABELS = {"contour": "Contour", "circular": "Circular", "auto": "Automatic", "internal_circular": "Internal circular", "internal_helical": "Internal helical", "side_surface": "Side surface (vertical)"}
 
 
 def _basis(normal):

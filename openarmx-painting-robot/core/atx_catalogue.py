@@ -56,7 +56,7 @@ def _same_pose(a,b):
 
 
 def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,robot,motion,
-                   cancel_event,*,tilt_deg,progress_callback):
+                   cancel_event,*,tilt_deg,progress_callback,side_speed_bounds=None):
     """Validate structure and context; legacy files rebuild only sparse CAD controls."""
     def stop():
         if cancel_event.is_set():raise RuntimeError("ATX load cancelled")
@@ -80,6 +80,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         _require(np.allclose(old,current,atol=1e-9,rtol=0),key+" differs from saved ATX")
     # Never trust a private geometry guide from external JSON.
     result.pop("_standard_geometry",None)
+    result.pop("_side_schedule",None)
     poses=result["poses"]; n=len(poses)
     _require(n>0,"ATX contains no sparse poses")
     selected=result["selected_surface_ids"]
@@ -201,6 +202,20 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     if result.get("manual_controls") is True:
         from core.trajectory_x_pose import validate_manual_controls
         validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt_deg,stop)
+    if "side_surface" in methods.values():
+        from core.atx_side_surface import schedule_config
+        from core.trajectory_x_pose import generate_sparse_controls
+        # Private CAD guides are rebuilt, never trusted from imported JSON.
+        geometry=[]
+        regenerated,_=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
+            surface_groups=assignments,methods={int(k):v for k,v in methods.items()},tilt_deg=tilt_deg,
+            stop=stop,progress_callback=progress_callback,geometry_callback=geometry.append,
+            side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.])
+        _require(len(regenerated)==n and all(_same_pose(a,b) for a,b in zip(poses,regenerated)),
+                 "Side surface CAD guides changed; rerun ATX.")
+        result["poses"]=regenerated
+        result["_standard_geometry"]=geometry[0]
+        result["_side_schedule"]=schedule_config(motion,side_speed_bounds)
     result["loaded_from_file"]=True
     progress_callback(f"[ATX LOAD] Loaded {n} controls, {len(seen)} sampled stations; no IK analysis. Historical results only.")
     return result

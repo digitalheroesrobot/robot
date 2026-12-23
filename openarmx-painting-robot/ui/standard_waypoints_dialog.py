@@ -149,7 +149,7 @@ class _SurfaceItem(QListWidgetItem):
 
 
 class StandardWaypointDialog(QDialog):
-    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot):
+    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False):
         super().__init__(parent)
         self.setWindowTitle("Generate standard waypoints — select surfaces")
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
@@ -165,7 +165,7 @@ class StandardWaypointDialog(QDialog):
         self._checking_visibility=False
         self._closing=False
         self.plot=QtInteractor(self)
-        layout=build_surface_selection_layout(self,self.plot,METHOD_LABELS)
+        layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in METHOD_LABELS.items() if allow_side_surface or k!="side_surface"})
         self.group_id=layout.group_id
         self.group_hint=layout.group_hint
         self.group_id.valueChanged.connect(self.change_group_id)
@@ -555,3 +555,4 @@ class StandardWaypointReport(QDialog):
     def done(self,result):
         self.plot.close()
         super().done(result)
+

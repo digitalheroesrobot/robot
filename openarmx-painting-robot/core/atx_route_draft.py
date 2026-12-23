@@ -229,7 +229,10 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
     stations={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
     ready=[]; failed=[]; ranked=[]
     selected_windows=selected_windows or {}
+    from core.atx_side_surface import side_group_ids,select_side_groups
+    side_ids=side_group_ids(catalogue) if "side_surface" in catalogue.get("surface_methods",{}).values() else set()
     for gid,info in (group_availability(catalogue) if availability is None else availability).items():
+        if gid in side_ids:continue
         rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
         sets=[stations.get(i,set())&rows for i in range(len(grid))]
         best=None; seen=set()
@@ -292,6 +295,10 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             uncovered_surface_ids=sorted(set(patches)-{p["surface_id"] for p in selected}),
             surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p for a in selected),
                                         total=sum(a["surface_id"]==p for a in all_poses)) for p in patches]))
+    if side_ids:
+        side_ready,side_failed=select_side_groups(catalogue,side_ids,selected_windows,
+            reserved=[(r["start_x_m"],r["end_x_m"]) for r in ready])
+        ready.extend(side_ready);failed.extend(side_failed)
     geometry=catalogue.get("_standard_geometry")
     for route in ready:
         if catalogue.get("manual_controls") is True:route["manual_controls"]=True
@@ -590,7 +597,24 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # Full groups use the standard CAD generator for contour closure and
         # bore validation. Its catalogue is a projection of the actual common
         # endpoint passes, not a new geometric reachability claim.
-        if route.get("manual_controls") is True:
+        side_parts=route.get("side_partials")
+        if side_parts:
+            # Separate vertical strokes are already scheduled, not one
+            # disconnected spray-on path. Recover each exact checked guide.
+            if not all(v=="side_surface" for v in route["surface_methods"].values()):
+                raise ValueError("Invalid side-surface route provenance.")
+            strokes=[]
+            for part in side_parts:
+                partial=dict(route,covered_pose_ids=part["pose_ids"])
+                recovered,_=standard_strokes_for_route(partial,vertices,faces,labels,allowed,profile,spacing,tilt)
+                if len(recovered)!=1 or recovered[0].get("internal"):
+                    raise ValueError(f"Group {gid}: side-surface fragment is not a single checked exterior guide.")
+                stroke=recovered[0]
+                if part["reverse"]:stroke["points"].reverse()
+                if [i for p in stroke["points"] for i in p.get("atx_pose_ids",[])]!=part["pose_ids"]:
+                    raise ValueError(f"Group {gid}: side-surface guide anchors changed.")
+                strokes.append(stroke)
+        elif route.get("manual_controls") is True:
             from core.trajectory_x_pose import validate_manual_controls
             search=validate_manual_controls(route["poses"],vertices,faces,labels,allowed,profile,spacing,tilt,lambda:None)
             if search is None:
@@ -649,10 +673,10 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                         else:path.extend([*bridge,a])
                     strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
         separate_bore_arcs=len(strokes)>1 and any(s.get("internal") for s in strokes)
-        if len(strokes)>1 and not separate_bore_arcs:
+        if len(strokes)>1 and not separate_bore_arcs and not side_parts:
             strokes=join_strokes(strokes,search,lambda:None)
         retained={i for s in strokes for p in s["points"] for i in p.get("atx_pose_ids",[])}
-        if not strokes or (len(strokes)!=1 and not separate_bore_arcs) or retained!=chosen:
+        if not strokes or (len(strokes)!=1 and not separate_bore_arcs and not side_parts) or retained!=chosen:
             raise ValueError(f"Group {gid}: no continuous checked connection retaining every saved control.")
         single=route.get("single_station",False)
         start=float(route["start_x_m"])
@@ -673,7 +697,18 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             length=(float(np.linalg.norm(np.diff([p["surface_mm"] for p in stroke["points"]],axis=0),axis=1).sum())
                     if stroke.get("internal") else arc(stroke["points"]))
             if length<=0 or not math.isfinite(length):raise ValueError(f"Group {gid}: invalid path length.")
-            if single:
+            if side_parts:
+                part=side_parts[index]
+                start=float(part["start_x_m"])
+                end=float(part["end_x_m"])
+                seconds=(end-start)/conveyor
+                speed=float(part["speed_mm_s"])
+                if (not math.isclose(length,part["length_mm"],abs_tol=1e-6,rel_tol=1e-8)
+                        or not minimum<=speed<=maximum or seconds<=0 or length/speed>seconds+1e-8
+                        or (index and start<side_parts[index-1]["end_x_m"]-1e-9)):
+                    raise ValueError(f"Group {gid}: side-surface scheduled length or time changed; rerun ATX.")
+                timing=dict(start_x_m=start,end_x_m=end,window_s=seconds,painting_time_s=length/speed)
+            elif single:
                 speed=minimum
                 duration=length/speed
                 end=start+conveyor*duration
@@ -698,7 +733,10 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             for r in dense:
                 r["group_id"]=group_id;r["stroke_id"]=stroke_id
                 r[BATCH]=rows[0][BATCH]
-                for guide in r.get("_standard_guide",[]):guide[BATCH]=rows[0][BATCH]
+                if side_parts:r["_atx_side_source_group"]=gid
+                for guide in r.get("_standard_guide",[]):
+                    guide[BATCH]=rows[0][BATCH]
+                    if side_parts:guide["_atx_side_source_group"]=gid
                 r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
             expanded=expand_standard_drafts(dense,factor,actor,spacing)
             if stroke.get("hole_route"):
