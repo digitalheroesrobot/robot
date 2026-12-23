@@ -228,7 +228,11 @@ class PaintingOrchestrator(QObject):
         if self._state == "PAUSE_FAILED":
             moving_controllers = [
                 robot for robot, current in self._current.items()
-                if current is not None and current["process"].poll() is None
+                if (
+                    current is not None
+                    and current["process"].poll() is None
+                    and self._read_marker(current["pause_ack_file"]) != "PAUSED"
+                )
             ]
             if moving_controllers:
                 self._set_state(
