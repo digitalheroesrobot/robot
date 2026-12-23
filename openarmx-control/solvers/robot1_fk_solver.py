@@ -32,7 +32,7 @@ def build_robot_description():
             "arm_type": "v10",
             "bimanual": "true",
             "use_fake_hardware": "false",
-            "ros2_control": "true",
+            "ros2_control": "false",
             "can_fd": "false",
             "control_mode": "mit",
             "left_can_interface": "can1",
