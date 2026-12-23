@@ -677,6 +677,7 @@ class PaintingOrchestrator(QObject):
                         f"(phase={phase}, return_code={return_code}). Queued work is retained; "
                         "do not START another task.",
                     )
+                    self._timer.stop()
                     return
                 if not current.get("log_closed"):
                     current["log"].close()
