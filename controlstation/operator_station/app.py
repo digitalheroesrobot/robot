@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Qt application setup and Operator Station window launch."""
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -99,6 +100,43 @@ def main():
 
     trajectory_runner = CsvJsonTrajectoryManager(window)
     painting_orchestrator = PaintingOrchestrator(window)
+
+    fk_solver_process = None
+    fk_solver_log = None
+
+    def start_robot1_fk_solver():
+        nonlocal fk_solver_process, fk_solver_log
+        workspace = Path(__file__).resolve().parents[2]
+        solver_script = workspace / "openarmx-control" / "solvers" / "robot1_fk_solver.py"
+        if not solver_script.is_file():
+            raise FileNotFoundError(f"Robot 1 KDL solver not found: {solver_script}")
+        fk_solver_log = open(
+            "/tmp/operator_station_robot1_fk_solver.log", "wb", buffering=0
+        )
+        fk_solver_process = subprocess.Popen(
+            [sys.executable, str(solver_script)],
+            cwd=str(workspace),
+            stdin=subprocess.DEVNULL,
+            stdout=fk_solver_log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+    def stop_robot1_fk_solver():
+        nonlocal fk_solver_process, fk_solver_log
+        if fk_solver_process is not None and fk_solver_process.poll() is None:
+            fk_solver_process.terminate()
+            try:
+                fk_solver_process.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                fk_solver_process.kill()
+                fk_solver_process.wait(timeout=2.0)
+        fk_solver_process = None
+        if fk_solver_log is not None:
+            fk_solver_log.close()
+            fk_solver_log = None
+
+    start_robot1_fk_solver()
     visualization.entry_crossed.connect(painting_orchestrator.handle_entry_crossing)
     painting_orchestrator.metrics_changed.connect(
         lambda metrics: window.set_production_metrics(
@@ -188,6 +226,7 @@ def main():
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
     app.aboutToQuit.connect(painting_orchestrator.shutdown)
+    app.aboutToQuit.connect(stop_robot1_fk_solver)
 
     rviz_widget = RvizRenderPanelWidget(window.trajectory_pane)
     # Wait for the restarted RViz displays to initialize before replaying cached markers.
