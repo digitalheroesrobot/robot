@@ -189,7 +189,7 @@ class OperatorHMI(QMainWindow):
         paths = {
             "start": '<path d="M28 18 76 48 28 78Z" fill="{color}" stroke="none"/>',
             "stop": '<rect x="23" y="23" width="50" height="50" rx="7" fill="{color}" stroke="none"/>',
-            "reset": '<path d="m48 10 31 18v39L48 85 17 67V28Z"/><path d="M64 39a19 19 0 1 0 3 19"/><path d="M64 27v14H50"/>',
+            "reset": '<path d="M76 34A31 31 0 1 0 79 52"/><path d="M76 14v22H54"/>',
             "product": '<path d="m48 10 31 18v39L48 85 17 67V28Z"/><path d="m17 28 31 19 31-19M48 47v38M32 19l32 19"/>',
             "expand": '<path d="M14 36V14h22M60 14h22v22M82 60v22H60M36 82H14V60"/>',
             "retry": '<path d="M17 34a34 34 0 1 1-2 25"/><path d="M17 14v22h22"/>',
@@ -221,8 +221,8 @@ class OperatorHMI(QMainWindow):
         artwork = icons.get(name, icons["GUIDE"])
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
-            f'<g fill="none" stroke="{color}" stroke-width="11" stroke-linecap="round" '
-            f'stroke-linejoin="round" opacity="0.30">{artwork}</g>'
+            f'<g fill="none" stroke="{color}" stroke-width="7" stroke-linecap="round" '
+            f'stroke-linejoin="round" opacity="0.14">{artwork}</g>'
             f'<g fill="none" stroke="{color}" stroke-width="3.5" stroke-linecap="round" '
             f'stroke-linejoin="round">{artwork}</g></svg>'
         )
