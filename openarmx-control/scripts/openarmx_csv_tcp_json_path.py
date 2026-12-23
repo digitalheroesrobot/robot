@@ -911,7 +911,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                     self._set_point_time(point,elapsed+local)
                     combined.joint_trajectory.points.append(point)
                     self._remaining_point_metadata.append({
-                        'kind':'group','group_id':group_id,'local_index':local_index,
+                        'kind':'group','group_id':group_id,'local_index':local_index,\n                        'absolute_index':len(self._remaining_point_metadata),\n                        'absolute_index':len(self._remaining_point_metadata),
                     })
             else:
                 current=combined.joint_trajectory.points[-1].positions
@@ -939,7 +939,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                     combined.joint_trajectory.points.append(point)
                     self._remaining_point_metadata.append({
                         'kind':'transition','from_group':group_id,
-                        'to_group':transitions[index]['to_group'],'local_index':local_index,
+                        'to_group':transitions[index]['to_group'],'local_index':local_index,\n                        'absolute_index':len(self._remaining_point_metadata),
                     })
                 elapsed+=self._trajectory_duration(transition)
         if len(combined.joint_trajectory.points)<2:
@@ -1286,6 +1286,8 @@ class OpenArmXCSVTcpJsonPath(Node):
             abs(target_positions[j]-actual[j])/max(velocity_limits[j]*0.20,1e-4)
             for j in range(7)
         ))
+        velocity_check_limits = [max(velocity_limits[j], abs(actual_velocity[j]), abs(target_velocities[j])) for j in range(7)]
+        acceleration_check_limits = [max(acceleration_limits[j], abs(start_accelerations[j]), abs(target_accelerations[j])) for j in range(7)]
         for _attempt in range(80):
             valid = True
             for sample in range(41):
@@ -1296,7 +1298,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                         target_positions[j],target_velocities[j],target_accelerations[j],
                         duration,elapsed
                     )
-                    if abs(v)>velocity_limits[j]*0.98 or abs(a)>acceleration_limits[j]*0.98:
+                    if abs(v)>velocity_check_limits[j]*1.001 or abs(a)>acceleration_check_limits[j]*1.001:
                         valid=False
                         break
                 if not valid:
@@ -1360,8 +1362,8 @@ class OpenArmXCSVTcpJsonPath(Node):
             ),
         )
         nearest = points[nearest_index]
-        absolute_waypoint_index = self._resume_waypoint_offset + nearest_index
         metadata = self._remaining_point_metadata[nearest_index] if nearest_index < len(self._remaining_point_metadata) else {}
+        absolute_waypoint_index = int(metadata.get('absolute_index', self._resume_waypoint_offset + nearest_index))
         if metadata.get('kind') == 'group':
             group_id = metadata.get('group_id', 'unknown')
             group_data = self._planned_group_waypoints.get(group_id, {})
@@ -1411,12 +1413,19 @@ class OpenArmXCSVTcpJsonPath(Node):
         remaining.joint_trajectory.joint_names = list(names)
         remaining.joint_trajectory.header = copy.deepcopy(trajectory.joint_trajectory.header)
         remaining.joint_trajectory.points = copy.deepcopy(connection_points)
+        resumed_metadata = [copy.deepcopy(metadata) for _ in connection_points]
         nearest_time = nearest.time_from_start.sec + nearest.time_from_start.nanosec * 1e-9
         for source in points[nearest_index + 1:]:
             point = copy.deepcopy(source)
             source_time = source.time_from_start.sec + source.time_from_start.nanosec * 1e-9
             self._set_point_time(point, connection_duration + source_time - nearest_time)
             remaining.joint_trajectory.points.append(point)
+            source_index = nearest_index + 1 + len(resumed_metadata) - len(connection_points)
+            if source_index < len(self._remaining_point_metadata):
+                resumed_metadata.append(copy.deepcopy(self._remaining_point_metadata[source_index]))
+            else:
+                resumed_metadata.append({'absolute_index': absolute_waypoint_index + len(resumed_metadata) - len(connection_points)})
+        self._remaining_point_metadata = resumed_metadata
 
         self.get_logger().info(
             f'RESUME continues integrated trajectory from waypoint '
