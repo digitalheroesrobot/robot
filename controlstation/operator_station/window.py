@@ -431,7 +431,17 @@ class OperatorHMI(QMainWindow):
         label = self.paint_speed_labels.get(int(robot))
         if label is None:
             return
-        label.display("--.-" if speed_mm_s is None else f"{float(speed_mm_s):05.1f}")
+        if speed_mm_s is None:
+            label.display("--.-")
+            return
+        speed_value = float(speed_mm_s)
+        if abs(speed_value) < 1000.0:
+            display_value = f"{speed_value:05.1f}"
+        elif abs(speed_value) < 100000.0:
+            display_value = f"{speed_value:.0f}"
+        else:
+            display_value = "OVR"
+        label.display(display_value)
 
     def set_production_metrics(self, object_speed_mm_s, entry_count, fully_painted_count):
         speed_label = self.metric_labels.get("object_speed")
