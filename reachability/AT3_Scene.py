@@ -224,7 +224,11 @@ class Session:
         self.background=self.fingerprint(self.original)
         self.arm=self.arm_state(self.original)
         if self.original_product is not None:
-            self.check_product(self.original_product,self.base)
+            self.check_initial_product()
+
+    def check_initial_product(self):
+        """Require the selected initial CAD pose unless a scoped analysis overrides it."""
+        self.check_product(self.original_product,self.base)
 
     def call(self,client,request):
         import rclpy
