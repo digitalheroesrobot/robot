@@ -1130,7 +1130,16 @@ class OpenArmXCSVTcpJsonPath(Node):
         candidates=[]
         for attempt,(planner,attempts,allowed,velocity_factor,acceleration_factor) in enumerate(profiles,1):
             if product_time_offset is not None:
-                self._remove_dynamic_product_collision()
+                if max_duration is None:
+                    raise RuntimeError(
+                        f'{label}: dynamic product planning requires a fixed transition duration.'
+                    )
+                predicted_midpoint = (
+                    self.paint_start_time
+                    + float(product_time_offset)
+                    + float(max_duration) * 0.5
+                )
+                self._apply_dynamic_product_collision(predicted_midpoint)
             goal=MoveGroup.Goal()
             request=goal.request
             request.group_name=self.group_name
