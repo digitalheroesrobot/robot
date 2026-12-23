@@ -103,68 +103,8 @@ def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False)
 
 
 def _check_atx_initial_product(session):
-    """Verify the same CAD at a known original pose, never a different mesh.
-
-    ATX stations are computed from the immutable request product/robot
-    transforms, independently of Session.base. For ATX only, base may record
-    the verified live original pose so place/restore can transact safely.
-    """
-    from AT3_Scene import pose_matrix, rigid
-    obj=session.original_product
-    try:
-        session.check_product(obj,session.base)
-        return
-    except RuntimeError as original:
-        # Existing mesh may simply retain a previous World X. Recover only
-        # from exact CAD identity, including every triangle and vertex.
-        try:
-            if len(obj.meshes)!=1 or len(obj.mesh_poses)!=1:
-                raise ValueError("Unexpected product geometry")
-            live=pose_matrix(obj.mesh_poses[0])
-            if hasattr(obj,"pose"):
-                live=rigid(pose_matrix(obj.pose)@live)
-            mesh=obj.meshes[0]
-            vertices=np.asarray([[p.x,p.y,p.z] for p in mesh.vertices],float)
-            faces=np.asarray([list(t.vertex_indices) for t in mesh.triangles],int)
-            if vertices.shape!=session.vertices.shape or faces.shape!=session.faces.shape:
-                raise ValueError("Different CAD dimensions")
-            candidates=[live]
-            # Some publishers bake a translation into mesh coordinates. A
-            # centroid-derived translation is only a hypothesis and must pass
-            # the exact existing full mesh and frame verification below.
-            actual=vertices@live[:3,:3].T+live[:3,3]
-            shifted=live.copy()
-            shifted[:3,3]=actual.mean(axis=0)-session.vertices.mean(axis=0)@live[:3,:3].T
-            candidates.append(shifted)
-            # If a publisher baked a rotation as well, use ordered topology
-            # to propose a proper rigid transform (no scale/reflection).
-            # Never use nearest-neighbour fitting to authorize a scene write.
-            if (np.array_equal(faces,session.faces) and np.isfinite(actual).all()):
-                source=session.vertices-session.vertices.mean(axis=0)
-                centered=actual-actual.mean(axis=0)
-                u,_,vt=np.linalg.svd(source.T@centered)
-                correction=np.eye(3)
-                correction[2,2]=1. if np.linalg.det(vt.T@u.T)>0 else -1.
-                rotation=vt.T@correction@u.T
-                fitted=np.eye(4)
-                fitted[:3,:3]=rotation
-                fitted[:3,3]=actual.mean(axis=0)-session.vertices.mean(axis=0)@rotation.T
-                candidates.append(fitted)
-            for candidate in candidates:
-                try:
-                    session.check_product(obj,rigid(candidate))
-                except (RuntimeError,ValueError):
-                    continue
-                delta=np.linalg.norm(candidate[:3,3]-session.base[:3,3])*1000.
-                session.base=candidate.copy()
-                print(f"[ATX SCENE] Same CAD verified at its original live pose "
-                      f"(translation delta {delta:.3f} mm). Temporary scan placements "
-                      "use the selected World pose; original scene will be restored.",flush=True)
-                return
-        except (AttributeError,TypeError,ValueError,np.linalg.LinAlgError):
-            pass
-        raise RuntimeError(str(original)+"; ATX cannot verify the existing object as the same CAD "
-                           "at a different pose. Check the Robot 1 collision scene and selected product.") from original
+    from AT3_Scene import check_analysis_initial_product
+    check_analysis_initial_product(session, "ATX")
 
 
 def _legacy_scene_class():
@@ -177,7 +117,7 @@ def _legacy_scene_class():
 def _fast_scene_class():
     """Reuse the tested pose-only MOVE path, but keep ATX's original
     service timeouts, runtime checks, full fingerprint and cleanup semantics.
-    AT2/AT3/AT4 use their own unmodified classes.
+    AT2/AT3/AT4 use their own scene classes.
     """
     from AT3_Scene import Session
     from AT4_Scene import MovingScene, AnalysisBudget

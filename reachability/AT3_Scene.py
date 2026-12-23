@@ -203,6 +203,69 @@ def check_product(obj,vertices,faces,matrix,identity_frames=(FRAME,)):
         raise RuntimeError("Product collision geometry does not match selected CAD/pose: "+reason)
 
 
+def check_analysis_initial_product(session, label):
+    """Verify the same CAD at a known original pose, never a different mesh.
+
+    Only use in offline analysis whose target poses are calculated independently
+    of Session.base. Base records the verified original scene pose for restoration.
+    """
+    obj=session.original_product
+    try:
+        session.check_product(obj,session.base)
+        return
+    except RuntimeError as original:
+        # Existing mesh may simply retain a previous World X. Recover only
+        # from exact CAD identity, including every triangle and vertex.
+        try:
+            if len(obj.meshes)!=1 or len(obj.mesh_poses)!=1:
+                raise ValueError("Unexpected product geometry")
+            live=pose_matrix(obj.mesh_poses[0])
+            if hasattr(obj,"pose"):
+                live=rigid(pose_matrix(obj.pose)@live)
+            mesh=obj.meshes[0]
+            vertices=np.asarray([[p.x,p.y,p.z] for p in mesh.vertices],float)
+            faces=np.asarray([list(t.vertex_indices) for t in mesh.triangles],int)
+            if vertices.shape!=session.vertices.shape or faces.shape!=session.faces.shape:
+                raise ValueError("Different CAD dimensions")
+            candidates=[live]
+            # Some publishers bake a translation into mesh coordinates. A
+            # centroid-derived translation is only a hypothesis and must pass
+            # the exact existing full mesh and frame verification below.
+            actual=vertices@live[:3,:3].T+live[:3,3]
+            shifted=live.copy()
+            shifted[:3,3]=actual.mean(axis=0)-session.vertices.mean(axis=0)@live[:3,:3].T
+            candidates.append(shifted)
+            # If a publisher baked a rotation as well, use ordered topology
+            # to propose a proper rigid transform (no scale/reflection).
+            # Never use nearest-neighbour fitting to authorize a scene write.
+            if (np.array_equal(faces,session.faces) and np.isfinite(actual).all()):
+                source=session.vertices-session.vertices.mean(axis=0)
+                centered=actual-actual.mean(axis=0)
+                u,_,vt=np.linalg.svd(source.T@centered)
+                correction=np.eye(3)
+                correction[2,2]=1. if np.linalg.det(vt.T@u.T)>0 else -1.
+                rotation=vt.T@correction@u.T
+                fitted=np.eye(4)
+                fitted[:3,:3]=rotation
+                fitted[:3,3]=actual.mean(axis=0)-session.vertices.mean(axis=0)@rotation.T
+                candidates.append(fitted)
+            for candidate in candidates:
+                try:
+                    session.check_product(obj,rigid(candidate))
+                except (RuntimeError,ValueError):
+                    continue
+                delta=np.linalg.norm(candidate[:3,3]-session.base[:3,3])*1000.
+                session.base=candidate.copy()
+                print(f"[{label} SCENE] Same CAD verified at its original live pose "
+                      f"(translation delta {delta:.3f} mm). Temporary scan placements "
+                      "use the selected World pose; original scene will be restored.",flush=True)
+                return
+        except (AttributeError,TypeError,ValueError,np.linalg.LinAlgError):
+            pass
+        raise RuntimeError(str(original)+f"; {label} cannot verify the existing object as the same CAD "
+                           "at a different pose. Check the Robot 1 collision scene and selected product.") from original
+
+
 class Session:
     def __init__(self,node,vertices,faces,base):
         from moveit_msgs.srv import GetPlanningScene,ApplyPlanningScene
@@ -488,6 +551,12 @@ class Session:
         self.check_background(live)
 
 
+class StationaryAnalysisScene(Session):
+    """AT2/AT3 targets are supplied explicitly by the parent process."""
+    def check_initial_product(self):
+        check_analysis_initial_product(self, "AT2/AT3")
+
+
 def respond(ok,error=None,mode=None,**extra):
     print("AT3_SCENE_JSON="+json.dumps(dict(ok=ok,error=error,mode=mode,**extra)),flush=True)
 
@@ -499,7 +568,7 @@ def main():
     session=None
     try:
         with np.load(sys.argv[1],allow_pickle=False) as data:
-            session=Session(node,data["vertices"],data["faces"],data["base"])
+            session=StationaryAnalysisScene(node,data["vertices"],data["faces"],data["base"])
         respond(True,mode=session.runtime_mode)
         for line in sys.stdin:
             request=json.loads(line)

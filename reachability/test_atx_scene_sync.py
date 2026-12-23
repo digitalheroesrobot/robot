@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from AT3_Scene import FRAME, MESH_ID, Session, check_product
+from AT3_Scene import FRAME, MESH_ID, Session, StationaryAnalysisScene, check_product
 from AT4_Scene import AnalysisBudget
 from ATX_Pose_Feasibility import _fast_scene_class, _legacy_scene_class
 
@@ -65,7 +65,7 @@ class ATXSceneSyncTests(unittest.TestCase):
         self.original=self.desired.copy(); self.original[0,3]-=.013729754
 
     def test_both_engines_restore_original_pose(self):
-        for cls in (_legacy_scene_class(),_fast_scene_class()):
+        for cls in (_legacy_scene_class(),_fast_scene_class(),StationaryAnalysisScene):
             for baked in (False,True):
                 with self.subTest(cls=cls,baked=baked):
                     obj=(product(np.eye(4),V+self.original[:3,3]) if baked
@@ -88,7 +88,7 @@ class ATXSceneSyncTests(unittest.TestCase):
                  product(self.original,V*1.01),
                  product(self.original)]
         objects[-1].header.frame_id="unverified"
-        for cls in (_legacy_scene_class(),_fast_scene_class()):
+        for cls in (_legacy_scene_class(),_fast_scene_class(),StationaryAnalysisScene):
             for obj in objects:
                 s,_=scene_for(cls,obj,self.desired)
                 with self.assertRaisesRegex(RuntimeError,"cannot verify"):
@@ -118,6 +118,20 @@ class ATXSceneSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"does not match"):
             strict.check_initial_product()
         strict.apply.assert_not_called()
+
+    def test_stationary_preflight_after_atx_restores_prior_pose(self):
+        prior=self.desired.copy(); prior[0,3]-=.026270246
+        s,live=scene_for(StationaryAnalysisScene,product(prior),self.desired)
+        s.check_initial_product()
+        np.testing.assert_allclose(s.base,prior,atol=1e-12)
+        s.apply.assert_not_called()
+        # AT2 supplies the selected target, independently of the original live pose.
+        with patch.dict(sys.modules,{"moveit_msgs.msg":M(CollisionObject=Obj)}):
+            s.place(self.desired)
+            check_product(live.world.collision_objects[0],V,F,self.desired)
+            s.restore()
+        check_product(live.world.collision_objects[0],V,F,prior)
+        self.assertFalse(s.dirty)
 
     def test_external_change_before_place_fails_closed(self):
         s,live=scene_for(_fast_scene_class(),product(self.original),self.desired)
