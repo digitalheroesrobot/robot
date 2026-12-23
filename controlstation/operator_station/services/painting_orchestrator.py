@@ -29,7 +29,7 @@ class PaintingOrchestrator(QObject):
     SCRIPTS_DIR = WORKSPACE / "openarmx-control" / "scripts"
     SETUP_FILE = WORKSPACE / "install" / "setup.bash"
     IPC_DIR = Path("/tmp/openarmx_operator_station")
-    STOP_TIMEOUT_SECONDS = 3.0
+    STOP_TIMEOUT_SECONDS = 5.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
