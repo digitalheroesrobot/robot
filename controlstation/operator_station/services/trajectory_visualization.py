@@ -15,7 +15,15 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-from ..config import ACTIVE_ROBOTS, CONVEYOR_MAX_X, MEGAPOSE_ENTRY_X
+from ..config import (
+    ACTIVE_ROBOTS,
+    CONVEYOR_MAX_X,
+    INITIAL_PRODUCT_POSITION,
+    INITIAL_PRODUCT_RPY,
+    MEGAPOSE_ENTRY_X,
+    ROBOT_FRAMES,
+    ROBOT_TOPICS,
+)
 
 
 class TrajectoryVisualizationManager(QObject):
@@ -25,17 +33,6 @@ class TrajectoryVisualizationManager(QObject):
     status_changed = Signal(str)
     entry_crossed = Signal(dict)
 
-    # These frames match the existing Robot 1/2/3 CSV visualization launchers.
-    ROBOT_FRAMES = {
-        1: "openarmx_body_link0",
-        2: "openarmx_robot2_body_link0",
-        3: "openarmx_robot3_body_link0",
-    }
-    ROBOT_TOPICS = {
-        1: "/paint_visualization",
-        2: "/robot2/paint_visualization",
-        3: "/robot3/paint_visualization",
-    }
     # Select which robot visualizations are active for the current test.
     PATH_COLORS = (
         (1.0, 0.15, 0.10),
@@ -46,8 +43,6 @@ class TrajectoryVisualizationManager(QObject):
     )
     MESH_SCALE = 0.001
     PRODUCT_TF_FRAME = "operator_station_workpiece"
-    INITIAL_PRODUCT_POSITION = (0.590, 0.005, 1.200)
-    INITIAL_PRODUCT_RPY = (126.2, 17.0, 107.0)
 
     def __init__(self, parent=None):
         super().__init__(parent)
