@@ -198,6 +198,19 @@ class PaintingOrchestrator(QObject):
 
 
     def reset(self):
+        if self._state == "PAUSE_FAILED":
+            moving_controllers = [
+                robot for robot, current in self._current.items()
+                if current is not None and current["process"].poll() is None
+            ]
+            if moving_controllers:
+                self._set_state(
+                    "PAUSE_FAILED",
+                    f"RESET blocked because controller process(es) {tuple(moving_controllers)} "
+                    "are still active after an unconfirmed PAUSE. Verify physical standstill "
+                    "and stop motion before requesting HOME.",
+                )
+                return False
         if self._state not in ("STOPPED", "PAUSED", "PAUSE_FAILED", "RESET_FAILED"):
             self.state_changed.emit(
                 "FAILED", f"RESET is available only after STOP has completed; current state={self._state}."
@@ -224,7 +237,7 @@ class PaintingOrchestrator(QObject):
 
         self._reset_processes.clear()
         self._reset_launch_failures = []
-        if self._state == "PAUSED":
+        if self._state in ("PAUSED", "PAUSE_FAILED"):
             for robot, current in self._current.items():
                 if current is None:
                     continue
