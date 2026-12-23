@@ -129,6 +129,12 @@ class PaintingOrchestrator(QObject):
             process = current["process"]
 
             if retrying:
+                try:
+                    current["stop_failed_file"].unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    self._write_log("ROBOT_STOP_FAILURE_MARKER_CLEAR_FAILED", f"robot={robot}: {error}")
                 if process.poll() is not None:
                     self._write_log(
                         "ROBOT_STOP_RETRY_UNAVAILABLE",
@@ -147,7 +153,7 @@ class PaintingOrchestrator(QObject):
                     self._write_log("ROBOT_STOP_RETRY_FAILED", f"robot={robot}: {error}")
                 continue
 
-            for marker in (current["stop_ack_file"], current["stop_retry_file"]):
+            for marker in (current["stop_ack_file"], current["stop_failed_file"], current["stop_retry_file"]):
                 try:
                     marker.unlink()
                 except FileNotFoundError:
@@ -341,9 +347,10 @@ class PaintingOrchestrator(QObject):
         ready_file = self.IPC_DIR / f"{task_id}.ready"
         trigger_file = self.IPC_DIR / f"{task_id}.trigger"
         stop_ack_file = self.IPC_DIR / f"{task_id}.stop_ack"
+        stop_failed_file = self.IPC_DIR / f"{task_id}.stop_failed"
         stop_retry_file = self.IPC_DIR / f"{task_id}.stop_retry"
         phase_file = self.IPC_DIR / f"{task_id}.phase"
-        for path in (ready_file, trigger_file, stop_ack_file, stop_retry_file, phase_file):
+        for path in (ready_file, trigger_file, stop_ack_file, stop_failed_file, stop_retry_file, phase_file):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -361,6 +368,7 @@ class PaintingOrchestrator(QObject):
             f"--ready-file {shlex.quote(str(ready_file))} "
             f"--trigger-file {shlex.quote(str(trigger_file))} "
             f"--stop-ack-file {shlex.quote(str(stop_ack_file))} "
+            f"--stop-failed-file {shlex.quote(str(stop_failed_file))} "
             f"--stop-retry-file {shlex.quote(str(stop_retry_file))} "
             f"--phase-file {shlex.quote(str(phase_file))}"
         )
@@ -385,7 +393,8 @@ class PaintingOrchestrator(QObject):
         self._current[robot] = {
             "task": task, "process": process, "log": log,
             "ready_file": ready_file, "trigger_file": trigger_file,
-            "stop_ack_file": stop_ack_file, "stop_retry_file": stop_retry_file,
+            "stop_ack_file": stop_ack_file, "stop_failed_file": stop_failed_file,
+            "stop_retry_file": stop_retry_file,
             "phase_file": phase_file,
             "triggered": False, "log_path": log_path,
         }
@@ -412,7 +421,7 @@ class PaintingOrchestrator(QObject):
     def _cleanup_task_files(self, current):
         for path in (
             current["ready_file"], current["trigger_file"],
-            current["stop_ack_file"], current["stop_retry_file"],
+            current["stop_ack_file"], current["stop_failed_file"], current["stop_retry_file"],
             current["phase_file"],
         ):
             try:
@@ -421,12 +430,22 @@ class PaintingOrchestrator(QObject):
                 pass
 
     def _poll_stop(self):
+        reported_failures = []
         for robot, current in self._current.items():
             if current is None:
                 continue
 
             verified = self._stop_was_verified(current)
             return_code = current["process"].poll()
+            failure_marker = self._read_marker(current["stop_failed_file"])
+            if failure_marker and not verified:
+                reported_failures.append(robot)
+                if current.get("stop_failure_logged") != failure_marker:
+                    self._write_log(
+                        "ROBOT_STOP_FAILED_REPORTED",
+                        f"robot={robot} pid={current['process'].pid}; controller reported STOP failure immediately.",
+                    )
+                    current["stop_failure_logged"] = failure_marker
 
             # The acknowledgement is written before the controller exits.
             # Never discard the process record until both conditions are met.
@@ -461,8 +480,16 @@ class PaintingOrchestrator(QObject):
                     current["exit_unverified_logged"] = True
                 if robot not in self._stop_unverified_robots:
                     self._stop_unverified_robots.append(robot)
+                reported_failures.append(robot)
 
         if any(current is not None for current in self._current.values()):
+            if reported_failures and self._state == "STOPPING":
+                failed_robots = tuple(sorted(set(reported_failures)))
+                self._set_state(
+                    "STOP_FAILED",
+                    f"Controller reported STOP failure for robot(s) {failed_robots}. "
+                    "Retry STOP now; controller processes remain alive where possible.",
+                )
             if (
                 self._state == "STOPPING"
                 and self._stop_started_at is not None
