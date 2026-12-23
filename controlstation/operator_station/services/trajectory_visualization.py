@@ -105,7 +105,7 @@ class TrajectoryVisualizationManager(QObject):
             )
             publishers = {
                 robot: node.create_publisher(
-                    MarkerArray, self.ROBOT_TOPICS[robot], qos
+                    MarkerArray, ROBOT_TOPICS[robot], qos
                 )
                 for robot in ACTIVE_ROBOTS
             }
@@ -162,8 +162,8 @@ class TrajectoryVisualizationManager(QObject):
             with self._lock:
                 self._selected_product_name = name
                 self._product_pose = (
-                    self.INITIAL_PRODUCT_POSITION,
-                    self._quaternion_from_rpy(*self.INITIAL_PRODUCT_RPY),
+                    INITIAL_PRODUCT_POSITION,
+                    self._quaternion_from_rpy(*INITIAL_PRODUCT_RPY),
                 )
                 self._last_megapose_sample_by_object.clear()
                 self._conveyor_motion_active = False
@@ -327,11 +327,11 @@ class TrajectoryVisualizationManager(QObject):
         with self._lock:
             if self._product_marker is None:
                 return False
-            quaternion = self._quaternion_from_rpy(*self.INITIAL_PRODUCT_RPY)
-            self._product_pose = (self.INITIAL_PRODUCT_POSITION, quaternion)
-            self._conveyor_motion_x = self.INITIAL_PRODUCT_POSITION[0]
-            self._conveyor_motion_y = self.INITIAL_PRODUCT_POSITION[1]
-            self._conveyor_motion_z = self.INITIAL_PRODUCT_POSITION[2]
+            quaternion = self._quaternion_from_rpy(*INITIAL_PRODUCT_RPY)
+            self._product_pose = (INITIAL_PRODUCT_POSITION, quaternion)
+            self._conveyor_motion_x = INITIAL_PRODUCT_POSITION[0]
+            self._conveyor_motion_y = INITIAL_PRODUCT_POSITION[1]
+            self._conveyor_motion_z = INITIAL_PRODUCT_POSITION[2]
             self._conveyor_motion_quaternion = quaternion
             self._conveyor_velocity_x = None
             self._conveyor_motion_last_time = None
@@ -446,7 +446,7 @@ class TrajectoryVisualizationManager(QObject):
             grouped.setdefault(point["group_id"], []).append(point)
 
         markers = []
-        frame_id = self.ROBOT_FRAMES[robot]
+        frame_id = ROBOT_FRAMES[robot]
         for group_index, (group_id, group_points) in enumerate(grouped.items()):
             red, green, blue = self.PATH_COLORS[group_index % len(self.PATH_COLORS)]
             namespace = f"operator_station_robot{robot}_{group_index}"
