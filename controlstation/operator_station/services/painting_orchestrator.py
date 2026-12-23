@@ -46,6 +46,7 @@ class PaintingOrchestrator(QObject):
         self._entry_crossing_count = 0
         self._fully_painted_count = 0
         self._fully_painted_objects = set()
+        self._last_object_speed_mm_s = None
         self._queues = {robot: deque() for robot in ACTIVE_ROBOTS}
         self._current = {robot: None for robot in ACTIVE_ROBOTS}
         self._reset_processes = {}
@@ -104,6 +105,7 @@ class PaintingOrchestrator(QObject):
         self._entry_crossing_count = 0
         self._fully_painted_count = 0
         self._fully_painted_objects.clear()
+        self._last_object_speed_mm_s = None
         self._sequence = 0
         self._emit_metrics(None)
         self._stop_unverified_robots.clear()
@@ -431,8 +433,9 @@ class PaintingOrchestrator(QObject):
             self._start_next(robot)
 
     def _emit_metrics(self, object_speed_mm_s=None):
+        self._last_object_speed_mm_s = object_speed_mm_s
         self.metrics_changed.emit({
-            "object_speed_mm_s": object_speed_mm_s,
+            "object_speed_mm_s": self._last_object_speed_mm_s,
             "entry_count": self._entry_crossing_count,
             "fully_painted_count": self._fully_painted_count,
         })
@@ -462,7 +465,7 @@ class PaintingOrchestrator(QObject):
                 "OBJECT_FULLY_PAINTED",
                 f"object_id={object_id} completed_robots={tuple(sorted(completed))}",
             )
-            self._emit_metrics(None)
+            self._emit_metrics(self._last_object_speed_mm_s)
 
     def _start_next(self, robot):
         if self._state != "RUNNING" or self._current[robot] is not None or not self._queues[robot]:
@@ -688,6 +691,7 @@ class PaintingOrchestrator(QObject):
             self._entry_crossing_count = 0
             self._fully_painted_count = 0
             self._fully_painted_objects.clear()
+            self._last_object_speed_mm_s = None
             self._emit_metrics(None)
             self._pause_started_at = None
             self._pause_wait_started_at = None
