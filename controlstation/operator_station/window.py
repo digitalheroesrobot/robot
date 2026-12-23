@@ -339,14 +339,14 @@ class OperatorHMI(QMainWindow):
         data_rows.addWidget(time_tile)
 
         paint_tile = QFrame()
-        paint_tile.setObjectName("MetricTile")
-        paint_tile.setFixedHeight(108)
+        paint_tile.setObjectName("PaintingSpeedTile")
+        paint_tile.setFixedHeight(120)
         paint_tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         paint_layout = QVBoxLayout(paint_tile)
-        paint_layout.setContentsMargins(10, 4, 10, 4)
-        paint_layout.setSpacing(2)
+        paint_layout.setContentsMargins(9, 3, 9, 3)
+        paint_layout.setSpacing(1)
         paint_title = QLabel("PAINTING SPEED")
-        paint_title.setObjectName("MetricName")
+        paint_title.setObjectName("PaintingSpeedTitle")
         paint_layout.addWidget(paint_title)
         paint_values = QHBoxLayout()
         paint_values.setContentsMargins(0, 0, 0, 0)
@@ -358,18 +358,19 @@ class OperatorHMI(QMainWindow):
             robot_column.setSpacing(0)
             robot_name = QLabel(f"ROBOT {robot}")
             robot_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            robot_name.setStyleSheet("color:#AFC2CD;font-size:10px;font-weight:800;letter-spacing:0.8px;")
+            robot_name.setStyleSheet("color:#B7D0D9;font-size:10px;font-weight:800;letter-spacing:0.7px;")
             speed = QLCDNumber()
-            speed.setObjectName("MetricValue")
+            speed.setObjectName("PaintingSpeedDigits")
             speed.setDigitCount(5)
             speed.setSegmentStyle(QLCDNumber.SegmentStyle.Flat)
             speed.setFrameShape(QFrame.Shape.NoFrame)
-            speed.setFixedHeight(34)
-            speed.setStyleSheet("background:transparent; border:0;")
+            speed.setMinimumHeight(52)
+            speed.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            speed.setStyleSheet("background:transparent; border:0; color:#83E9F4;")
             speed.display("--.-")
             unit = QLabel("mm/s")
             unit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            unit.setStyleSheet("color:#A4BAC4;font-size:10px;font-weight:700;letter-spacing:0.6px;")
+            unit.setStyleSheet("color:#91B8C4;font-size:10px;font-weight:700;letter-spacing:0.5px;")
             robot_column.addWidget(robot_name)
             robot_column.addWidget(speed)
             robot_column.addWidget(unit)
@@ -436,7 +437,7 @@ class OperatorHMI(QMainWindow):
             return
         speed_value = float(speed_mm_s)
         if abs(speed_value) < 1000.0:
-            display_value = f"{speed_value:05.1f}"
+            display_value = f"{speed_value:.1f}"
         elif abs(speed_value) < 100000.0:
             display_value = f"{speed_value:.0f}"
         else:
