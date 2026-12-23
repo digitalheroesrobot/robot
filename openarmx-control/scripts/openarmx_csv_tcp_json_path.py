@@ -1213,7 +1213,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         last_ack_error_log = 0.0
         ack_written = False
         retry_file = self.stop_retry_file
-        initial_deadline = time.monotonic() + (5.0 if stop_published else 0.0)
+        initial_deadline = time.monotonic() + (2.0 if stop_published else 0.0)
         failure_reported = False
 
         # Keep this controller alive until the parent receives a durable STOP ACK.
@@ -1261,13 +1261,13 @@ class OpenArmXCSVTcpJsonPath(Node):
                             f'{label}: could not clear STOP failure marker: {error}'
                         )
                 stop_published = publish_stop_event()
-                initial_deadline = time.monotonic() + (5.0 if stop_published else 0.0)
+                initial_deadline = time.monotonic() + (2.0 if stop_published else 0.0)
                 failure_reported = False
 
             if time.monotonic() >= initial_deadline and not failure_reported:
                 failure_reported = True
                 failure_message = (
-                    f'{label}: MoveIt did not confirm STOP within 5.0s '
+                    f'{label}: MoveIt did not confirm STOP within 2.0s '
                     'after the stop request.'
                 )
                 self.get_logger().error(failure_message)
