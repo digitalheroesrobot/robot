@@ -482,18 +482,16 @@ class OperatorHMI(QMainWindow):
         state = self._operation_state
 
         self.start_button.setEnabled(environment_ready and state == "READY")
-        self.stop_button.setEnabled(state in ("RUNNING", "STOP_FAILED"))
-        self.reset_button.setEnabled(state in ("STOPPED", "RESET_FAILED"))
+        self.stop_button.setEnabled(state in ("RUNNING", "PAUSING", "PAUSED"))
+        self.reset_button.setEnabled(state in ("PAUSED", "RESET_FAILED", "STOPPED"))
 
         self.start_button.setText("START")
-        if state == "STOPPING":
-            self.stop_button.setText("STOPPING...")
-        elif state == "STOPPED":
-            self.stop_button.setText("STOPPED")
-        elif state == "STOP_FAILED":
-            self.stop_button.setText("RETRY STOP")
+        if state == "PAUSING":
+            self.stop_button.setText("PAUSING...")
+        elif state == "PAUSED":
+            self.stop_button.setText("RESUME")
         else:
-            self.stop_button.setText("STOP")
+            self.stop_button.setText("PAUSE")
         if state == "RESETTING":
             self.reset_button.setText("RESETTING...")
         elif state == "RESET_FAILED":
@@ -511,22 +509,24 @@ class OperatorHMI(QMainWindow):
             start_reason = "Ready to start painting."
         self.start_button.setToolTip(start_reason)
         self.stop_button.setToolTip(
-            "Retry the controlled stop and wait for MoveIt STOP acknowledgement."
-            if state == "STOP_FAILED"
-            else "Request a controlled stop of active robot motion."
+            "Resume the saved integrated trajectory from the nearest waypoint."
+            if state == "PAUSED"
+            else "Wait until all active robots confirm their stopped positions."
+            if state == "PAUSING"
+            else "Pause active robot motion and preserve all queued work."
             if state == "RUNNING"
-            else "STOP is available only while START is active."
+            else "PAUSE is available only while painting is active."
         )
         self.reset_button.setToolTip(
-            "Return all active robots to HOME." if state in ("STOPPED", "RESET_FAILED")
-            else "RESET is available only after STOP has completed."
+            "Return all active robots to HOME, then clear the saved task state." if state in ("PAUSED", "STOPPED", "RESET_FAILED")
+            else "RESET is available after all robots are paused."
         )
 
     def set_operation_state(self, state, message=""):
         normalized = str(state).upper()
         if normalized in (
-            "READY", "RUNNING", "STOPPING", "STOPPED",
-            "STOP_FAILED", "RESETTING", "RESET_FAILED",
+            "READY", "RUNNING", "PAUSING", "PAUSED", "PAUSE_FAILED",
+            "STOPPING", "STOPPED", "STOP_FAILED", "RESETTING", "RESET_FAILED",
         ):
             self._operation_state = normalized
         self._refresh_start_enabled()
