@@ -404,7 +404,7 @@ class OperatorHMI(QMainWindow):
             robot_name.setStyleSheet("color:#B7D0D9;font-size:10px;font-weight:800;letter-spacing:0.7px;")
             speed = QLCDNumber()
             speed.setObjectName("PaintingSpeedDigits")
-            speed.setDigitCount(4)
+            speed.setDigitCount(3)
             speed.setSmallDecimalPoint(True)
             speed.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
             speed.setFrameShape(QFrame.Shape.NoFrame)
@@ -482,14 +482,21 @@ class OperatorHMI(QMainWindow):
         if label is None:
             return
         if speed_mm_s is None:
+            label.setDigitCount(3)
             label.display("--.-")
             return
         speed_value = float(speed_mm_s)
-        if abs(speed_value) < 1000.0:
+        if abs(speed_value) < 100.0:
+            label.setDigitCount(3)
+            display_value = f"{speed_value:.1f}"
+        elif abs(speed_value) < 1000.0:
+            label.setDigitCount(4)
             display_value = f"{speed_value:.1f}"
         elif abs(speed_value) < 100000.0:
+            label.setDigitCount(5)
             display_value = f"{speed_value:.0f}"
         else:
+            label.setDigitCount(3)
             display_value = "OVR"
         label.display(display_value)
 
