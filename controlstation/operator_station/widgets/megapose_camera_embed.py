@@ -82,6 +82,17 @@ class MegaPoseCameraWidget(QWidget):
     def is_running(self):
         return self._process is not None and self._process.poll() is None
 
+    def _write_history(self, message):
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{timestamp}] {message}\\n"
+        try:
+            with self.LOG_PATH.open("a", encoding="utf-8") as stream:
+                stream.write(line)
+                stream.flush()
+        except OSError:
+            pass
+        self.log_output.emit(line)
+
     def _center_retry_button(self):
         self.retry_button.move(
             (self.width() - self.retry_button.width()) // 2,
@@ -89,6 +100,7 @@ class MegaPoseCameraWidget(QWidget):
         )
 
     def _retry_camera(self):
+        self._write_history("RETRY BUTTON PRESSED; attempting camera and MegaPose restart.")
         self.retry_button.hide()
         self._message = "STARTING REALSENSE AND MEGAPOSE..."
         self._pixmap = QPixmap()
@@ -139,8 +151,19 @@ class MegaPoseCameraWidget(QWidget):
                 pass
 
     def start(self):
-        if self.is_running or not self.isVisible() or self.width() <= 100 or self.height() <= 60:
+        if self.is_running:
+            self._write_history("START SKIPPED: MegaPose process is already running.")
             return
+        if not self.isVisible() or self.width() <= 100 or self.height() <= 60:
+            self._write_history(
+                f"START DEFERRED: widget not ready (visible={self.isVisible()}, "
+                f"size={self.width()}x{self.height()})."
+            )
+            return
+        self._write_history(
+            f"START REQUESTED: camera_root={self.camera_root}, "
+            f"python={os.environ.get('OPENARMX_MEGAPOSE_PYTHON', 'default')}"
+        )
         script = self.camera_root / "megapose_realsense_integrated.py"
         if not script.is_file():
             self._fail("MegaPose entry point not found: " + str(script))
@@ -243,10 +266,16 @@ class MegaPoseCameraWidget(QWidget):
                         self._message = ""
                     if not self._announced:
                         self._announced = True
+                        self._write_history(
+                            f"FIRST CAMERA FRAME DISPLAYED: {image.width()}x{image.height()}."
+                        )
                         self.embedded.emit()
                     self.update()
         except FileNotFoundError:
-            pass
+            if self.is_running and not self._announced:
+                pass
+        except OSError as exc:
+            self._write_history("FRAME READ ERROR: " + str(exc))
         try:
             pose_stat = self.POSE_PATH.stat()
             if pose_stat.st_mtime_ns != self._pose_mtime:
@@ -328,12 +357,18 @@ class MegaPoseCameraWidget(QWidget):
             self._health.stop()
             return
         if process.poll() is not None:
+            exit_code = process.returncode
             self.last_stop_was_unexpected = not self._stop_requested
             self.last_stop_was_camera_disconnect = self._detect_camera_disconnect()
+            self._write_history(
+                f"MEGAPOSE PROCESS EXITED: exit_code={exit_code}; "
+                f"unexpected={self.last_stop_was_unexpected}; "
+                f"camera_disconnect_signature={self.last_stop_was_camera_disconnect}."
+            )
             self._finish_stop()
             self._message = ""
             self._pixmap = QPixmap()
-            if self.last_stop_was_camera_disconnect:
+            if self.last_stop_was_unexpected:
                 self.retry_button.show()
                 self.retry_button.raise_()
                 self._center_retry_button()
@@ -379,9 +414,12 @@ class MegaPoseCameraWidget(QWidget):
         return any(error in recent_log for error in camera_errors)
 
     def _fail(self, message):
+        self._write_history("STARTUP / CAMERA ERROR: " + str(message))
         self._message = ""
         self._pixmap = QPixmap()
-        self.retry_button.hide()
+        self.retry_button.show()
+        self.retry_button.raise_()
+        self._center_retry_button()
         self.update()
         self.failed.emit(message)
 
