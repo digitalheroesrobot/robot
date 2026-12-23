@@ -911,7 +911,8 @@ class OpenArmXCSVTcpJsonPath(Node):
                     self._set_point_time(point,elapsed+local)
                     combined.joint_trajectory.points.append(point)
                     self._remaining_point_metadata.append({
-                        'kind':'group','group_id':group_id,'local_index':local_index,\n                        'absolute_index':len(self._remaining_point_metadata),\n                        'absolute_index':len(self._remaining_point_metadata),
+'kind':'group','group_id':group_id,'local_index':local_index,
+                        'absolute_index':len(self._remaining_point_metadata),
                     })
             else:
                 current=combined.joint_trajectory.points[-1].positions
@@ -923,7 +924,8 @@ class OpenArmXCSVTcpJsonPath(Node):
                     self._set_point_time(point,elapsed+local)
                     combined.joint_trajectory.points.append(point)
                     self._remaining_point_metadata.append({
-                        'kind':'group','group_id':group_id,'local_index':local_index,
+'kind':'group','group_id':group_id,'local_index':local_index,
+                        'absolute_index':len(self._remaining_point_metadata),
                     })
             elapsed+=self._trajectory_duration(group_trajectory)
             if index<len(group_items)-1:
@@ -938,8 +940,9 @@ class OpenArmXCSVTcpJsonPath(Node):
                     self._set_point_time(point,elapsed+local)
                     combined.joint_trajectory.points.append(point)
                     self._remaining_point_metadata.append({
-                        'kind':'transition','from_group':group_id,
-                        'to_group':transitions[index]['to_group'],'local_index':local_index,\n                        'absolute_index':len(self._remaining_point_metadata),
+'kind':'transition','from_group':group_id,
+                        'to_group':transitions[index]['to_group'],'local_index':local_index,
+                        'absolute_index':len(self._remaining_point_metadata),
                     })
                 elapsed+=self._trajectory_duration(transition)
         if len(combined.joint_trajectory.points)<2:
