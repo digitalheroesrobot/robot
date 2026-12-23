@@ -1877,6 +1877,9 @@ class OpenArmXCSVTcpJsonPath(Node):
             'PLAN_COMPLETED',
             'Initial approach and one integrated Remaining trajectory are ready.'
         )
+        if self.pause_file and os.path.isfile(self.pause_file):
+            if not self._wait_for_resume('Before initial approach'):
+                return False
         self._write_control_phase(
             'APPROACH_EXECUTING'
             if self._planned_approach_trajectory is not None
