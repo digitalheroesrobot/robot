@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import copy
 import csv
 import json
 import math
@@ -56,6 +57,9 @@ class OpenArmXCSVTcpJsonPath(Node):
         stop_failed_file=None,
         stop_retry_file=None,
         phase_file=None,
+        pause_file=None,
+        resume_file=None,
+        pause_ack_file=None,
         collision_checking=True,
         require_complete_preflight=False,
     ):
@@ -84,6 +88,9 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.stop_failed_file = os.path.expanduser(stop_failed_file) if stop_failed_file else None
         self.stop_retry_file = os.path.expanduser(stop_retry_file) if stop_retry_file else None
         self.phase_file = os.path.expanduser(phase_file) if phase_file else None
+        self.pause_file = os.path.expanduser(pause_file) if pause_file else None
+        self.resume_file = os.path.expanduser(resume_file) if resume_file else None
+        self.pause_ack_file = os.path.expanduser(pause_ack_file) if pause_ack_file else None
         # Legacy GUI constructor arguments remain accepted for call compatibility.
         if not collision_checking:
             raise ValueError(
@@ -1185,6 +1192,129 @@ class OpenArmXCSVTcpJsonPath(Node):
         except OSError as error:
             self.get_logger().error(f'Could not write control phase {phase}: {error}')
 
+    def _write_pause_ack(self, message):
+        if not self.pause_ack_file:
+            return
+        try:
+            parent = os.path.dirname(self.pause_ack_file)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            temporary = self.pause_ack_file + '.tmp'
+            with open(temporary, 'w', encoding='utf-8') as stream:
+                stream.write(str(message) + '\\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.pause_ack_file)
+        except OSError as error:
+            self.get_logger().error(f'Could not write PAUSE acknowledgement: {error}')
+
+    def _wait_for_resume(self, label):
+        self._write_pause_ack('PAUSED')
+        self._write_control_phase('PAUSED')
+        self._emit_status('PAUSED', f'{label}: motion stopped; waiting for RESUME.')
+        self.get_logger().warning(f'{label}: paused; waiting for RESUME command.')
+        while rclpy.ok():
+            if self.resume_file and os.path.isfile(self.resume_file):
+                try:
+                    os.unlink(self.resume_file)
+                except OSError:
+                    pass
+                for marker in (self.pause_file, self.pause_ack_file):
+                    if marker:
+                        try:
+                            os.unlink(marker)
+                        except OSError:
+                            pass
+                self._emit_status('RESUMING', f'{label}: RESUME received.')
+                return True
+            time.sleep(0.05)
+        return False
+
+    def _resume_remaining_trajectory(self, trajectory, label):
+        measured = self.build_measured_start_state()
+        points = trajectory.joint_trajectory.points
+        names = list(trajectory.joint_trajectory.joint_names)
+        if measured is None or not points or names != self.expected_joint_names:
+            self.get_logger().error(
+                f'{label}: cannot identify resume waypoint; fresh seven-joint state or trajectory is unavailable.'
+            )
+            self._emit_status('RESUME_FAILED', 'Fresh joint state or integrated trajectory is unavailable.')
+            return False
+
+        actual = list(measured.joint_state.position)
+        nearest_index = min(
+            range(len(points)),
+            key=lambda index: sum(
+                (actual[j] - float(points[index].positions[j])) ** 2
+                for j in range(7)
+            ),
+        )
+        nearest = points[nearest_index]
+        for joint_index, joint_name in enumerate(self.expected_joint_names):
+            trajectory_position = float(nearest.positions[joint_index])
+            error = abs(actual[joint_index] - trajectory_position)
+            if error > 0.01:
+                self.get_logger().warning(
+                    f'RESUME waypoint deviation: {joint_name}: '
+                    f'actual={actual[joint_index]:.6f}, '
+                    f'trajectory={trajectory_position:.6f}, '
+                    f'error={error:.6f} rad, limit=0.010000 rad. '
+                    'Continuing from the nearest trajectory waypoint.'
+                )
+
+        remaining = RobotTrajectory()
+        remaining.joint_trajectory.joint_names = list(names)
+        remaining.joint_trajectory.header = copy.deepcopy(
+            trajectory.joint_trajectory.header
+        )
+        remaining.joint_trajectory.points = copy.deepcopy(points[nearest_index:])
+        first_time = (
+            remaining.joint_trajectory.points[0].time_from_start.sec
+            + remaining.joint_trajectory.points[0].time_from_start.nanosec * 1e-9
+        )
+        for point in remaining.joint_trajectory.points:
+            point_time = (
+                point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
+            )
+            self._set_point_time(point, max(0.0, point_time - first_time))
+
+        self.get_logger().info(
+            f'RESUME continues integrated trajectory from waypoint '
+            f'{nearest_index}/{len(points) - 1}; remaining points='
+            f'{len(remaining.joint_trajectory.points)}.'
+        )
+        self._emit_status(
+            'RESUME_WAYPOINT_SELECTED',
+            f'Resuming from waypoint {nearest_index} of {len(points) - 1}.'
+        )
+        if not self._wait_for_resume(label):
+            return False
+        self._write_control_phase('PAINT_EXECUTING')
+        return self.execute_trajectory(
+            remaining, f'{label} resumed from waypoint {nearest_index}', retime=False
+        )
+
+    def _stop_for_pause(self, label, result_future):
+        self.get_logger().warning(
+            f'{label}: PAUSE requested; stopping the active MoveIt trajectory.'
+        )
+        if self.execution_event_pub.get_subscription_count() < 1:
+            self.get_logger().error(
+                f'{label}: no /trajectory_execution_event subscriber; PAUSE cannot be confirmed.'
+            )
+            self._emit_status('PAUSE_FAILED', 'MoveIt stop-event subscriber unavailable.')
+            return False
+        self.execution_event_pub.publish(String(data='stop'))
+        deadline = time.monotonic() + 8.0
+        while rclpy.ok() and not result_future.done() and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.05)
+        if not result_future.done():
+            self.get_logger().error(f'{label}: MoveIt did not reach a terminal state after PAUSE.')
+            self._emit_status('PAUSE_FAILED', 'MoveIt stop was not confirmed.')
+            return False
+        self._emit_status('PAUSE_STOP_CONFIRMED', f'{label}: MoveIt reported a terminal state.')
+        return True
+
     def _cancel_execution_goal(self, goal_handle, result_future, label):
         cancel_started = time.monotonic()
         self.get_logger().warning(
@@ -1414,14 +1544,23 @@ class OpenArmXCSVTcpJsonPath(Node):
             return False
 
         result_future = goal_handle.get_result_async()
-        try:
-            rclpy.spin_until_future_complete(
-                self, result_future, timeout_sec=180.0
-            )
-        except KeyboardInterrupt:
-            return self._cancel_execution_goal(
-                goal_handle, result_future, label
-            )
+        execution_deadline = time.monotonic() + 180.0
+        pause_requested = False
+        while rclpy.ok() and not result_future.done() and time.monotonic() < execution_deadline:
+            if self.pause_file and os.path.isfile(self.pause_file):
+                pause_requested = True
+                break
+            try:
+                rclpy.spin_once(self, timeout_sec=0.05)
+            except KeyboardInterrupt:
+                return self._cancel_execution_goal(
+                    goal_handle, result_future, label
+                )
+
+        if pause_requested:
+            if not self._stop_for_pause(label, result_future):
+                return False
+            return self._resume_remaining_trajectory(trajectory, label)
 
         if not result_future.done():
             self._emit_status(
@@ -1663,6 +1802,10 @@ class OpenArmXCSVTcpJsonPath(Node):
             f'Initial approach completed. Waiting for paint trigger file: {self.trigger_file}'
         )
         while rclpy.ok() and not os.path.isfile(self.trigger_file):
+            if self.pause_file and os.path.isfile(self.pause_file):
+                if not self._wait_for_resume('Waiting for paint trigger'):
+                    return False
+                self._write_control_phase('WAITING_FOR_TRIGGER')
             time.sleep(0.05)
 
         if not rclpy.ok():
@@ -1762,6 +1905,9 @@ def main(args=None):
     parser.add_argument('--stop-failed-file', default=None)
     parser.add_argument('--stop-retry-file', default=None)
     parser.add_argument('--phase-file', default=None)
+    parser.add_argument('--pause-file', default=None)
+    parser.add_argument('--resume-file', default=None)
+    parser.add_argument('--pause-ack-file', default=None)
     options, ros_args = parser.parse_known_args(args)
 
     if not 0.0 < options.velocity_scale <= 1.0:
@@ -1785,6 +1931,9 @@ def main(args=None):
             stop_failed_file=options.stop_failed_file,
             stop_retry_file=options.stop_retry_file,
             phase_file=options.phase_file,
+            pause_file=options.pause_file,
+            resume_file=options.resume_file,
+            pause_ack_file=options.pause_ack_file,
             collision_checking=True,
         )
         return 0 if node.run() else 1
