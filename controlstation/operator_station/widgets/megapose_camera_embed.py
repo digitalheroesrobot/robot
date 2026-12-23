@@ -45,7 +45,7 @@ class MegaPoseCameraWidget(QWidget):
         self._drag_end = None
         self._pending_bbox = None
         self._selection_active = False
-        self._message = "Press SPACE to select the target."
+        self._message = ""
         self._poll = QTimer(self)
         self._poll.setInterval(33)
         self._poll.timeout.connect(self._poll_frame)
@@ -422,10 +422,6 @@ class MegaPoseCameraWidget(QWidget):
             if self._drag_start is not None and self._drag_end is not None:
                 painter.setPen(QPen(Qt.GlobalColor.green, 2))
                 painter.drawRect(QRect(self._drag_start, self._drag_end).normalized())
-        else:
-            painter.setPen(Qt.GlobalColor.cyan)
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
-                             self._message or "WAITING FOR CAMERA FRAME...")
 
     def _image_rect(self):
         if self._pixmap.isNull():
