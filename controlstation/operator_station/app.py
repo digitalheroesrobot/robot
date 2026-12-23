@@ -54,7 +54,9 @@ def main():
         #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
         #StartButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
+        #StopButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
+        #ResetButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
         #DialogTitle { color:#55E6D2; font-size:24px; font-weight:700; }
         #Muted { color:#8199A5; }
