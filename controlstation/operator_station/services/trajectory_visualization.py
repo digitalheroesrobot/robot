@@ -21,6 +21,7 @@ from ..config import (
     INITIAL_PRODUCT_POSITION,
     INITIAL_PRODUCT_RPY,
     MEGAPOSE_ENTRY_X,
+    PAINTING_SPEED_UPDATE_HZ,
     ROBOT_FRAMES,
     ROBOT_TCP_FRAMES,
     ROBOT_TOPICS,
@@ -137,7 +138,10 @@ class TrajectoryVisualizationManager(QObject):
 
             # TF carries the frequently changing product pose without reloading the STL.
             self._pose_timer = node.create_timer(0.05, self._publish_product_transform)
-            self._speed_timer = node.create_timer(0.05, self._sample_robot_tcp_speeds)
+            speed_update_period = 1.0 / max(float(PAINTING_SPEED_UPDATE_HZ), 0.1)
+            self._speed_timer = node.create_timer(
+                speed_update_period, self._sample_robot_tcp_speeds
+            )
             # RViz may start before robot_state_publisher restores robot-base TF
             # after a REAL/SIMULATION switch. Replay cached markers until it does.
             self._marker_timer = node.create_timer(
