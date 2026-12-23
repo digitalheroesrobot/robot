@@ -108,6 +108,9 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
         current=points[-1]
     timing = None
     internal=section.get("internal_bore",False)
+    hole=not internal and bool(section.get("source_rows")) and all(
+        i in getattr(node,"fixed_x_hole_rows",set()) and i not in getattr(node,"alternative_constraints",{})
+        for i in section["source_rows"])
     maximum_speed=speed*1.05 if internal else None
     surface_distance=bore_surface_distance(section)
     # Check painting before potentially costly transfers.
@@ -146,7 +149,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
             plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                               minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(section["poses"])<=3,spray_off_leads=True,lead_check=check,
-                              fixed_adaptive_speed=_adaptive_enabled(node))
+                              fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole)
             if plan is None:
                 raise PlanRejected("Empty painting segment")
             # Lead candidates are already checked before selection. Other
@@ -405,7 +408,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                               minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(poses)<=3,spray_off_leads=True,
-                                          fixed_adaptive_speed=_adaptive_enabled(node))
+                                          fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole)
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),

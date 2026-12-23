@@ -450,8 +450,79 @@ class SurfaceSpeedModel:
         return p+self.distance*r[:,2],r,jac+self.distance*axis_jac,axis_jac
 
 
+class _ArcLengthJointPath:
+    """Reparameterize an unchanged joint curve by measured FK arclength."""
+    def __init__(self,path,parameter,model):
+        # Dense quadrature samples include every original joint knot. The
+        # inverse is strictly monotone; ordered Cartesian geometry is
+        # independently checked after retiming.
+        counts=[max(12,int(math.ceil((b-a)/.00025))) for a,b in zip(parameter,parameter[1:])]
+        if sum(counts)>20000:
+            raise PlanRejected("TCP arc-length timing exceeds numerical sample budget")
+        grids=[np.linspace(a,b,n+1)[:-1] for a,b,n in zip(parameter,parameter[1:],counts)]
+        t=np.r_[np.concatenate(grids),parameter[-1]]
+        q=path(t); dq=path(t,1)
+        g=np.asarray([np.linalg.norm(model.fk(x)[2]@v) for x,v in zip(q,dq)])
+        if not np.isfinite(g).all() or np.min(g)<1e-4:
+            raise PlanRejected("Cannot invert a stationary TCP arc-length segment")
+        length=np.r_[0.,np.cumsum(.5*(g[1:]+g[:-1])*np.diff(t))]
+        inverse=CubicSpline(length,t,bc_type=((1,1./g[0]),(1,1./g[-1])))
+        # Derivative polynomial must be positive over every interval.
+        if np.any(BPoly.from_power_basis(inverse.derivative()).c<=0.):
+            raise PlanRejected("Nonmonotone TCP arc-length clock")
+        self.path=path
+        self.inverse=inverse
+        self.knots=length[np.searchsorted(t,parameter)]
+        self.length_grid=length
+    def __call__(self,u,nu=0):
+        t=np.clip(self.inverse(u),self.inverse(self.length_grid[0]),self.inverse(self.length_grid[-1]))
+        if nu==0:return self.path(t)
+        d=self.inverse(u,1)[...,None]
+        if nu==1:return self.path(t,1)*d
+        if nu==2:return self.path(t,2)*d**2+self.path(t,1)*self.inverse(u,2)[...,None]
+        raise ValueError("Unsupported arc-length path derivative")
+
+
+def retime_actual_tcp_arc(points,model,velocity,acceleration,*,paint_speed,jerk=None,geometry_check):
+    """Exact-speed numerical alternatives; every candidate passes original checks."""
+    velocity,acceleration=np.asarray(velocity,float),np.asarray(acceleration,float)
+    if any(a.shape!=(7,) or not np.isfinite(a).all() or np.any(a<=0)
+           for a in (velocity,acceleration)):
+        raise PlanRejected("Missing live velocity or acceleration limits")
+    if not math.isfinite(paint_speed) or paint_speed<=0 or not callable(geometry_check):
+        raise PlanRejected("Invalid exact TCP arc-length timing request")
+    if jerk is not None:
+        jerk=np.asarray(jerk,float)
+        if jerk.shape!=(7,) or np.isnan(jerk).any() or np.any(jerk<=0):
+            raise PlanRejected("Invalid live jerk limits")
+    q=clean_positions(points)
+    xyz=np.asarray([model.fk(a)[0] for a in q])
+    s=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
+    if len(q)<2 or np.any(np.diff(s)<1e-8):
+        raise PlanRejected("Degenerate TCP arc-length path")
+    if np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9):
+        raise PlanRejected("TCP arc-length path source knot exceeds position limits")
+    errors=[]
+    for mode,path in (("NATURAL_CUBIC",CubicSpline(s,q,axis=0,bc_type="natural")),
+                      ("BOUNDED_C2",_bounded_joint_path(s,q))):
+        try:
+            if mode=="NATURAL_CUBIC" and _position_violations(BPoly.from_power_basis(path).c,model.lower,model.upper):
+                raise PlanRejected("Joint geometry exceeds position limits")
+            arc=_ArcLengthJointPath(path,s,model)
+            # Include inverse-map knots to avoid crossing a derivative-polynomial
+            # boundary in the controller interpolation; keep exact source knots.
+            candidate=_high_speed_paint_retime(arc,arc.length_grid,model,
+                np.asarray(velocity),np.asarray(acceleration),paint_speed,jerk,"TCP_ARC_"+mode)
+            geometry_check(candidate)
+            return candidate
+        except PlanRejected as exc:
+            errors.append(f"{mode}: {exc}")
+    raise PlanRejected("Actual TCP arc-length retiming rejected: "+"; ".join(errors))
+
+
 def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None, surface_distance_m=None,
-                 minimum_speed=None, geometry_check=None, short_stroke=False, spray_off_leads=False, lead_check=None, fixed_adaptive_speed=False):
+                 minimum_speed=None, geometry_check=None, short_stroke=False, spray_off_leads=False, lead_check=None, fixed_adaptive_speed=False,
+                 actual_tcp_arc=False):
     """Strict legacy path first, then opt-in adaptive timing on identical knots.
 
     geometry_check must check the same reference pose corridor for each candidate.
@@ -470,9 +541,20 @@ def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=Non
     # their original timing policy.
     short_stroke=bool(short_stroke and (minimum_speed is not None or fixed_adaptive_speed))
     try:
-        return retime(points,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk)
+        candidate=retime(points,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk)
+        if actual_tcp_arc and candidate is not None and geometry_check is not None:
+            geometry_check(candidate)
+        return candidate
     except PlanRejected as strict:
         first_error = str(strict)
+        # Manual Hole only: fix actual FK speed on the same joint curve, not
+        # the tolerance. Geometry/limits must be independently rechecked.
+        if actual_tcp_arc and surface_distance_m is None and geometry_check is not None:
+            try:
+                return retime_actual_tcp_arc(points,model,velocity,acceleration,
+                    paint_speed=paint_speed,jerk=jerk,geometry_check=geometry_check)
+            except PlanRejected as exc:
+                first_error+=f"; {exc}"
         if short_stroke:
             try:
                 return _short_stroke_retime(points,model,velocity,acceleration,paint_speed,jerk,geometry_check)
