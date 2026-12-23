@@ -103,38 +103,71 @@ class PaintingOrchestrator(QObject):
         return True
 
     def stop(self):
-        if self._state != "RUNNING":
+        retrying = self._state == "STOP_FAILED"
+        if self._state not in ("RUNNING", "STOP_FAILED"):
             self.state_changed.emit(
                 "FAILED", f"STOP is unavailable while the system state is {self._state}."
             )
             return False
 
-        self._armed = False
-        for queue in self._queues.values():
-            queue.clear()
+        if not retrying:
+            self._armed = False
+            for queue in self._queues.values():
+                queue.clear()
         self._stop_unverified_robots.clear()
         self._stop_started_at = time.monotonic()
         self._set_state(
             "STOPPING",
-            "STOP requested. Cancelling active robot motions and clearing queued tasks.",
+            "Retrying STOP for unverified robots." if retrying
+            else "STOP requested. Cancelling active robot motions and clearing queued tasks.",
         )
 
         for robot, current in self._current.items():
             if current is None:
                 continue
             current["stop_requested"] = True
+            process = current["process"]
+
+            if retrying:
+                if process.poll() is not None:
+                    self._write_log(
+                        "ROBOT_STOP_RETRY_UNAVAILABLE",
+                        f"robot={robot} pid={process.pid} exited before STOP acknowledgement; "
+                        "the controller cannot receive another retry request.",
+                    )
+                    continue
+                try:
+                    current["stop_retry_file"].write_text("RETRY\\n", encoding="utf-8")
+                    self._write_log(
+                        "ROBOT_STOP_RETRY_SENT",
+                        f"robot={robot} pid={process.pid}; requested another MoveIt stop event.",
+                    )
+                except OSError as error:
+                    current["stop_signal_error"] = str(error)
+                    self._write_log("ROBOT_STOP_RETRY_FAILED", f"robot={robot}: {error}")
+                continue
+
+            for marker in (current["stop_ack_file"], current["stop_retry_file"]):
+                try:
+                    marker.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    self._write_log(
+                        "ROBOT_STOP_MARKER_CLEAR_FAILED",
+                        f"robot={robot} path={marker}: {error}",
+                    )
             try:
-                current["stop_ack_file"].unlink()
-            except FileNotFoundError:
-                pass
-            try:
-                os.killpg(current["process"].pid, signal.SIGINT)
+                os.killpg(process.pid, signal.SIGINT)
                 self._write_log(
                     "ROBOT_STOP_SIGNAL_SENT",
-                    f"robot={robot} pid={current['process'].pid}; waiting for MoveIt cancellation.",
+                    f"robot={robot} pid={process.pid}; controller will remain alive until STOP ACK.",
                 )
             except ProcessLookupError:
-                pass
+                self._write_log(
+                    "ROBOT_STOP_PROCESS_ALREADY_EXITED",
+                    f"robot={robot} pid={process.pid}; checking existing STOP acknowledgement.",
+                )
             except OSError as error:
                 current["stop_signal_error"] = str(error)
                 self._write_log("ROBOT_STOP_SIGNAL_FAILED", f"robot={robot}: {error}")
@@ -308,8 +341,9 @@ class PaintingOrchestrator(QObject):
         ready_file = self.IPC_DIR / f"{task_id}.ready"
         trigger_file = self.IPC_DIR / f"{task_id}.trigger"
         stop_ack_file = self.IPC_DIR / f"{task_id}.stop_ack"
+        stop_retry_file = self.IPC_DIR / f"{task_id}.stop_retry"
         phase_file = self.IPC_DIR / f"{task_id}.phase"
-        for path in (ready_file, trigger_file, stop_ack_file, phase_file):
+        for path in (ready_file, trigger_file, stop_ack_file, stop_retry_file, phase_file):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -327,6 +361,7 @@ class PaintingOrchestrator(QObject):
             f"--ready-file {shlex.quote(str(ready_file))} "
             f"--trigger-file {shlex.quote(str(trigger_file))} "
             f"--stop-ack-file {shlex.quote(str(stop_ack_file))} "
+            f"--stop-retry-file {shlex.quote(str(stop_retry_file))} "
             f"--phase-file {shlex.quote(str(phase_file))}"
         )
         log = None
@@ -350,7 +385,8 @@ class PaintingOrchestrator(QObject):
         self._current[robot] = {
             "task": task, "process": process, "log": log,
             "ready_file": ready_file, "trigger_file": trigger_file,
-            "stop_ack_file": stop_ack_file, "phase_file": phase_file,
+            "stop_ack_file": stop_ack_file, "stop_retry_file": stop_retry_file,
+            "phase_file": phase_file,
             "triggered": False, "log_path": log_path,
         }
         self._write_log(
@@ -376,7 +412,8 @@ class PaintingOrchestrator(QObject):
     def _cleanup_task_files(self, current):
         for path in (
             current["ready_file"], current["trigger_file"],
-            current["stop_ack_file"], current["phase_file"],
+            current["stop_ack_file"], current["stop_retry_file"],
+            current["phase_file"],
         ):
             try:
                 path.unlink()
@@ -387,21 +424,43 @@ class PaintingOrchestrator(QObject):
         for robot, current in self._current.items():
             if current is None:
                 continue
-            return_code = current["process"].poll()
-            if return_code is None:
-                continue
+
             verified = self._stop_was_verified(current)
-            current["log"].close()
-            task = current["task"]
-            self._write_log(
-                "ROBOT_STOPPED" if verified else "ROBOT_STOP_UNVERIFIED",
-                f"robot={robot} object_id={task['object_id']} return_code={return_code} "
-                f"phase={self._read_marker(current['phase_file'])!r}",
-            )
-            if not verified:
-                self._stop_unverified_robots.append(robot)
-            self._cleanup_task_files(current)
-            self._current[robot] = None
+            return_code = current["process"].poll()
+
+            # The acknowledgement is written before the controller exits.
+            # Never discard the process record until both conditions are met.
+            if verified:
+                if return_code is None:
+                    continue
+                if not current.get("log_closed"):
+                    current["log"].close()
+                    current["log_closed"] = True
+                task = current["task"]
+                self._write_log(
+                    "ROBOT_STOPPED",
+                    f"robot={robot} object_id={task['object_id']} return_code={return_code} "
+                    f"phase={self._read_marker(current['phase_file'])!r}; STOP ACK confirmed.",
+                )
+                self._cleanup_task_files(current)
+                self._current[robot] = None
+                continue
+
+            if return_code is not None:
+                if not current.get("log_closed"):
+                    current["log"].close()
+                    current["log_closed"] = True
+                if not current.get("exit_unverified_logged"):
+                    task = current["task"]
+                    self._write_log(
+                        "ROBOT_STOP_UNVERIFIED",
+                        f"robot={robot} object_id={task['object_id']} return_code={return_code} "
+                        f"phase={self._read_marker(current['phase_file'])!r}; "
+                        "controller exited without STOP ACK. Retaining task state.",
+                    )
+                    current["exit_unverified_logged"] = True
+                if robot not in self._stop_unverified_robots:
+                    self._stop_unverified_robots.append(robot)
 
         if any(current is not None for current in self._current.values()):
             if (
@@ -411,22 +470,17 @@ class PaintingOrchestrator(QObject):
             ):
                 self._set_state(
                     "STOP_FAILED",
-                    "One or more robot controller processes have not acknowledged STOP within "
-                    f"{self.STOP_TIMEOUT_SECONDS:.0f}s. Do not RESET; verify the physical robot state "
-                    "and use the hardware emergency stop if motion continues.",
+                    "STOP acknowledgement was not confirmed for every active robot. "
+                    "Controller processes are retained where still alive so STOP can be retried. "
+                    "Do not RESET; verify the physical robot state and use the hardware emergency stop if motion continues.",
                 )
             return
-        if self._stop_unverified_robots:
-            self._set_state(
-                "STOP_FAILED",
-                "STOP could not be verified for robot(s): "
-                f"{tuple(sorted(set(self._stop_unverified_robots)))}. Do not RESET or issue motion commands; inspect robot state.",
-            )
-        else:
-            self._set_state(
-                "STOPPED",
-                "All active robot processes have stopped and motion cancellation was verified. RESET is now available.",
-            )
+
+        self._stop_unverified_robots.clear()
+        self._set_state(
+            "STOPPED",
+            "All active robot processes exited after STOP acknowledgement (or before motion began). RESET is now available.",
+        )
         self._timer.stop()
 
     def _poll_reset(self):
