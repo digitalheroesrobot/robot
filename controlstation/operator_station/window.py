@@ -32,7 +32,7 @@ class ViewPane(QFrame):
         bar.addStretch()
         self.expand_button = QPushButton("EXPAND")
         self.expand_button.setObjectName("ExpandButton")
-        self.expand_button.setFixedSize(118, 40)
+        self.expand_button.setFixedSize(142, 40)
         bar.addWidget(self.expand_button)
         layout.addLayout(bar)
 
