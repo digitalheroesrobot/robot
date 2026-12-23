@@ -150,6 +150,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         self._current_group_start_wp = 0
         self._planned_approach_trajectory = None
         self._planned_remaining_trajectory = None
+        self._resume_waypoint_offset = 0
         self._planned_group_waypoints = OrderedDict()
         self._planned_group_trajectories = OrderedDict()
         self._planned_transitions = []
@@ -1259,12 +1260,13 @@ class OpenArmXCSVTcpJsonPath(Node):
             ),
         )
         nearest = points[nearest_index]
+        absolute_waypoint_index = self._resume_waypoint_offset + nearest_index
         for joint_index, joint_name in enumerate(self.expected_joint_names):
             trajectory_position = float(nearest.positions[joint_index])
             error = abs(actual[joint_index] - trajectory_position)
             if error > 0.01:
                 self.get_logger().warning(
-                    f'RESUME waypoint deviation: {joint_name}: '
+                    f'RESUME waypoint deviation at waypoint {absolute_waypoint_index}: {joint_name}: '
                     f'actual={actual[joint_index]:.6f}, '
                     f'trajectory={trajectory_position:.6f}, '
                     f'error={error:.6f} rad, limit=0.010000 rad. '
@@ -1299,13 +1301,14 @@ class OpenArmXCSVTcpJsonPath(Node):
 
         self.get_logger().info(
             f'RESUME continues integrated trajectory from waypoint '
-            f'{nearest_index}/{len(points) - 1}; remaining points='
+            f'{absolute_waypoint_index}; remaining points='
             f'{len(remaining.joint_trajectory.points)}.'
         )
         self._emit_status(
             'RESUME_WAYPOINT_SELECTED',
-            f'Resuming from waypoint {nearest_index} of {len(points) - 1}.'
+            f'Resuming from integrated trajectory waypoint {absolute_waypoint_index}.'
         )
+        self._resume_waypoint_offset = absolute_waypoint_index
         self._write_control_phase('RESUME_EXECUTING')
         return self.execute_trajectory(
             remaining, f'{label} resumed from waypoint {nearest_index}', retime=False
@@ -1912,6 +1915,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         return True
 
     def execute_remaining_trajectory(self, trajectory=None):
+        self._resume_waypoint_offset = 0
         remaining=trajectory if trajectory is not None else self._planned_remaining_trajectory
         if remaining is None:
             self.get_logger().info('Remaining trajectory is empty; no execution is required.')
