@@ -30,6 +30,7 @@ class PaintingOrchestrator(QObject):
     SETUP_FILE = WORKSPACE / "install" / "setup.bash"
     IPC_DIR = Path("/tmp/openarmx_operator_station")
     STOP_TIMEOUT_SECONDS = 5.0
+    PAUSE_TIMEOUT_SECONDS = 10.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -183,6 +184,16 @@ class PaintingOrchestrator(QObject):
             return
         if not pending:
             self._set_state("PAUSED", "All active robots confirmed PAUSE. Queued tasks and integrated trajectories are preserved; RESUME continues from the nearest saved trajectory waypoint.")
+            self._timer.stop()
+        elif (
+            self._pause_started_at is not None
+            and time.monotonic() - self._pause_started_at >= self.PAUSE_TIMEOUT_SECONDS
+        ):
+            self._set_state(
+                "PAUSE_FAILED",
+                f"PAUSE was not confirmed by robot(s) {tuple(pending)} within "
+                f"{self.PAUSE_TIMEOUT_SECONDS:.1f}s. Do not RESUME; verify physical robot standstill.",
+            )
             self._timer.stop()
 
 
