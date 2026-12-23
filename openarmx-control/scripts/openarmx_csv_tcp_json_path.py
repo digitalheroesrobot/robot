@@ -1201,7 +1201,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                 os.makedirs(parent, exist_ok=True)
             temporary = self.pause_ack_file + '.tmp'
             with open(temporary, 'w', encoding='utf-8') as stream:
-                stream.write(str(message) + '\\n')
+                stream.write(str(message) + '\n')
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.pause_ack_file)
@@ -1231,6 +1231,9 @@ class OpenArmXCSVTcpJsonPath(Node):
         return False
 
     def _resume_remaining_trajectory(self, trajectory, label):
+        if not self._wait_for_resume(label):
+            return False
+
         measured = self.build_measured_start_state()
         points = trajectory.joint_trajectory.points
         names = list(trajectory.joint_trajectory.joint_names)
@@ -1287,9 +1290,9 @@ class OpenArmXCSVTcpJsonPath(Node):
             'RESUME_WAYPOINT_SELECTED',
             f'Resuming from waypoint {nearest_index} of {len(points) - 1}.'
         )
-        if not self._wait_for_resume(label):
-            return False
-        self._write_control_phase('PAINT_EXECUTING')
+        self._write_control_phase(
+            'APPROACH_EXECUTING' if label == 'Initial approach' else 'PAINT_EXECUTING'
+        )
         return self.execute_trajectory(
             remaining, f'{label} resumed from waypoint {nearest_index}', retime=False
         )
