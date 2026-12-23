@@ -123,11 +123,11 @@ def main():
         window.set_trajectory_process_state(state, message)
         if state == "RUNNING":
             visualization.resume_product_motion()
-        elif state in ("STOPPING", "STOP_FAILED", "STOPPED"):
+        elif state in ("PAUSING", "PAUSED", "PAUSE_FAILED", "STOPPING", "STOP_FAILED", "STOPPED"):
             visualization.pause_product_motion()
         elif state == "READY":
             visualization.reset_product_pose()
-        if state in ("FAILED", "STOP_FAILED", "RESET_FAILED"):
+        if state in ("FAILED", "PAUSE_FAILED", "STOP_FAILED", "RESET_FAILED"):
             QMessageBox.critical(window, "ROBOT OPERATION REQUIRES ATTENTION", message)
 
     def on_home_process_state(state, message):
