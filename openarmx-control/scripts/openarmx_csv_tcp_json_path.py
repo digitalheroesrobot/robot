@@ -1112,7 +1112,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                     )
                     return False
         finally:
-            self._apply_dynamic_product_collision(time.monotonic())
+            self._remove_dynamic_product_collision()
         self.get_logger().info(
             f'{label}: dynamic product collision check passed; '
             f'{len(sample_times)} time samples at <= {step:.3f}s spacing, '
@@ -1137,14 +1137,9 @@ class OpenArmXCSVTcpJsonPath(Node):
             if product_time_offset is not None:
                 if max_duration is None:
                     raise RuntimeError(
-                        f'{label}: dynamic product planning requires a fixed transition duration.'
+                        f'{label}: dynamic product validation requires a fixed transition duration.'
                     )
-                predicted_midpoint = (
-                    self.paint_start_time
-                    + float(product_time_offset)
-                    + float(max_duration) * 0.5
-                )
-                self._apply_dynamic_product_collision(predicted_midpoint)
+                self._remove_dynamic_product_collision()
             goal=MoveGroup.Goal()
             request=goal.request
             request.group_name=self.group_name
