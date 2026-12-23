@@ -199,6 +199,8 @@ class OpenArmXCSVTcpJsonPath(Node):
             return None
         if time.monotonic() - received_at > 0.5:
             return None
+        if len(message.name) != len(message.position):
+            return None
 
         positions = dict(zip(message.name, message.position))
         if any(name not in positions for name in self.expected_joint_names):
