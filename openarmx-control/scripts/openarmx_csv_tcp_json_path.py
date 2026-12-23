@@ -1246,6 +1246,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             self.get_logger().error(
                 f'{label}: cannot identify resume waypoint; fresh seven-joint state or trajectory is unavailable.'
             )
+            self._write_control_phase('RESUME_FAILED')
             self._emit_status('RESUME_FAILED', 'Fresh joint state or integrated trajectory is unavailable.')
             return False
 
@@ -1305,9 +1306,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             'RESUME_WAYPOINT_SELECTED',
             f'Resuming from waypoint {nearest_index} of {len(points) - 1}.'
         )
-        self._write_control_phase(
-            'APPROACH_EXECUTING' if label == 'Initial approach' else 'PAINT_EXECUTING'
-        )
+        self._write_control_phase('RESUME_EXECUTING')
         return self.execute_trajectory(
             remaining, f'{label} resumed from waypoint {nearest_index}', retime=False
         )
@@ -1365,6 +1364,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             self.get_logger().error(
                 f'{label}: no /trajectory_execution_event subscriber; PAUSE cannot be confirmed.'
             )
+            self._write_control_phase('PAUSE_FAILED')
             self._emit_status('PAUSE_FAILED', 'MoveIt stop-event subscriber unavailable.')
             return False
         self.execution_event_pub.publish(String(data='stop'))
@@ -1373,9 +1373,11 @@ class OpenArmXCSVTcpJsonPath(Node):
             rclpy.spin_once(self, timeout_sec=0.05)
         if not result_future.done():
             self.get_logger().error(f'{label}: MoveIt did not reach a terminal state after PAUSE.')
+            self._write_control_phase('PAUSE_FAILED')
             self._emit_status('PAUSE_FAILED', 'MoveIt stop was not confirmed.')
             return False
         if not self._wait_for_joint_standstill(timeout=5.0):
+            self._write_control_phase('PAUSE_FAILED')
             self._emit_status(
                 'PAUSE_FAILED',
                 'MoveIt stopped the trajectory, but measured joint standstill was not confirmed.'
