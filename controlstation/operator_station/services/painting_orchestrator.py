@@ -367,7 +367,7 @@ class PaintingOrchestrator(QObject):
         self._seen_objects.add(object_id)
         self._entry_crossing_count += 1
         speed_mm_s = (
-            math.sqrt(sum(value * value for value in velocity)) * 1000.0
+            velocity[0] * 1000.0
             if velocity_valid and all(math.isfinite(value) for value in velocity)
             else None
         )
