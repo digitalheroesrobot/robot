@@ -72,6 +72,7 @@ class TrajectoryVisualizationManager(QObject):
         self._conveyor_motion_last_time = None
         self._conveyor_velocity_x = None
         self._visualization_paused = False
+        self._start_armed = False
 
     @property
     def selected_product_name(self):
@@ -171,6 +172,7 @@ class TrajectoryVisualizationManager(QObject):
                 self._conveyor_motion_last_time = None
                 self._conveyor_velocity_x = None
                 self._visualization_paused = False
+                self._start_armed = False
                 self._product_marker = self._make_product_marker(mesh_path)
                 self._trajectory_markers = {
                     robot: self._make_trajectory_markers(robot, points_by_robot[robot])
@@ -231,12 +233,14 @@ class TrajectoryVisualizationManager(QObject):
 
         entry_event = None
         with self._lock:
-            if self._product_marker is None or self._visualization_paused:
+            if self._product_marker is None:
                 return False
             previous_sample = self._last_megapose_sample_by_object.get(object_id)
             self._last_megapose_sample_by_object[object_id] = {
                 "x": x, "monotonic_timestamp": observed_time,
             }
+            if not self._start_armed or self._visualization_paused:
+                return True
             if previous_sample is None:
                 return True
             previous_x = previous_sample["x"]
@@ -278,6 +282,21 @@ class TrajectoryVisualizationManager(QObject):
         return True
 
 
+    def arm_product_motion(self):
+        """Allow fresh MegaPose entry crossings to drive the product after START."""
+        with self._lock:
+            if self._product_marker is None:
+                return False
+            self._start_armed = True
+            self._visualization_paused = False
+            self._last_megapose_sample_by_object.clear()
+            self._conveyor_motion_active = False
+            self._conveyor_motion_last_time = None
+        self.status_changed.emit(
+            "Product motion armed by START; waiting for a fresh MegaPose entry crossing."
+        )
+        return True
+
     def pause_product_motion(self):
         """Freeze the visualized product at its current simulated conveyor position."""
         now = time.monotonic()
@@ -308,7 +327,7 @@ class TrajectoryVisualizationManager(QObject):
     def resume_product_motion(self):
         """Resume the visualized conveyor from the frozen product position."""
         with self._lock:
-            if self._product_pose is None:
+            if self._product_pose is None or not self._start_armed:
                 return False
             self._visualization_paused = False
             if (
@@ -337,6 +356,7 @@ class TrajectoryVisualizationManager(QObject):
             self._conveyor_motion_last_time = None
             self._conveyor_motion_active = False
             self._visualization_paused = False
+            self._start_armed = False
             self._last_megapose_sample_by_object.clear()
         self._publish_product_transform()
         self.status_changed.emit("Product visualization returned to its configured INITIAL pose.")
@@ -354,6 +374,7 @@ class TrajectoryVisualizationManager(QObject):
             self._conveyor_motion_last_time = None
             self._conveyor_velocity_x = None
             self._visualization_paused = False
+            self._start_armed = False
             self._clear_pending = {robot: True for robot in ACTIVE_ROBOTS}
         self._publish_all()
 
