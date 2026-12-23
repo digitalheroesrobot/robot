@@ -137,7 +137,7 @@ class PaintingOrchestrator(QObject):
                     )
                     continue
                 try:
-                    current["stop_retry_file"].write_text("RETRY\\n", encoding="utf-8")
+                    current["stop_retry_file"].write_text("RETRY\n", encoding="utf-8")
                     self._write_log(
                         "ROBOT_STOP_RETRY_SENT",
                         f"robot={robot} pid={process.pid}; requested another MoveIt stop event.",
