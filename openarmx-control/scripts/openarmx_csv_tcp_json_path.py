@@ -130,6 +130,9 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.status_pub = self.create_publisher(
             String, '/monitor_status', monitor_qos
         )
+        self.execution_event_pub = self.create_publisher(
+            String, '/trajectory_execution_event', monitor_qos
+        )
 
         self.csv_fieldnames = None
         self._current_group_id = ''
@@ -1181,62 +1184,27 @@ class OpenArmXCSVTcpJsonPath(Node):
     def _cancel_execution_goal(self, goal_handle, result_future, label):
         cancel_started = time.monotonic()
         self.get_logger().warning(
-            f'{label}: STOP requested; cancelling the active MoveIt trajectory.'
+            f'{label}: STOP requested; sending the MoveIt trajectory stop event.'
         )
         self._emit_status(
             'STOP_REQUESTED',
-            f'{label}: user requested trajectory cancellation.'
+            f'{label}: user requested a controlled trajectory stop.'
         )
 
-        # A MoveIt action cancellation acknowledgement should normally arrive
-        # quickly. Keep the wait bounded, retry once if the server is slow,
-        # and allow the controller time to report the stopped result.
-        cancel_accepted = False
-        for attempt, timeout_sec in enumerate((3.0, 2.0), start=1):
-            cancel_future = goal_handle.cancel_goal_async()
-            try:
-                rclpy.spin_until_future_complete(
-                    self, cancel_future, timeout_sec=timeout_sec
-                )
-            except KeyboardInterrupt:
-                self.get_logger().warning(
-                    f'{label}: additional interrupt while awaiting cancel acknowledgement.'
-                )
+        # Stop the active ros2_control trajectory through MoveIt's execution manager.
+        subscriber_count = self.execution_event_pub.get_subscription_count()
+        if subscriber_count < 1:
+            self.get_logger().error(
+                f'{label}: no subscriber is connected to /trajectory_execution_event.'
+            )
+        else:
+            self.execution_event_pub.publish(String(data='stop'))
+            self.get_logger().warning(
+                f'{label}: published MoveIt stop event to '
+                f'{subscriber_count} execution-manager subscriber(s).'
+            )
 
-            if cancel_future.done():
-                try:
-                    cancel_response = cancel_future.result()
-                except Exception as error:
-                    cancel_response = None
-                    self.get_logger().error(
-                        f'{label}: failed to read cancel response: {error}'
-                    )
-                cancel_accepted = bool(
-                    cancel_response is not None
-                    and getattr(cancel_response, 'goals_canceling', [])
-                )
-                if cancel_accepted:
-                    self.get_logger().info(
-                        f'{label}: MoveIt accepted trajectory cancellation '
-                        f'(attempt {attempt}).'
-                    )
-                    break
-                if result_future.done():
-                    self.get_logger().info(
-                        f'{label}: trajectory reached a terminal state before '
-                        'the cancellation acknowledgement.'
-                    )
-                    break
-                self.get_logger().warning(
-                    f'{label}: MoveIt did not confirm cancellation '
-                    f'(attempt {attempt});'
-                )
-            else:
-                self.get_logger().warning(
-                    f'{label}: cancellation acknowledgement timed out '
-                    f'after {timeout_sec:.1f}s (attempt {attempt}).'
-                )
-
+        # Wait for MoveIt to finish cancelling the active controller trajectory.
         try:
             rclpy.spin_until_future_complete(
                 self, result_future, timeout_sec=5.0
@@ -1247,14 +1215,14 @@ class OpenArmXCSVTcpJsonPath(Node):
             )
 
         elapsed = time.monotonic() - cancel_started
-        if result_future.done():
+        if result_future.done() and subscriber_count > 0:
             if self.stop_ack_file:
                 try:
                     parent = os.path.dirname(self.stop_ack_file)
                     if parent:
                         os.makedirs(parent, exist_ok=True)
                     with open(self.stop_ack_file, 'w', encoding='utf-8') as stream:
-                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\n')
+                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\\n')
                         stream.flush()
                 except OSError as error:
                     self.get_logger().error(
@@ -1263,16 +1231,15 @@ class OpenArmXCSVTcpJsonPath(Node):
             self._emit_status(
                 'EXEC_CANCELLED',
                 f'{label}: MoveIt reported a terminal trajectory state '
-                f'after {elapsed:.2f}s.'
+                f'after the stop event ({elapsed:.2f}s).'
             )
             self.get_logger().warning(
-                f'{label}: trajectory stop sequence completed in {elapsed:.2f}s '
-                f'(cancel accepted={cancel_accepted}).'
+                f'{label}: controlled stop sequence completed in {elapsed:.2f}s.'
             )
         else:
             self._emit_status(
                 'EXEC_CANCEL_TIMEOUT',
-                f'{label}: MoveIt did not report a terminal result within '
+                f'{label}: MoveIt did not confirm a stopped trajectory within '
                 f'{elapsed:.2f}s; check controller state and use the hardware '
                 'emergency stop if motion continues.'
             )
