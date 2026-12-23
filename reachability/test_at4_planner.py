@@ -640,3 +640,16 @@ class AT4Tests(unittest.TestCase):
 
 if __name__=="__main__": unittest.main()
 
+
+
+class StrictSideCorridorTests(unittest.TestCase):
+    def test_projected_corridor_rejects_outside_and_missing_side_metadata(self):
+        from AT4_Planner import side_corridor,check_side_corridor,PlanRejected
+        transform=np.eye(4);transform[:3,3]=[.3,.1,0.]
+        axis=np.array([1.,0.,0.])
+        rows=[dict(_atx_side_source_group=1,_atx_side_baseline_world_x_m=.8,_atx_side_corridor_mm=20.)]*2
+        corridor=side_corridor(rows,transform,.7,axis)
+        check_side_corridor([.4,0.,0.],axis,corridor)
+        with self.assertRaises(PlanRejected):check_side_corridor([.421,0.,0.],axis,corridor)
+        with self.assertRaises(PlanRejected):side_corridor([dict(_atx_side_source_group=1)],transform,.7,axis)
+        self.assertIsNone(side_corridor([{}],transform,.7,axis))

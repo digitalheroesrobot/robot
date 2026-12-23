@@ -809,6 +809,26 @@ def _settings_values(settings):
     return conveyor,current,low,high,axis
 
 
+def side_corridor(source, transform, x, axis):
+    """Return baseline in robot-axis projection, only for strict side routes."""
+    if not any("_atx_side_source_group" in r for r in source):return None
+    try:
+        values=np.asarray([[r["_atx_side_baseline_world_x_m"],r["_atx_side_corridor_mm"]] for r in source],float)
+    except (KeyError,TypeError,ValueError) as exc:
+        raise PlanRejected("Side route lacks the strict baseline corridor; rerun OPTIMIZE SIDE SURFACE.") from exc
+    if not np.isfinite(values).all() or not np.allclose(values,values[0],atol=1e-9,rtol=0) or not 1<=values[0,1]<=500:
+        raise PlanRejected("Invalid or inconsistent side baseline corridor")
+    origin=x-float(np.asarray(axis)@transform[:3,3])
+    return float(values[0,0]-origin),float(values[0,1]/1000.)
+
+def check_side_corridor(tcp, axis, corridor):
+    if corridor is None:return
+    projected=float(np.asarray(axis)@np.asarray(tcp))
+    center,half=corridor
+    if not math.isfinite(projected) or abs(projected-center)>half+1e-9:
+        raise PlanRejected(f"Compensated TCP outside strict side baseline by {(abs(projected-center)-half)*1000.:.3f} mm")
+
+
 def prepare(groups, model, limits, settings, stop, log=lambda _:None):
     """Build one timed, compensated-pose proposal per complete ATX/AT2 stroke.
 
@@ -836,6 +856,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
         if any(int(r.get("_repeat_count",1))!=1 or not r.get("spray_on",True) for r in source):
             raise PlanRejected("AT4 does not yet support repeated or explicit spray-off source strokes")
         timing=atx_timing(source,x,settings)
+        corridor=side_corridor(source,transform,x,settings["axis"])
         if any(r.get("_atx_single_station",False) for r in source):
             log(f"[AT4] Group {g['group_id']}: provisional forward timing from one ATX station; "
                 "moving geometry, dynamics and collision certification required")
@@ -919,7 +940,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             ref["maximum_speed"]=timing["speed"]*1.05 if section["internal_bore"] else None
             prepared.append(dict(group=g["group_id"],stroke=section["section"],x=x,
                 start_x=x,ref=ref,speed=timing["speed"],
-                poses=poses,check=check,rows=len(ids),end_x=timing["end_x"]))
+                poses=poses,check=check,rows=len(ids),end_x=timing["end_x"],side_corridor=corridor))
         log(f"[AT4] Group {g['group_id']}: fixed X={x:.6f}m, {target:.3f} mm/s, "
             f"{timing['nominal']:.3f}s painting; conveyor compensation only")
     return prepared
@@ -1045,7 +1066,10 @@ def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
                     position=x+conveyor*float(sample)
                     progress.collision_started()
                     try:
-                        valid=collision_at_x(position,paint["spline"](sample))
+                        q=paint["spline"](sample)
+                        if item.get("side_corridor") is not None:
+                            check_side_corridor(model.fk(q)[0],axis,item["side_corridor"])
+                        valid=collision_at_x(position,q)
                     except BaseException:
                         progress.collision_failed()
                         raise

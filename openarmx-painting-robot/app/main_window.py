@@ -2194,6 +2194,13 @@ class MainWindow(QMainWindow):
         self.optimize_side_surface_button.setEnabled(False)
         self.optimize_side_surface_button.hide()
         action_layout.addWidget(self.optimize_side_surface_button)
+        self.side_compensated_preview_button=QPushButton("SHOW COMPENSATED SIDE BASELINE")
+        self.side_compensated_preview_button.setObjectName("SecondaryButton")
+        self.side_compensated_preview_button.setCheckable(True)
+        self.side_compensated_preview_button.setToolTip("Display-only conveyor-compensated side paths. Toggle off to edit product-local waypoints.")
+        self.side_compensated_preview_button.toggled.connect(self._toggle_side_compensated_preview)
+        self.side_compensated_preview_button.hide()
+        action_layout.addWidget(self.side_compensated_preview_button)
         self.merge_at4_button = QPushButton("MERGE AT4 TRAJECTORIES")
         self.merge_at4_button.setObjectName("SecondaryButton")
         self.merge_at4_button.setMinimumHeight(40)
@@ -3951,6 +3958,9 @@ class MainWindow(QMainWindow):
         self.atx_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY)
             and (not manual_atx or bool(self._manual_atx_groups())))
+        has_side=any(r.get("_atx_side_source_group") is not None for r in current_records)
+        self.side_compensated_preview_button.setVisible(route_page and self.selected_robot=="robot1" and has_side)
+        self.side_compensated_preview_button.setEnabled(not self._operation_running and has_side)
         self.optimize_side_surface_button.setVisible(route_page and self.selected_robot=="robot1")
         self.optimize_side_surface_button.setEnabled(route_page and not self._operation_running
             and self._side_optimization_available())
@@ -6953,6 +6963,15 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._conveyor_native_failed(str(exc))
 
+    def _toggle_side_compensated_preview(self,enabled):
+        try:
+            from ui.world_robot_settings import workspace_motion_settings
+            motion=workspace_motion_settings(self.world_robot_settings)
+            self.viewer.set_side_compensated_preview(enabled,self._product_world_transform_m(),
+                motion["workspace_conveyor_speed_mm_s"]/1000.)
+        except Exception as exc:
+            QMessageBox.warning(self,"Side baseline preview",str(exc))
+
     def _side_optimization_available(self):
         handoff=getattr(self,"_atx_handoff",None)
         if (not handoff or handoff["mesh"] is not self.current_mesh
@@ -6974,6 +6993,14 @@ class MainWindow(QMainWindow):
         handoff=self._atx_handoff
         try:
             self._validate_atx_handoff(handoff)
+            from PySide6.QtWidgets import QInputDialog
+            from core.atx_side_surface import DEFAULT_CORRIDOR_MM
+            prefs=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
+            width,ok=QInputDialog.getDouble(self,"Strict Side Surface","Baseline corridor half-width (± mm)",
+                float(prefs.value("atx/side_corridor_mm",DEFAULT_CORRIDOR_MM)),1.,500.,1)
+            if not ok:return
+            prefs.setValue("atx/side_corridor_mm",width)
+            handoff["catalogue"]["_side_schedule"]["corridor_mm"]=width
             from core.ui_analysis_preparation import prepare_side_optimization
             from ui.standard_waypoints_dialog import StandardProgressDialog
             self._conveyor_native_stop=threading.Event()
@@ -7176,6 +7203,14 @@ class MainWindow(QMainWindow):
         self._clear_conveyor_overlay()
         self.viewer.clear_transfer_previews(render=False)
         self.viewer._interactive_spray_records=merged
+        if any(r.get("_atx_side_source_group") is not None for r in merged):
+            from ui.world_robot_settings import workspace_motion_settings
+            motion=workspace_motion_settings(self.world_robot_settings)
+            self.viewer.set_side_compensated_preview(True,self._product_world_transform_m(),
+                motion["workspace_conveyor_speed_mm_s"]/1000.,refresh=False)
+            self.side_compensated_preview_button.blockSignals(True)
+            self.side_compensated_preview_button.setChecked(True)
+            self.side_compensated_preview_button.blockSignals(False)
         self.viewer.recorded_path_replay_button.setEnabled(False)
         self.viewer._interactive_spray_stroke_id=max(int(r["stroke_id"]) for r in merged)
         import time

@@ -153,6 +153,8 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
     # provisional policy, rather than implying more conveyor reachability.
     if any(r.get(SINGLE_STATION_FIELD,False) for r in rows):
         return preferred,preferred
+    if any("_atx_side_corridor_mm" in r for r in rows):
+        return preferred,preferred
     required=preferred*nominal/window
     floor=max(float(minimum),required)
     if floor>preferred+1e-7:
@@ -737,12 +739,16 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 r[BATCH]=rows[0][BATCH]
                 if side_parts:
                     r.update(_atx_side_source_group=gid,
+                             _atx_side_baseline_world_x_m=float(route["side_baseline"]["world_x_m"]),
+                             _atx_side_corridor_mm=float(route["side_baseline"]["corridor_mm"]),
                              _atx_side_area_start_x_m=float(route["start_x_m"]),
                              _atx_side_area_end_x_m=float(route["end_x_m"]))
                 for guide in r.get("_standard_guide",[]):
                     guide[BATCH]=rows[0][BATCH]
                     if side_parts:
                         guide.update(_atx_side_source_group=gid,
+                                     _atx_side_baseline_world_x_m=float(route["side_baseline"]["world_x_m"]),
+                                     _atx_side_corridor_mm=float(route["side_baseline"]["corridor_mm"]),
                                      _atx_side_area_start_x_m=float(route["start_x_m"]),
                                      _atx_side_area_end_x_m=float(route["end_x_m"]))
                 r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]

@@ -2507,7 +2507,8 @@ class ProductViewer(QWidget):
             points=np.asarray([record["nozzle_point_world"]
                 for record in self._interactive_spray_records
                 if bool(record.get("spray_on",True))
-                and int(record.get("group_id",int(record.get("stroke_id",0))+1)) in member_ids],dtype=float).reshape(-1,3)
+                and int(record.get("group_id",int(record.get("stroke_id",0))+1)) in member_ids
+                and not (getattr(self,"_side_compensated_preview",None) and record.get("_atx_side_source_group") is not None)],dtype=float).reshape(-1,3)
             if len(points):
                 # One non-pickable point cloud; no per-waypoint actors,
                 # no editing indices, no geometry or analysis changes.
@@ -2520,6 +2521,30 @@ class ProductViewer(QWidget):
                 self._recorded_group_highlight_id=None
         if render:
             self.plotter.render()
+
+    def set_side_compensated_preview(self,enabled,product,conveyor,*,refresh=True):
+        self._side_compensated_preview=(np.asarray(product,float).copy(),float(conveyor)) if enabled else None
+        if refresh:self._refresh_interactive_recorded_path_actor(invalidate_coverage=False)
+
+    def _draw_side_compensated_preview(self,records,config):
+        from core.atx_side_surface import compensated_record_strokes
+        product,conveyor=config
+        factor=self._get_source_mm_factor()
+        if factor is None or factor<=0:return
+        strokes=compensated_record_strokes(records,product,self._actor_matrix_array(),factor,conveyor)
+        if not strokes:return
+        lines=[];cells=[];offset=0
+        for stroke in strokes:
+            points=stroke["points"]
+            lines.append(points);cells.append(np.r_[len(points),np.arange(offset,offset+len(points))]);offset+=len(points)
+        cloud=pv.PolyData(np.concatenate(lines));cloud.lines=np.concatenate(cells)
+        self._interactive_spray_route_actors.append(self.plotter.add_mesh(cloud,color="#38d9e6",
+            line_width=4.,lighting=False,pickable=False,render=False,reset_camera=False))
+        self._interactive_spray_route_actors.append(self.plotter.add_points(cloud.points,color="#38d9e6",
+            point_size=6.,render_points_as_spheres=True,pickable=False,render=False,reset_camera=False))
+        self._interactive_spray_route_actors.append(self.plotter.add_text(
+            "SIDE BASELINE · COMPENSATED TCP PREVIEW\nCAD shown at reference pose; toggle off to edit",
+            position="upper_left",font_size=9,color="#38d9e6",render=False,name="side_baseline_preview"))
 
     def _refresh_interactive_recorded_path_actor(self, *, invalidate_coverage=True):
         if invalidate_coverage and (
@@ -2548,9 +2573,16 @@ class ProductViewer(QWidget):
         self._interactive_spray_path_actor = None
         self._interactive_spray_points_actor = None
         records = self._interactive_spray_records
+        config=getattr(self,"_side_compensated_preview",None)
+        side_preview=bool(config and any(r.get("_atx_side_source_group") is not None for r in records))
+        if side_preview:
+            self._draw_side_compensated_preview(records,config)
+            # Compensated points are display-only, never editable raw points.
+            records=[r for r in records if r.get("_atx_side_source_group") is None]
         if not records:
             self.clear_transfer_previews(render=False)
             self._draw_recorded_group_highlight(render=False)
+            if side_preview:self.plotter.render()
             return
 
         segment_ids = np.asarray(
@@ -2708,8 +2740,9 @@ class ProductViewer(QWidget):
             )
             self._interactive_spray_route_actors.append(legend)
 
-        self._draw_transfer_previews()
-        self._schedule_automatic_transfers()
+        if not side_preview:
+            self._draw_transfer_previews()
+            self._schedule_automatic_transfers()
         self._draw_recorded_group_highlight(render=False)
         self.plotter.render()
 

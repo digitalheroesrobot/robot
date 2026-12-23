@@ -338,11 +338,11 @@ class ATXPoseReport(QDialog):
                         if original_span is not None else "(new feasible schedule). ")
             self.route_info.setText(self.route_info.text()+"\n"+
                 f"Virtual World X baseline: {baseline['world_x_m']:.6f} m · "
-                f"compensated X span {baseline['span_mm']:.1f} mm "
+                f"compensated X span {baseline['span_mm']:.1f} mm · strict ±{baseline['corridor_mm']:.1f} mm corridor · max {baseline['max_vertical_angle_deg']:.0f}° from vertical. "
                 +comparison+
                 ("Moving TCP preview; CAD is shown at the selected start X for reference. "
                  if compensated else "Product-local guide preview. ")+
-                "Baseline is a planning target, not a fixed nozzle constraint; AT2/AT4 still validate motion."+
+                "Only corridor-compliant dense guides are accepted. AT2/AT4 still validate motion."+
                 (" Search budget reached; best available schedule retained." if baseline.get("search_limited") else ""))
         if self.provisional:
             self.route_info.setText(self.route_info.text()+"\nPROVISIONAL: full robot collision checks required at AT2.")

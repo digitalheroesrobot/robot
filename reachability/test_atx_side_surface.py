@@ -38,6 +38,8 @@ class SideTests(unittest.TestCase):
             product_world_transform=np.eye(4).tolist(),_standard_geometry=geom,
             _side_schedule=schedule_config({"workspace_conveyor_speed_mm_s":30.},(30.,150.,300.)))
 
+        self.cat["_side_schedule"]["corridor_mm"]=200.
+
     def test_independent_windows_and_materialization(self):
         result=select_sampled_groups(self.cat)
         self.assertEqual(result["failed_groups"],[])
@@ -163,6 +165,7 @@ class SideTests(unittest.TestCase):
             ids=list(range(9))
             st.update(checked_ids=ids,reach_bound_count=9,solutions=[dict(pose_index=j) for j in ids])
             c["reach_bound_counts"][st["index"]]=9
+        c["_side_schedule"]["corridor_mm"]=20.
         original=copy.deepcopy(c["poses"])
         route=select_sampled_groups(c)["groups"][0]
         self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
@@ -250,6 +253,38 @@ class SideTests(unittest.TestCase):
         self.assertEqual(merged[0]["area_x"],(route["start_x_m"],route["end_x_m"]))
         self.assertEqual(merged[1],metrics[3])
 
+    def test_strict_corridor_never_falls_back_to_scattered_strokes(self):
+        c=copy.deepcopy(self.cat)
+        c["_side_schedule"]["corridor_mm"]=20.
+        route=select_sampled_groups(c)["groups"][0]
+        self.assertLessEqual(route["side_baseline"]["span_mm"],40.+1e-6)
+        self.assertGreater(len(route["uncovered_reachable_pose_ids"]),0)
+        self.assertGreater(route["side_baseline"]["original_span_mm"],40.)
+        for part in route["side_partials"]:
+            center=route["side_baseline"]["world_x_m"]
+            self.assertLessEqual(max(abs(x-center) for x in part["compensated_world_x_m"]),.020000001)
+
+    def test_vertical_direction_rejects_horizontal_diagonal_and_reversal(self):
+        from core.atx_side_surface import vertical_guide_ok
+        self.assertTrue(vertical_guide_ok([[0,0,0],[2,0,10],[4,1,20]]))
+        for path in ([[0,0,0],[10,0,0]],[[0,0,0],[10,0,10]],
+                     [[0,0,0],[0,0,10],[0,0,5]]):
+            self.assertFalse(vertical_guide_ok(path))
+
+    def test_main_preview_does_not_mutate_rows(self):
+        from core.atx_side_surface import compensated_record_strokes
+        c=copy.deepcopy(self.cat);c["_side_schedule"]["corridor_mm"]=20.
+        route=select_sampled_groups(c)["groups"][0]
+        rows=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.mesh,self.profile,5.,45.))
+        dense=finish_sparse_groups(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
+        local=np.array([r["nozzle_point_product"] for r in dense])
+        product=np.eye(4);product[0,3]=route["start_x_m"]
+        preview=compensated_record_strokes(dense,product,np.eye(4),1.,.03)
+        self.assertEqual(len(preview),len(route["side_partials"]))
+        np.testing.assert_array_equal(local,[r["nozzle_point_product"] for r in dense])
+        span=np.ptp(np.vstack([p["world_points_mm"] for p in preview])[:,0])
+        self.assertLessEqual(span,40.+1e-6)
+
     def test_automatic_mixed_group_separation(self):
         from core.atx_side_surface import separate_side_assignments
         original={1:1,2:1,3:1,4:2,5:2,6:3,7:3,8:4}
@@ -335,7 +370,8 @@ class SideTests(unittest.TestCase):
             (*self.mesh,self.profile,5.,45.),progress_callback=lambda _:None)
         self.assertEqual(initial["groups"],[])
         optimized=prepare_side_optimization(loaded,availability,{},threading.Event(),progress_callback=lambda _:None)
-        self.assertEqual(len(optimized["groups"][0]["side_partials"]),3)
+        self.assertLessEqual(optimized["groups"][0]["side_baseline"]["span_mm"],40.+1e-6)
+        self.assertGreater(len(optimized["groups"][0]["uncovered_reachable_pose_ids"]),0)
 
     def test_vertical_generation_uses_world_axis(self):
         class Clear:

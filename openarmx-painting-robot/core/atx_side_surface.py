@@ -9,6 +9,9 @@ from collections import defaultdict
 import numpy as np
 
 
+DEFAULT_CORRIDOR_MM=20.
+MAX_VERTICAL_ANGLE_DEG=30.
+
 def schedule_config(motion,bounds):
     if bounds is None:
         raise ValueError("Side surface requires current approved painting speed settings.")
@@ -16,7 +19,7 @@ def schedule_config(motion,bounds):
     conveyor=float(motion["workspace_conveyor_speed_mm_s"])/1000.
     if not all(map(math.isfinite,(low,preferred,high,conveyor))) or not (30<=low<=high<=300 and preferred>0 and conveyor>0):
         raise ValueError("Side surface requires positive conveyor speed and an approved 30–300 mm/s range.")
-    return dict(conveyor=conveyor,minimum=low,preferred=min(high,max(low,preferred)),maximum=high)
+    return dict(conveyor=conveyor,minimum=low,preferred=min(high,max(low,preferred)),maximum=high,corridor_mm=DEFAULT_CORRIDOR_MM)
 
 
 def separate_side_assignments(assignments, methods):
@@ -65,8 +68,25 @@ def compensated_guide_points(points_mm, product_transform, start_x_m, conveyor_m
     return world
 
 
+def vertical_guide_ok(world_points, max_angle_deg=MAX_VERTICAL_ANGLE_DEG):
+    """Every nonzero dense segment must advance in one vertical direction."""
+    delta=np.diff(np.asarray(world_points,float),axis=0)
+    length=np.linalg.norm(delta,axis=1)
+    delta=delta[length>1e-8]
+    if not len(delta) or not np.isfinite(delta).all():return False
+    dz=delta[:,2]
+    return bool((np.all(dz>0.) or np.all(dz<0.)) and
+                np.all(np.linalg.norm(delta[:,:2],axis=1)<=np.tan(np.deg2rad(max_angle_deg))*abs(dz)+1e-8))
+
+def corridor_width(config):
+    width=float(config.get("corridor_mm",DEFAULT_CORRIDOR_MM))
+    if not math.isfinite(width) or not 1.<=width<=500.:
+        raise ValueError("Side-surface corridor half-width must be 1–500 mm.")
+    return width
+
+
 def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred, maximum,
-                     rotation, poses, stop, *, candidate_limit=20000):
+                     rotation, poses, stop, *, corridor_mm, candidate_limit=20000):
     """Bounded deterministic search over checked vertical guide fragments.
 
     Each candidate has a contiguous bracket of passed anchor stations.
@@ -75,6 +95,7 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
     strokes. Coverage-first comparison is done by the caller.
     """
     candidates=[]
+    half=corridor_mm/1000.
     axis=rotation[0]
     vertical=rotation.T@[0.,0.,1.]
     # Boolean reachability by anchor, built once (never interpolate a pass).
@@ -106,6 +127,7 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
                 # Precompute forward/reverse moving projection for each speed.
                 # Integral timing uses all dense points, not just endpoints.
                 projection=world_offset[j0:j1+1]
+                world_xyz=xyz[j0:j1+1]@rotation.T
                 fractions=(arc[j0:j1+1]-arc[j0])/length
                 choices={}
                 for speed in sorted({preferred,maximum}):
@@ -113,7 +135,11 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
                     for rev in (False,True):
                         line=(projection[::-1]+dx*(1.-fractions[::-1]) if rev
                               else projection+dx*fractions)
-                        choices[(speed,rev)]=(float(line.min()),float(line.max()),dx)
+                        moving=world_xyz[::-1].copy() if rev else world_xyz.copy()
+                        moving[:,0]=line*1000.
+                        if vertical_guide_ok(moving) and float(np.ptp(line))<=2*half+1e-10:
+                            choices[(speed,rev)]=(float(line.min()),float(line.max()),dx)
+                if not choices:continue
                 candidates.append((si,a,b,[k for k,_ in items[a:b+1]],length,dz,intervals,choices))
                 if len(candidates)>candidate_limit:
                     return [],True
@@ -123,12 +149,14 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
     # set bounds runtime without claiming a global optimum.
     anchors=[]
     for si,a,b,ids,length,dz,intervals,choices in candidates:
-        mn,mx,dx=choices[(maximum,dz<0)]
-        mid=(mn+mx)/2
-        for l,r in intervals:
-            anchors.extend((l+mid,(l+r-dx)/2+mid,r-dx+mid))
+        for mn,mx,dx in choices.values():
+            mid=(mn+mx)/2
+            for l,r in intervals:
+                if r-l>=dx-1e-10:
+                    anchors.extend((l+mid,(l+r-dx)/2+mid,r-dx+mid,
+                                    l+mx-half,r-dx+mn+half))
     if not anchors:return [],False
-    baselines=sorted(set(float(x) for x in np.quantile(anchors,[0.,.15,.3,.5,.7,.85,1.])))
+    baselines=sorted(set(float(x) for x in np.quantile(anchors,np.linspace(0,1,13))))
     tolerance=max(float(np.median(np.diff(grid))),1e-6)
     proposals=[]
     evaluations=0
@@ -146,10 +174,11 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
                         return proposals,True
                     if any((si,k) in edges for k in range(a,b)):continue
                     rev=(dz>0)!=ascending
+                    if (speed,rev) not in choices:continue
                     mn,mx,dx=choices[(speed,rev)]
                     ideal=baseline-(mn+mx)/2
                     for l,r in intervals:
-                        earliest=max(l,cursor);latest=r-dx
+                        earliest=max(l,cursor,baseline-half-mn);latest=min(r-dx,baseline+half-mx)
                         if earliest>latest+1e-10:continue
                         start=min(max(ideal,earliest),max(earliest,latest))
                         end=min(r,start+dx)
@@ -210,6 +239,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
     if config is None or geometry is None:
         return [],[dict(group=g,reason="Side surface requires local checked CAD guides and current speed settings.") for g in sorted(gids)]
     conveyor,preferred,maximum=(config[k] for k in ("conveyor","preferred","maximum"))
+    corridor_mm=corridor_width(config)
     vertical=np.asarray(catalogue["product_world_transform"],float)[:3,:3].T@[0.,0.,1.]
     # Exact consecutive passed stations for each pose, without assuming gaps.
     passed={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
@@ -334,11 +364,25 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         product=np.asarray(catalogue["product_world_transform"],float)
         by_id={p["pose_id"]:p for p in source}
         original_baseline=_baseline_metrics(partials,geometry["strokes"],by_id,product,conveyor)
+        def strict(parts,metrics):
+            if not metrics or metrics["span_mm"]>2*corridor_mm+1e-6:return False
+            for part in parts:
+                points=geometry["strokes"][part["standard_stroke_index"]]["points"]
+                a,b=sorted((by_id[part["pose_ids"][0]]["standard_point_index"],
+                            by_id[part["pose_ids"][-1]]["standard_point_index"]))
+                local=[p["nozzle"] for p in points[a:b+1]]
+                if part["reverse"]:local.reverse()
+                if not vertical_guide_ok(compensated_guide_points(local,product,part["start_x_m"],conveyor,part["speed_mm_s"])):
+                    return False
+            return True
+        if not strict(partials,original_baseline):
+            partials,used_edges=[],set()
         proposals,limited=_baseline_search(tracks,grid,passed,occupied,lo,hi,conveyor,preferred,maximum,
-                                           product[:3,:3],poses,stop)
-        baseline=original_baseline
+                                           product[:3,:3],poses,stop,corridor_mm=corridor_mm)
+        baseline=original_baseline if partials else None
         for candidate,edges in proposals:
             candidate_baseline=_baseline_metrics(candidate,geometry["strokes"],by_id,product,conveyor)
+            if not strict(candidate,candidate_baseline):continue
             before,after=quality(partials,used_edges),quality(candidate,edges)
             # Never trade coverage for a prettier baseline, nor raise the
             # maximum cruise solely to reduce the lateral travel.
@@ -351,7 +395,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             occupied |= ((grid[:-1]<part["reserved_until_x_m"]-1e-10)
                          &(grid[1:]>part["start_x_m"]+1e-10))
         if not partials:
-            failed.append(dict(group=gid,reason="No continuous vertical fragment fits a positive sampled X window at the approved speeds."))
+            failed.append(dict(group=gid,reason=f"No strictly vertical stroke fits the ±{corridor_mm:g} mm baseline corridor and selected X window at approved speeds." + (" Search budget reached." if limited else "")))
             continue
         selected=[by_id[k] for part in partials for k in part["pose_ids"]]
         chosen={p["pose_id"] for p in selected}
@@ -363,7 +407,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             reachable_in_window_count=len(reachable),
             uncovered_reachable_pose_ids=sorted(reachable-chosen),dense_waypoint_count=dense_count,
             available_time_s=float((grid[hi]-grid[lo])/conveyor),
-            side_baseline=dict(baseline,search_limited=limited,
+            side_baseline=dict(baseline,corridor_mm=corridor_mm,max_vertical_angle_deg=MAX_VERTICAL_ANGLE_DEG,search_limited=limited,
                 original_span_mm=original_baseline["span_mm"] if original_baseline else None),
             poses=selected,source_poses=source,total=len(source),covered_pose_ids=sorted(chosen),
             surface_methods={str(p):"side_surface" for p in patches},side_partials=partials,
@@ -373,3 +417,27 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p and a["pose_id"] in chosen for a in source),
                 total=sum(a["surface_id"]==p for a in source)) for p in patches]))
     return ready,failed
+
+
+def compensated_record_strokes(records, product, actor, factor, conveyor):
+    """Display-only side TCP points in the current CAD viewport coordinates."""
+    from itertools import groupby
+    from core.confirmed_world_x import FIELD
+    product=np.asarray(product,float);actor=np.asarray(actor,float)
+    result=[]
+    for _,group in groupby(records,key=lambda r:r.get("stroke_id")):
+        rows=list(group)
+        if not rows or not all(r.get("_atx_side_source_group") is not None for r in rows):
+            continue
+        if len(rows)<2:continue
+        points=np.asarray([r["nozzle_point_product"] for r in rows],float)*factor
+        arc=float(np.linalg.norm(np.diff(points,axis=0),axis=1).sum())
+        duration=float(rows[0]["_atx_painting_time_s"])
+        if arc<=0 or duration<=0:continue
+        start=float(rows[0][FIELD])
+        world=compensated_guide_points(points,product,start,conveyor,arc/duration)
+        # World mm -> product-local units -> viewer actor coordinates.
+        local=(world-1000.*product[:3,3])@product[:3,:3]/factor
+        display=local@actor[:3,:3].T+actor[:3,3]
+        result.append(dict(points=display,world_points_mm=world,source_group=rows[0]["_atx_side_source_group"]))
+    return result
