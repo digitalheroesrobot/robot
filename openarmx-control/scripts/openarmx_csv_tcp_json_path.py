@@ -1095,7 +1095,10 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
         return True
 
-    def compute_joint_goal_plan(self,target_positions,label,start_state,max_duration=None,product_time_offset=None):
+    def compute_joint_goal_plan(
+        self,target_positions,label,start_state,max_duration=None,
+        product_time_offset=None,start_velocities=None,end_velocities=None,
+    ):
         if not self.move_group_client.wait_for_server(timeout_sec=10.0):
             self._emit_status('PLAN_FAIL',f'{label}: /move_action unavailable.')
             return None
@@ -1182,8 +1185,14 @@ class OpenArmXCSVTcpJsonPath(Node):
             elif duration<max_duration-1e-6:
                 self._stretch_trajectory_to_duration(candidate,max_duration,label)
             candidate.joint_trajectory.points[-1].positions=list(map(float,target_positions))
-            candidate.joint_trajectory.points[0].velocities=[0.0]*7
-            candidate.joint_trajectory.points[-1].velocities=[0.0]*7
+            candidate.joint_trajectory.points[0].velocities=(
+                list(map(float,start_velocities))
+                if start_velocities is not None else [0.0]*7
+            )
+            candidate.joint_trajectory.points[-1].velocities=(
+                list(map(float,end_velocities))
+                if end_velocities is not None else [0.0]*7
+            )
             if (
                 product_time_offset is not None
                 and not self._validate_transition_against_moving_product(
@@ -2344,6 +2353,8 @@ class OpenArmXCSVTcpJsonPath(Node):
                 transition_elapsed
                 + self._trajectory_duration(self._planned_group_trajectories[group_id])
             )
+            previous_group=self._planned_group_trajectories[group_id]
+            next_group=self._planned_group_trajectories[next_id]
             if max(abs(from_q[i]-to_q[i]) for i in range(7))<=1e-6:
                 transition=self._make_hold_transition(from_q,interval)
                 self.get_logger().info(
@@ -2356,6 +2367,8 @@ class OpenArmXCSVTcpJsonPath(Node):
                     product_time_offset=(
                         transition_start_offset if self.product_motion_enabled else None
                     ),
+                    start_velocities=previous_group.joint_trajectory.points[-1].velocities,
+                    end_velocities=next_group.joint_trajectory.points[0].velocities,
                 )
                 if transition is None:
                     raise RuntimeError(
@@ -2373,8 +2386,6 @@ class OpenArmXCSVTcpJsonPath(Node):
                     f'{label}: stationary hold collides with the moving product.'
                 )
             transition_elapsed=transition_start_offset+interval
-            previous_group=self._planned_group_trajectories[group_id]
-            next_group=self._planned_group_trajectories[next_id]
             transition_points=transition.joint_trajectory.points
             transition_points[0].velocities=list(
                 previous_group.joint_trajectory.points[-1].velocities
