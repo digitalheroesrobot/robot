@@ -2,6 +2,7 @@
 """Standalone operator HMI shell for the OpenArmX painting cell."""
 
 import sys
+import time
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer, QSize, QByteArray, Signal
@@ -80,6 +81,8 @@ class OperatorHMI(QMainWindow):
         self._environment_ready = False
         self._operation_state = "READY"
         self._operation_started_since_reset = False
+        self._operation_elapsed_seconds = 0.0
+        self._operation_timer_started_at = None
         self._last_robot_mode = "REAL"
         self.active_page = "REAL"
         self.expanded_view = None
@@ -327,36 +330,52 @@ class OperatorHMI(QMainWindow):
         data_rows.setContentsMargins(0, 5, 2, 5)
         data_rows.setSpacing(11)
         self.metric_labels = {}
-        metrics = (
-            ("TIME", "time", "--:--:--"),
-            ("PAINT", "paint_speed", "--- mm/s"),
-            ("OBJECT", "object_speed", "--- mm/s"),
-            ("COUNT", "count", "---"),
-        )
-        for caption, key, value in metrics:
-            tile = QFrame()
-            tile.setObjectName("MetricTile")
-            tile.setMinimumHeight(82)
-            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            tile_layout = QHBoxLayout(tile)
-            tile_layout.setContentsMargins(16, 10, 16, 10)
-            tile_layout.setSpacing(8)
-            name = QLabel(caption)
-            name.setObjectName("MetricName")
-            if key in ("paint_speed", "object_speed"):
-                val = QLabel(
-                    '<span style="font-size:27px; font-weight:900;">---</span> '
-                    '<span style="font-size:16px; font-weight:700;">mm/s</span>'
-                )
-                val.setTextFormat(Qt.TextFormat.RichText)
-            else:
-                val = QLabel(value)
-            val.setObjectName("MetricValue")
-            val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            tile_layout.addWidget(name, 1)
-            tile_layout.addWidget(val, 1)
+        time_tile = self._create_metric_tile("TIME")
+        self.metric_labels["time"] = self._metric_value_label(time_tile)
+        data_rows.addWidget(time_tile)
+
+        paint_tile = QFrame()
+        paint_tile.setObjectName("MetricTile")
+        paint_tile.setMinimumHeight(104)
+        paint_tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        paint_layout = QVBoxLayout(paint_tile)
+        paint_layout.setContentsMargins(12, 8, 12, 8)
+        paint_layout.setSpacing(5)
+        paint_title = QLabel("PAINTING SPEED")
+        paint_title.setObjectName("MetricName")
+        paint_layout.addWidget(paint_title)
+        paint_values = QHBoxLayout()
+        paint_values.setContentsMargins(0, 0, 0, 0)
+        paint_values.setSpacing(3)
+        self.paint_speed_labels = {}
+        for robot in (1, 2, 3):
+            robot_column = QVBoxLayout()
+            robot_column.setContentsMargins(0, 0, 0, 0)
+            robot_column.setSpacing(1)
+            robot_name = QLabel(f"ROBOT {robot}")
+            robot_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            robot_name.setStyleSheet("color:#AFC2CD;font-size:10px;font-weight:800;")
+            speed = QLabel("--")
+            speed.setObjectName("MetricValue")
+            speed.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            speed.setStyleSheet("font-family:monospace;font-size:21px;font-weight:900;color:#F0FFFC;")
+            unit = QLabel("mm/s")
+            unit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            unit.setStyleSheet("color:#8199A5;font-size:10px;font-weight:700;")
+            robot_column.addWidget(robot_name)
+            robot_column.addWidget(speed)
+            robot_column.addWidget(unit)
+            paint_values.addLayout(robot_column, 1)
+            self.paint_speed_labels[robot] = speed
+        paint_layout.addLayout(paint_values)
+        data_rows.addWidget(paint_tile)
+
+        for caption, key in (("OBJECT SPEED", "object_speed"), ("OBJECT COUNT", "count")):
+            tile = self._create_metric_tile(caption)
+            value_label = self._metric_value_label(tile)
+            value_label.setText("-- mm/s" if key == "object_speed" else "0 / 0")
+            self.metric_labels[key] = value_label
             data_rows.addWidget(tile)
-            self.metric_labels[key] = val
         data_rows.addStretch(1)
         self.data_scroll.setWidget(data_content)
         data_layout.addWidget(self.data_scroll, 1)
@@ -373,6 +392,42 @@ class OperatorHMI(QMainWindow):
 
         self.bottom_line = self._line()
         self.page_layout.addWidget(self.bottom_line)
+
+    @staticmethod
+    def _create_metric_tile(caption):
+        tile = QFrame()
+        tile.setObjectName("MetricTile")
+        tile.setMinimumHeight(72)
+        tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        layout = QHBoxLayout(tile)
+        layout.setContentsMargins(14, 8, 12, 8)
+        layout.setSpacing(8)
+        name = QLabel(caption)
+        name.setObjectName("MetricName")
+        value = QLabel("--")
+        value.setObjectName("MetricValue")
+        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(name, 1)
+        layout.addWidget(value, 1)
+        return tile
+
+    @staticmethod
+    def _metric_value_label(tile):
+        return tile.layout().itemAt(1).widget()
+
+    def set_painting_speed(self, robot, speed_mm_s):
+        label = self.paint_speed_labels.get(int(robot))
+        if label is None:
+            return
+        label.setText("--" if speed_mm_s is None else f"{float(speed_mm_s):.1f}")
+
+    def set_production_metrics(self, object_speed_mm_s, entry_count, fully_painted_count):
+        speed_label = self.metric_labels.get("object_speed")
+        if speed_label is not None:
+            speed_label.setText("-- mm/s" if object_speed_mm_s is None else f"{float(object_speed_mm_s):.1f} mm/s")
+        count_label = self.metric_labels.get("count")
+        if count_label is not None:
+            count_label.setText(f"{int(entry_count)} / {int(fully_painted_count)}")
 
     def set_robot_status(self, robot, status, message):
         index = int(robot) - 1
@@ -539,7 +594,12 @@ class OperatorHMI(QMainWindow):
             self._operation_state = normalized
         if normalized == "RUNNING":
             self._operation_started_since_reset = True
+            if self._operation_timer_started_at is None:
+                self._operation_timer_started_at = time.monotonic()
         elif normalized == "READY" and previous == "RESETTING":
+            if self._operation_timer_started_at is not None:
+                self._operation_elapsed_seconds += max(0.0, time.monotonic() - self._operation_timer_started_at)
+                self._operation_timer_started_at = None
             self._operation_started_since_reset = False
         self._refresh_start_enabled()
         if message:
@@ -601,6 +661,13 @@ class OperatorHMI(QMainWindow):
 
     def _update_clock(self):
         self.clock_label.setText(datetime.now().strftime("%H:%M:%S"))
+        elapsed = self._operation_elapsed_seconds
+        if self._operation_timer_started_at is not None:
+            elapsed += max(0.0, time.monotonic() - self._operation_timer_started_at)
+        total_seconds = int(elapsed)
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        self.metric_labels["time"].setText(f"{hours:02d}:{minutes:02d}:{seconds:02d}")
 
     def set_shutdown_callback(self, callback):
         self._shutdown_callback = callback
