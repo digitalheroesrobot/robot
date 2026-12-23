@@ -40,7 +40,7 @@ from rclpy.time import Time
 from moveit_msgs.srv import ApplyPlanningScene, GetStateValidity
 from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
-from shape_msgs.msg import SolidPrimitive
+from shape_msgs.msg import Mesh, MeshTriangle, SolidPrimitive
 from std_msgs.msg import String
 
 
