@@ -735,10 +735,16 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             for r in dense:
                 r["group_id"]=group_id;r["stroke_id"]=stroke_id
                 r[BATCH]=rows[0][BATCH]
-                if side_parts:r["_atx_side_source_group"]=gid
+                if side_parts:
+                    r.update(_atx_side_source_group=gid,
+                             _atx_side_area_start_x_m=float(route["start_x_m"]),
+                             _atx_side_area_end_x_m=float(route["end_x_m"]))
                 for guide in r.get("_standard_guide",[]):
                     guide[BATCH]=rows[0][BATCH]
-                    if side_parts:guide["_atx_side_source_group"]=gid
+                    if side_parts:
+                        guide.update(_atx_side_source_group=gid,
+                                     _atx_side_area_start_x_m=float(route["start_x_m"]),
+                                     _atx_side_area_end_x_m=float(route["end_x_m"]))
                 r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
             expanded=expand_standard_drafts(dense,factor,actor,spacing)
             if stroke.get("hole_route"):

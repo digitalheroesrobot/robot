@@ -2502,10 +2502,12 @@ class ProductViewer(QWidget):
         self._recorded_group_highlight_actor=None
         gid=getattr(self,"_recorded_group_highlight_id",None)
         if gid is not None:
+            from core.recorded_painting_areas import area_member_ids
+            member_ids=area_member_ids(self._interactive_spray_records,gid)
             points=np.asarray([record["nozzle_point_world"]
                 for record in self._interactive_spray_records
                 if bool(record.get("spray_on",True))
-                and int(record.get("group_id",int(record.get("stroke_id",0))+1))==gid],dtype=float).reshape(-1,3)
+                and int(record.get("group_id",int(record.get("stroke_id",0))+1)) in member_ids],dtype=float).reshape(-1,3)
             if len(points):
                 # One non-pickable point cloud; no per-waypoint actors,
                 # no editing indices, no geometry or analysis changes.

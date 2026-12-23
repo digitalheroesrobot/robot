@@ -5854,7 +5854,11 @@ class MainWindow(QMainWindow):
             lines=["Independent stationary group preflights; no combined conveyor schedule."]
             for g in groups:
                 chosen=g["selected_x_m"]
-                lines.append(f"Group {g['group_id']}: confirmed X={g['confirmed_x_m']:.6f} m; "
+                key=(g["kind"],g["archive_id"],g["group_id"])
+                source_rows=source_groups.get(key,[])
+                source=source_rows[0].get("_atx_side_source_group") if source_rows else None
+                label=(f"Side surface group {source} / stroke {g['group_id']}" if source is not None else f"Group {g['group_id']}")
+                lines.append(f"{label}: confirmed X={g['confirmed_x_m']:.6f} m; "
                     +(f"FULL PREFLIGHT PASSED at {chosen:.6f} m" if chosen is not None else
                       "NOT FULLY VALIDATED — retained for AT3/reanalysis"))
                 for a in g["attempts"]:
@@ -7779,7 +7783,8 @@ class MainWindow(QMainWindow):
                     int(group_records[0].get("_repeat_count", 1)),
                 ),
             })
-        return result
+        from core.recorded_painting_areas import aggregate_area_metrics
+        return aggregate_area_metrics(records,result)
 
     def _on_recorded_spray_group_selected(self,current,previous=None):
         if getattr(self,"_recorded_spray_list_updating",False):
@@ -7823,10 +7828,15 @@ class MainWindow(QMainWindow):
         )
 
         list_widget=self.recorded_spray_group_list
+        has_side=any(m.get("side_source_group") is not None for m in metrics)
+        # The chronological side strokes already have assigned conveyor slots.
+        # Dragging/renumbering their parent area would invalidate those slots.
+        list_widget.setDragEnabled(not has_side)
+        list_widget.setAcceptDrops(not has_side)
         self.recorded_spray_path_empty_label.setVisible(not metrics)
         list_widget.setVisible(bool(metrics))
         self.recorded_spray_path_total_label.setText(total_text)
-        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"],m["materialized_repeat_count"],m["surface_group_ids"],m.get("atx_speed"))
+        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"],m["materialized_repeat_count"],m["surface_group_ids"],m.get("atx_speed"),m.get("member_ids"),m.get("area_x"),m.get("surface_count"),m.get("speed_range"))
                         for m in metrics)
         if signature==getattr(self,"_recorded_spray_panel_signature",None) and list_widget.count()==len(metrics):
             return
@@ -7871,7 +7881,8 @@ class MainWindow(QMainWindow):
                 row_layout.setContentsMargins(10, 5, 8, 5)
                 row_layout.setSpacing(10)
 
-                group_label = QLabel(f"SPRAY {int(metric['draw_order'])}")
+                side=metric.get("side_source_group")
+                group_label = QLabel(f"SIDE GROUP {side}" if side is not None else f"SPRAY {int(metric['draw_order'])}")
                 group_label.setObjectName("SprayGroupName")
                 group_label.setMinimumWidth(76)
                 row_layout.addWidget(group_label)
@@ -7890,7 +7901,15 @@ class MainWindow(QMainWindow):
                 )
                 time_label.setObjectName("SprayGroupMetric")
                 metric_layout.addWidget(time_label)
-                if metric["surface_group_ids"]:
+                if side is not None:
+                    area=metric.get("area_x")
+                    detail=f"{metric['stroke_count']} vertical strokes · {metric['surface_count']} surfaces"
+                    if area:detail+=f" · X {area[0]:.4f}–{area[1]:.4f} m"
+                    surface_group_label=QLabel(detail)
+                    surface_group_label.setWordWrap(True)
+                    surface_group_label.setObjectName("SprayGroupMetric")
+                    metric_layout.addWidget(surface_group_label)
+                elif metric["surface_group_ids"]:
                     surface_group_label=QLabel("SURFACE GROUP  "+", ".join(map(str,metric["surface_group_ids"])))
                     surface_group_label.setObjectName("SprayGroupMetric")
                     metric_layout.addWidget(surface_group_label)
@@ -7905,7 +7924,7 @@ class MainWindow(QMainWindow):
                 repeat_spin.setRange(1, 99)
                 baked = int(metric.get("materialized_repeat_count", 1))
                 repeat_spin.setValue(baked if baked > 1 else int(metric.get("repeat_count", 1)))
-                repeat_spin.setEnabled(baked == 1)
+                repeat_spin.setEnabled(baked == 1 and side is None)
                 if baked > 1:
                     repeat_label.setText("ROUNDS")
                 repeat_spin.setFixedWidth(62)
@@ -7921,6 +7940,9 @@ class MainWindow(QMainWindow):
                 )
                 repeat_layout.addWidget(repeat_label)
                 repeat_layout.addWidget(repeat_spin)
+                if side is not None:
+                    repeat_label.setText("FIXED")
+                    repeat_spin.setToolTip("Side strokes have fixed ATX conveyor slots; rerun optimization for more passes.")
                 row_layout.addLayout(repeat_layout)
 
                 delete_button = QPushButton()
@@ -7929,10 +7951,10 @@ class MainWindow(QMainWindow):
                 delete_button.setIcon(self.style().standardIcon(QStyle.SP_TrashIcon))
                 delete_button.setIconSize(QSize(15, 15))
                 delete_button.setToolTip(
-                    f"Delete SPRAY {int(metric['draw_order'])}"
+                    (f"Delete SIDE GROUP {side} (all vertical strokes)" if side is not None else f"Delete SPRAY {int(metric['draw_order'])}")
                 )
                 delete_button.setAccessibleName(
-                    f"Delete SPRAY {int(metric['draw_order'])}"
+                    (f"Delete SIDE GROUP {side} (all vertical strokes)" if side is not None else f"Delete SPRAY {int(metric['draw_order'])}")
                 )
                 delete_button.setStyleSheet(
                     "QPushButton#SprayGroupDeleteButton {"
@@ -7985,6 +8007,9 @@ class MainWindow(QMainWindow):
             return
 
         records = getattr(self.viewer, "_interactive_spray_records", [])
+        from core.recorded_painting_areas import recorded_areas
+        if any(a["group_id"]==group_id and a["side_source_group"] is not None for a in recorded_areas(records)):
+            return
         changed = False
         for record in records:
             record_group_id = int(
@@ -8013,11 +8038,15 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             return
 
+        from core.recorded_painting_areas import recorded_areas
+        area=next((a for a in recorded_areas(self.viewer._interactive_spray_records) if a["group_id"]==group_id),None)
+        label=(f"SIDE GROUP {area['side_source_group']} ({len(area['member_ids'])} vertical strokes)"
+               if area and area["side_source_group"] is not None else f"SPRAY GROUP {group_id}")
         answer = QMessageBox.question(
             self,
             "DELETE SPRAY GROUP",
             (
-                f"Delete SPRAY GROUP {group_id}?\n\n"
+                f"Delete {label}?\n\n"
                 "Only the selected spray group will be deleted. "
                 "The current page, camera, and view mode will remain unchanged.\n\n"
                 "Use BACK when you want to navigate to another page."
@@ -8048,14 +8077,9 @@ class MainWindow(QMainWindow):
         # Keep every surviving group_id and stroke_id unchanged: these IDs
         # are also used by the route actor and playback segmentation, and
         # compacting group IDs here can make unrelated strokes collide.
-        remaining_records = [
-            record
-            for record in records
-            if int(record.get(
-                "group_id",
-                int(record.get("stroke_id", 0)) + 1,
-            )) != group_id
-        ]
+        from core.recorded_painting_areas import area_member_ids,execution_group_id,recorded_areas
+        removed=area_member_ids(records,group_id)
+        remaining_records = [record for record in records if execution_group_id(record) not in removed]
         if len(remaining_records) == len(records):
             return
 
@@ -8098,7 +8122,7 @@ class MainWindow(QMainWindow):
         self._refresh_workflow_ui()
         self.status_bar.showMessage(
             f"SPRAY GROUP {group_id} DELETED · "
-            f"{len(remaining_group_ids)} GROUP(S) REMAIN · "
+            f"{len(recorded_areas(remaining_records))} GROUP(S) REMAIN · "
             "CURRENT PAGE AND VIEW UNCHANGED"
         )
 
@@ -8121,6 +8145,10 @@ class MainWindow(QMainWindow):
             return
 
         records = list(getattr(self.viewer, "_interactive_spray_records", []))
+        if any(r.get("_atx_side_source_group") is not None for r in records):
+            self._recorded_spray_panel_signature=None
+            self._refresh_recorded_spray_path_panel()
+            return
         grouped_records = {}
         for record in records:
             group_id = int(record.get("group_id", int(record.get("stroke_id", 0)) + 1))

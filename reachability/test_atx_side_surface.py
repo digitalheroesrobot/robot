@@ -58,6 +58,10 @@ class SideTests(unittest.TestCase):
             dense=finish_sparse_groups(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
         self.assertEqual(len({r["group_id"] for r in dense}),3)
         self.assertEqual({r["_atx_side_source_group"] for r in dense},{1})
+        from core.recorded_painting_areas import recorded_areas
+        self.assertEqual(len(recorded_areas(dense)),1)
+        self.assertEqual({r["_atx_side_area_start_x_m"] for r in dense},{route["start_x_m"]})
+        self.assertEqual({r["_atx_side_area_end_x_m"] for r in dense},{route["end_x_m"]})
         from core.trajectory_x_search import ordered_groups
         from core.confirmed_world_x import confirmed_x
         grouped=ordered_groups(dense)
@@ -197,6 +201,54 @@ class SideTests(unittest.TestCase):
         np.testing.assert_allclose(world,[[765.,210.,130.],[777.,210.,170.]],atol=1e-9)
         reverse=compensated_guide_points(points[::-1],matrix,.785,.03,100.)
         np.testing.assert_allclose(reverse,[[765.,210.,170.],[777.,210.,130.]],atol=1e-9)
+
+    def test_same_side_id_multiple_surfaces_one_area_with_distinct_timed_strokes(self):
+        from core.atx_side_surface import separate_side_assignments
+        from core.recorded_painting_areas import recorded_areas,aggregate_area_metrics,area_member_ids
+        from core.confirmed_world_x import BATCH
+        c=copy.deepcopy(self.cat)
+        c["surface_groups"]={"1":7,"2":7,"3":7}
+        c["surface_methods"]={str(i):"side_surface" for i in (1,2,3)}
+        c["selected_surface_ids"]=[1,2,3];c["selected_group_ids"]=[7]
+        for i,pose in enumerate(c["poses"]):
+            pose.update(group_id=7,surface_id=i//3+1)
+        for i,stroke in enumerate(c["_standard_geometry"]["strokes"],1):
+            stroke.update(patch_id=i,surface_group_id=7)
+        result=select_sampled_groups(c)
+        self.assertEqual(len(result["groups"]),1)
+        route=result["groups"][0]
+        self.assertEqual(route["group"],7)
+        self.assertEqual(len(route["surface_methods"]),3)
+        self.assertEqual(len(route["side_partials"]),3)
+        self.assertEqual(separate_side_assignments({1:7,2:7,3:7},{i:"side_surface" for i in (1,2,3)}),
+                         {1:7,2:7,3:7})
+        # The recorded panel groups independently timed machine-stroke IDs
+        # by original source area; repeated source IDs from other batches
+        # and normal Circle/Edge/Hole IDs are not accidentally merged.
+        rows=[];metrics=[]
+        for i,part in enumerate(route["side_partials"],10):
+            rows.append(dict(group_id=i,stroke_id=i-1,_atx_side_source_group=7,
+                surface_id=i-9,**{BATCH:"batch-A",FIELD:part["start_x_m"],
+                "_atx_end_x_m":part["end_x_m"],"_atx_side_area_start_x_m":route["start_x_m"],
+                "_atx_side_area_end_x_m":route["end_x_m"]}))
+            metrics.append(dict(group_id=i,draw_order=i,duration_s=part["painting_time_s"],
+                distance_mm=part["length_mm"],repeat_count=1,atx_speed=part["speed_mm_s"]))
+        normal=dict(group_id=7,stroke_id=6,surface_id=4)
+        other=dict(rows[0],group_id=20,stroke_id=19,**{BATCH:"batch-B"})
+        rows.extend([normal,other])
+        metrics.extend([dict(metrics[0],group_id=7),dict(metrics[0],group_id=20)])
+        areas=recorded_areas(rows)
+        self.assertEqual([a["member_ids"] for a in areas],[[10,11,12],[7],[20]])
+        self.assertEqual(area_member_ids(rows,10),{10,11,12})
+        self.assertEqual(area_member_ids(rows,7),{7})
+        merged=aggregate_area_metrics(rows,metrics)
+        self.assertEqual(len(merged),3)
+        self.assertEqual(merged[0]["side_source_group"],7)
+        self.assertEqual(merged[0]["surface_count"],3)
+        self.assertEqual(merged[0]["stroke_count"],3)
+        self.assertAlmostEqual(merged[0]["distance_mm"],sum(p["length_mm"] for p in route["side_partials"]))
+        self.assertEqual(merged[0]["area_x"],(route["start_x_m"],route["end_x_m"]))
+        self.assertEqual(merged[1],metrics[3])
 
     def test_automatic_mixed_group_separation(self):
         from core.atx_side_surface import separate_side_assignments
