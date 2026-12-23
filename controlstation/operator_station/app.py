@@ -94,6 +94,18 @@ def main():
     trajectory_runner = CsvJsonTrajectoryManager(window)
     painting_orchestrator = PaintingOrchestrator(window)
     visualization.entry_crossed.connect(painting_orchestrator.handle_entry_crossing)
+    painting_orchestrator.metrics_changed.connect(
+        lambda metrics: window.set_production_metrics(
+            metrics.get("object_speed_mm_s"),
+            metrics.get("entry_count", 0),
+            metrics.get("fully_painted_count", 0),
+        )
+    )
+    painting_orchestrator.painting_activity_changed.connect(
+        visualization.set_robot_painting_active
+    )
+    visualization.tcp_speed_changed.connect(window.set_painting_speed)
+    window.set_production_metrics(None, 0, 0)
 
     # Fake-input-only MegaPose receiver; the Control Station camera module stays untouched.
     megapose_receiver = MegaPosePoseReceiver(window)
