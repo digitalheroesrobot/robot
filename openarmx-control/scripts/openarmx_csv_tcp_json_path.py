@@ -1258,6 +1258,8 @@ class OpenArmXCSVTcpJsonPath(Node):
                 )
             return trajectory
 
+        if product_time_offset is not None:
+            self._apply_dynamic_product_collision(time.monotonic())
         self._emit_status('PLAN_FAIL',f'{label}: all MoveGroup joint-goal profiles failed; last_reason={last_reason}.')
         return None
 
