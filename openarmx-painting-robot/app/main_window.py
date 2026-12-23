@@ -3893,7 +3893,7 @@ class MainWindow(QMainWindow):
         atx_pending=bool(self._pending_atx_routes())
         can_generate_route = (
             route_page
-            and ((recording and route_has_unfinished_samples) or atx_pending)
+            and recording and route_has_unfinished_samples and not atx_pending
             and not has_uncommitted_group
         )
         self.save_spray_group_button.setVisible(route_page and (recording or atx_pending))
@@ -3906,6 +3906,7 @@ class MainWindow(QMainWindow):
             if isinstance(item, dict)
         ]
         self.save_spray_group_button.setText(
+            "APPLY ATX GROUP" if atx_pending and not has_uncommitted_group else
             f"SAVE GROUP {max(existing_group_ids, default=0) + pending_groups + 1}"
         )
         # Keep GROUP SAVE available throughout route editing. The handler
@@ -6779,8 +6780,12 @@ class MainWindow(QMainWindow):
                 dialog=ATXPoseReport(vertices,faces,product,camera,result,self,prepared=selection,
                                      availability=availability)
                 dialog.exec()
+                # Both live analysis and loaded JSON use the same selected
+                # interval and common-pose subset, not the original ranking.
+                self._atx_handoff["routes"]=list(dialog.routes)
+                self._atx_handoff["failures"]=list(dialog.failed_groups)
                 if dialog.selected_routes:
-                    self._commit_atx_handoff(dialog.selected_routes,finish=dialog.finish_requested,confirmed=True)
+                    self._commit_atx_handoff(dialog.selected_routes,finish=True,confirmed=True)
                 self._refresh_workflow_ui()
                 return
             from ui.conveyor_native_dialog import ConveyorNativeReport
@@ -6892,7 +6897,11 @@ class MainWindow(QMainWindow):
             saved={r["group"] for r in routes}
             handoff["routes"]=[r for r in pending if r["group"] not in saved]
             self._refresh_workflow_ui()
-            if finish:self._finish_interactive_spray_path()
+            # ATX already materialized and CAD-checked its selected groups.
+            # Finalize the viewer immediately only if no unrelated raw manual
+            # group remains queued; never silently consume another drawing.
+            if not getattr(self.viewer,"_interactive_pending_spray_strokes",[]):
+                self._finish_interactive_spray_path(from_atx=True)
             return True
         except Exception as exc:
             QMessageBox.warning(self,"Save ATX group",str(exc))
@@ -6943,6 +6952,19 @@ class MainWindow(QMainWindow):
                 elif pending or gid in manual_groups:
                     raise ValueError("Drawn group changed since ATX. Run manual ATX again.")
             merged=append_route_records(merged,records,gap_s=.01)
+        # Validate/materialize before mutating saved records or consuming raw
+        # controls. A rejected area/speed/CAD route can be retried intact.
+        from PySide6.QtCore import QEventLoop
+        self.route_generation_progress.show()
+        self.status_bar.showMessage("APPLYING ATX ROUTE — CHECKING CAD AND TIMING")
+        self.finish_spray_path_button.setEnabled(False)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+            merged,_=self._materialize_atx_records(merged)
+        finally:
+            self.route_generation_progress.hide()
+            QApplication.restoreOverrideCursor()
         if consumed:
             self.viewer._interactive_pending_spray_strokes=[r for i,r in enumerate(pending) if i not in consumed]
             # Clear old raw previews only after a successful handoff; leave
@@ -6971,8 +6993,7 @@ class MainWindow(QMainWindow):
         self._refresh_recorded_spray_path_panel()
         self._refresh_workflow_ui()
         self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
-            f"X={target[0,3]:.6f} m · FINISH SPRAY PATH",15000)
-        if finish:self._finish_interactive_spray_path()
+            f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
 
     def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""
@@ -8109,14 +8130,49 @@ class MainWindow(QMainWindow):
         )
         self._refresh_workflow_ui()
 
-    def _finish_interactive_spray_path(self):
-        """Finalize only the groups explicitly committed with GROUP SAVE."""
+    def _materialize_atx_records(self, records):
+        """CAD-check ATX drafts without mutating the viewer until successful."""
+        hole_checks=0
+        if any("_atx_sparse_control_id" in r for r in records):
+            from core.atx_route_draft import finish_sparse_groups
+            from ui.world_robot_settings import workspace_motion_settings
+            factor=float(MM_PER_UNIT[self.coordinate_unit])
+            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+            footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
+            profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
+            labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            motion=workspace_motion_settings(self.world_robot_settings)
+            def hole_sample_validator(point,quaternion):
+                nonlocal hole_checks
+                hole_checks+=1
+                from scipy.spatial.transform import Rotation
+                # Collision helpers use this same mesh transform.
+                matrix=self.viewer._interactive_spray_transform
+                nozzle=matrix[:3,:3]@(np.asarray(point)/factor)+matrix[:3,3]
+                direction=matrix[:3,:3]@Rotation.from_quat(quaternion).as_matrix()[:,2]
+                direction/=np.linalg.norm(direction)
+                _,gun=self.viewer._interactive_build_gun_visual(nozzle,direction,render=False)
+                return (self.viewer._interactive_spray_surface is not None
+                        and not self.viewer._interactive_check_gun_collision(gun)
+                        and not self.viewer._interactive_hole_spray_plume_touches_wall(nozzle,direction))
+            records=finish_sparse_groups(records,
+                np.asarray(self.current_mesh.vertices,float)*factor,np.asarray(self.current_mesh.faces,int),
+                labels,allowed,profile,float(self.robot_settings["waypoint_spacing_mm"]),
+                fixed_x_tilt_limit(self.robot_settings),factor,self.viewer.get_product_transform(),
+                motion["workspace_conveyor_speed_mm_s"]/1000.,
+                float(self.robot_settings["at2_min_paint_speed_mm_s"]),
+                float(self.robot_settings["at2_max_paint_speed_mm_s"]),
+                hole_sample_validator=hole_sample_validator,
+                preferred_speed=float(self.robot_settings["painting_speed_mm_s"]))
+        return records,hole_checks
+
+    def _finish_interactive_spray_path(self, *,from_atx=False):
+        """Finalize explicitly saved manual groups or an applied ATX route."""
         if self._operation_running or getattr(self,"_finishing_spray_route",False):return
-        pending_atx=self._pending_atx_routes()
-        if pending_atx and (not getattr(self.viewer,"_interactive_pending_spray_strokes",[])
-                            or all(r.get("manual_controls") is True for r in pending_atx)):
-            self._commit_atx_handoff(finish=True)
-            return
+        # A pending ATX result is applied through its dedicated handoff. The
+        # generic Finish button must never substitute recommended X areas.
+        if self._pending_atx_routes() and not from_atx:return
         if not self.viewer._interactive_spray_active:return
         uncommitted = [
             item for item in (
@@ -8151,37 +8207,7 @@ class MainWindow(QMainWindow):
         try:
             QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
             records=self.viewer._interactive_spray_records
-            if any("_atx_sparse_control_id" in r for r in records):
-                from core.atx_route_draft import finish_sparse_groups
-                from ui.world_robot_settings import workspace_motion_settings
-                factor=float(MM_PER_UNIT[self.coordinate_unit])
-                profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
-                footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
-                profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
-                labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-                allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
-                motion=workspace_motion_settings(self.world_robot_settings)
-                def hole_sample_validator(point,quaternion):
-                    nonlocal hole_checks
-                    hole_checks+=1
-                    from scipy.spatial.transform import Rotation
-                    # Collision helpers use this same mesh transform.
-                    matrix=self.viewer._interactive_spray_transform
-                    nozzle=matrix[:3,:3]@(np.asarray(point)/factor)+matrix[:3,3]
-                    direction=matrix[:3,:3]@Rotation.from_quat(quaternion).as_matrix()[:,2]
-                    direction/=np.linalg.norm(direction)
-                    _,gun=self.viewer._interactive_build_gun_visual(nozzle,direction,render=False)
-                    return (self.viewer._interactive_spray_surface is not None
-                            and not self.viewer._interactive_check_gun_collision(gun)
-                            and not self.viewer._interactive_hole_spray_plume_touches_wall(nozzle,direction))
-                self.viewer._interactive_spray_records=finish_sparse_groups(records,
-                    np.asarray(self.current_mesh.vertices,float)*factor,np.asarray(self.current_mesh.faces,int),
-                    labels,allowed,profile,float(self.robot_settings["waypoint_spacing_mm"]),
-                    fixed_x_tilt_limit(self.robot_settings),factor,self.viewer.get_product_transform(),
-                    motion["workspace_conveyor_speed_mm_s"]/1000.,
-                    float(self.robot_settings["at2_min_paint_speed_mm_s"]),
-                    float(self.robot_settings["at2_max_paint_speed_mm_s"]),
-                    hole_sample_validator=hole_sample_validator)
+            self.viewer._interactive_spray_records,hole_checks=self._materialize_atx_records(records)
             result = self.viewer.finish_interactive_spray_path()
         except Exception as exc:
             error=str(exc)

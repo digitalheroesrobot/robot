@@ -115,6 +115,53 @@ class ManualTests(unittest.TestCase):
             self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],length/speed)
             self.assertLessEqual(length/speed,window+1e-9)
 
+    def test_selected_x_area_and_preferred_speed_survive_finish(self):
+        c=self.hole_catalogue()
+        # Recommendation covers the full three-station window.
+        recommended=select_sampled_groups(c)["groups"][0]
+        self.assertEqual((recommended["start_x_m"],recommended["end_x_m"]),(.405,.5))
+        chosen=select_sampled_groups(c,selected_windows={1:(1,2)})["groups"][0]
+        self.assertEqual((chosen["start_x_m"],chosen["end_x_m"]),(.45,.5))
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        sparse=sparse_group_records(chosen,1.,np.eye(4),150.,sig)
+        for preferred,expected in ((150.,150.),(400.,300.),(1.,30.)):
+            dense=finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),
+                .03,30.,300.,hole_sample_validator=lambda p,q:True,preferred_speed=preferred)
+            length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in dense],axis=0),axis=1).sum()
+            for r in dense:
+                self.assertAlmostEqual(r["_standard_confirmed_world_x_m"],.45)
+                self.assertAlmostEqual(r["_atx_end_x_m"],.5)
+                self.assertAlmostEqual(r["_atx_window_s"],(.5-.45)/.03)
+                self.assertAlmostEqual(r["_atx_target_speed_mm_s"],expected)
+                self.assertAlmostEqual(r["_atx_painting_time_s"],length/expected)
+                self.assertLessEqual(.45+.03*r["_atx_painting_time_s"],.5)
+
+    def test_selected_x_area_intersects_all_stations_without_fallback(self):
+        c=self.hole_catalogue()
+        c["stations"][1]["solutions"]=[dict(pose_index=i) for i in (0,2,3)]
+        result=select_sampled_groups(c,selected_windows={1:(0,2)})
+        route=result["groups"][0]
+        self.assertEqual(route["covered_pose_ids"],[3,4])
+        c["stations"][1]["solutions"]=[dict(pose_index=0)]
+        result=select_sampled_groups(c,selected_windows={1:(0,2)})
+        self.assertFalse(result["groups"])
+        self.assertIn("Selected X area",result["failed_groups"][0]["reason"])
+        for area in ((2,0),(1,1),(-1,2),(0,3)):
+            self.assertFalse(select_sampled_groups(c,selected_windows={1:area})["groups"])
+
+    def test_required_speed_above_preferred_and_maximum(self):
+        c=self.hole_catalogue()
+        c["world_x_m"]=[.405,.407,.408]
+        route=select_sampled_groups(c,selected_windows={1:(0,1)})["groups"][0]
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        sparse=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        dense=finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),
+            .03,30.,300.,hole_sample_validator=lambda p,q:True,preferred_speed=100.)
+        self.assertAlmostEqual(dense[0]["_atx_target_speed_mm_s"],180.)
+        with self.assertRaisesRegex(ValueError,"required speed"):
+            finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),
+                .03,30.,150.,hole_sample_validator=lambda p,q:True,preferred_speed=100.)
+
     def test_hole_cannot_bridge_failed_controls(self):
         c=self.hole_catalogue()
         for st in c["stations"]:st["solutions"]=[dict(pose_index=i) for i in [0,2,3]]
@@ -153,3 +200,4 @@ class ManualTests(unittest.TestCase):
         r["poses"][0].pop("hole_route")
         with self.assertRaises(ValueError):case.load()
 if __name__=="__main__":unittest.main()
+

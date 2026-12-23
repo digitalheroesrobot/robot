@@ -130,12 +130,13 @@ def group_speed(rows,minimum,maximum):
     return float(tagged[0])
 
 
-def select_sampled_groups(catalogue, *, availability=None):
+def select_sampled_groups(catalogue, *, availability=None, selected_windows=None):
     """Select the greatest common set of passed controls over adjacent X samples.
 
     Pure catalogue arithmetic: no new IK, CAD generation or interpolation.
     An isolated terminal station may retain controls for stationary AT2.
-    It does not establish a moving availability window.
+    It does not establish a moving availability window. Explicit selected
+    windows use inclusive station indices and never fall back to ranking.
     """
     from core.atx_group_availability import group_availability
     grid=catalogue["world_x_m"]
@@ -165,28 +166,45 @@ def select_sampled_groups(catalogue, *, availability=None):
         return runs
     stations={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
     ready=[]; failed=[]; ranked=[]
+    selected_windows=selected_windows or {}
     for gid,info in (group_availability(catalogue) if availability is None else availability).items():
         rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
         sets=[stations.get(i,set())&rows for i in range(len(grid))]
         best=None; seen=set()
-        for i in range(len(grid)-1):
-            for common in continuous_options(frozenset(sets[i]&sets[i+1]),rows):
-                if len(common)<2 or (best and len(common)<len(best[1])):continue
-                if (i,common) in seen:continue
-                lo,hi=i,i+1
-                while lo>0 and common<=sets[lo-1]:lo-=1
-                while hi+1<len(grid) and common<=sets[hi+1]:hi+=1
-                seen.update((j,common) for j in range(lo,hi))
-                score=(len(common),grid[hi]-grid[lo],-grid[lo])
-                if best is None or score>best[0]:best=(score,common,lo,hi)
-        # Preserve existing positive-window selection. Only if no such
-        # route exists rank the independently passed one-station controls.
-        if best is None:
-            for i,passed in enumerate(sets):
-                for common in continuous_options(frozenset(passed),rows):
-                    if len(common)<2:continue
-                    score=(len(common),0.,-grid[i])
-                    if best is None or score>best[0]:best=(score,common,i,i)
+        if gid in selected_windows:
+            # User-selected endpoints are exact catalogue stations. Intersect
+            # every intervening sample (including unknown/missing stations).
+            lo,hi=selected_windows[gid]
+            if not (isinstance(lo,int) and isinstance(hi,int) and 0<=lo<hi<len(grid)):
+                failed.append(dict(group=gid,reason="Select two distinct sampled X stations in increasing order."))
+                continue
+            common=frozenset(set.intersection(*sets[lo:hi+1]))
+            for option in continuous_options(common,rows):
+                if len(option)<2:continue
+                score=(len(option),grid[hi]-grid[lo],-grid[lo])
+                if best is None or score>best[0]:best=(score,option,lo,hi)
+            if best is None:
+                failed.append(dict(group=gid,reason="Selected X area has fewer than two continuous common passed controls; choose another area."))
+                continue
+        else:
+            for i in range(len(grid)-1):
+                for common in continuous_options(frozenset(sets[i]&sets[i+1]),rows):
+                    if len(common)<2 or (best and len(common)<len(best[1])):continue
+                    if (i,common) in seen:continue
+                    lo,hi=i,i+1
+                    while lo>0 and common<=sets[lo-1]:lo-=1
+                    while hi+1<len(grid) and common<=sets[hi+1]:hi+=1
+                    seen.update((j,common) for j in range(lo,hi))
+                    score=(len(common),grid[hi]-grid[lo],-grid[lo])
+                    if best is None or score>best[0]:best=(score,common,lo,hi)
+            # Preserve existing positive-window selection. Only if no such
+            # route exists rank the independently passed one-station controls.
+            if best is None:
+                for i,passed in enumerate(sets):
+                    for common in continuous_options(frozenset(passed),rows):
+                        if len(common)<2:continue
+                        score=(len(common),0.,-grid[i])
+                        if best is None or score>best[0]:best=(score,common,i,i)
         if best is None:
             failed.append(dict(group=gid,reason="No two or more controls share a sampled X position."))
             continue
@@ -447,12 +465,15 @@ def hole_plane_path(poses,spacing,validator):
 
 
 def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,tilt,
-                         factor,actor,conveyor,minimum,maximum,*,hole_sample_validator=None):
+                         factor,actor,conveyor,minimum,maximum,*,hole_sample_validator=None,preferred_speed=None):
     """Materialize saved ATX groups only at normal Finish Spray Path.
 
     Preserve every saved control and its chosen X window. Separate checked
     bore arcs become independent spray groups, never spray-on gap bridges.
     Interpolate with existing CAD checks; no scheduler or reranking.
+    For positive windows, prefer the configured cruise (if supplied) while
+    meeting the minimum speed required by the available time. AT2/AT4
+    certification remains mandatory.
     An isolated terminal station uses minimum speed, with a provisional
     forward interval only if it fits the configured range and other groups.
     """
@@ -464,6 +485,10 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
     from core.confirmed_world_x import BATCH
     if not (math.isfinite(conveyor) and conveyor>0 and 30<=minimum<=maximum<=300):
         raise ValueError("Positive conveyor speed and approved 30–300 mm/s range required.")
+    if preferred_speed is not None:
+        if not math.isfinite(preferred_speed) or preferred_speed<=0:
+            raise ValueError("Preferred painting speed must be positive and finite.")
+        preferred_speed=min(maximum,max(minimum,float(preferred_speed)))
     signature=context_signature(vertices,faces,labels,allowed,profile,spacing,tilt)
     out=[]
     # Check saved groups too (including groups from other catalogue loads).
@@ -597,9 +622,11 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                             stationary_only=not moving_proposal)
             else:
                 if seconds<=0:raise ValueError(f"Group {gid}: invalid conveyor window.")
-                speed=max(minimum,length/seconds)
-                if speed>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {speed:.3f} mm/s exceeds {maximum:.3f} mm/s.")
-                speed=min(speed,maximum)
+                required=max(minimum,length/seconds)
+                if required>maximum+1e-9:raise ValueError(f"Group {gid}: required speed {required:.3f} mm/s exceeds {maximum:.3f} mm/s.")
+                # Prefer the operator's configured cruise when there is room.
+                # This is a candidate only: AT2 and AT4 certify the exact speed.
+                speed=min(maximum,max(required,preferred_speed or minimum))
                 timing=dict(window_s=seconds,painting_time_s=length/speed)
             dense=draft_records(dict(route,group=group_id,strokes=[stroke],speed_mm_s=speed,**timing),
                                 factor,actor,spacing)

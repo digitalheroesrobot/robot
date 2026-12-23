@@ -723,10 +723,10 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             f"saved={target:.6f} mm/s, length/time={effective_mm_s:.6f} mm/s, "
             f"painting={timing['nominal']:.6f}s, "
             f"actual end X={x+settings['conveyor']*timing['nominal']:.6f} m")
-        if manual_hole and (not math.isclose(expected_mm_s,target,rel_tol=1e-6,abs_tol=1e-5)
+        if manual_hole and (target+max(1e-5,expected_mm_s*1e-6)<expected_mm_s
                 or not math.isclose(effective_mm_s,target,rel_tol=1e-6,abs_tol=1e-5)):
             raise PlanRejected(f"Group {g['group_id']}: manual Hole ATX timing mismatch: "
-                f"source length {length_mm:.6f} mm requires {expected_mm_s:.6f} mm/s "
+                f"source length {length_mm:.6f} mm requires at least {expected_mm_s:.6f} mm/s "
                 f"(saved {target:.6f} mm/s, length/time {effective_mm_s:.6f} mm/s); "
                 "regenerate ATX and Finish Spray Path before AT2/AT4.")
         for section,length in zip(sections,lengths):
@@ -933,3 +933,4 @@ def export_csv(path, phases, model, settings):
         os.replace(name,path)
     finally:
         if os.path.exists(name): os.unlink(name)
+

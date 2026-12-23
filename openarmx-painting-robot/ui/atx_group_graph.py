@@ -13,6 +13,7 @@ class GroupPlot(QWidget):
     def __init__(self,parent=None):
         super().__init__(parent)
         self.rows=[]; self.grid=np.array([]); self.selected=0; self.provisional=False
+        self.selected_window=None
         self.setMinimumHeight(240)
         self.setMouseTracking(True)
 
@@ -23,6 +24,10 @@ class GroupPlot(QWidget):
 
     def set_station(self,index):
         self.selected=index
+        self.update()
+
+    def set_window(self,start,end):
+        self.selected_window=None if start is None or end is None else (start,end)
         self.update()
 
     def plot_rect(self):
@@ -55,6 +60,13 @@ class GroupPlot(QWidget):
         p.drawText(QRectF(rect.left(),rect.bottom()+23,rect.width(),18),
                    Qt.AlignmentFlag.AlignHCenter,"Product World X (m)")
         p.save(); p.setClipRect(rect.adjusted(-5,-5,5,5))
+        if self.selected_window:
+            a,b=self.selected_window
+            left=self.xy(a,0).x();right=self.xy(b,0).x()
+            p.fillRect(QRectF(left,rect.top(),max(2.,right-left),rect.height()),QColor(112,165,255,48))
+            p.setPen(QPen(QColor("#70a5ff"),1.5))
+            p.drawLine(self.xy(a,0),self.xy(a,100))
+            p.drawLine(self.xy(b,0),self.xy(b,100))
         previous=None
         for row in self.rows:
             pt=self.xy(row["x_m"],row["percent"])
@@ -178,3 +190,4 @@ class ATXGroupGraph(QWidget):
             r=info["rows"][index]
             self.detail.setText(f"Selected X {r['x_m']:.6f} m: {r['passed']}/{r['total']} {self.label}, "
                 f"{r['unresolved']} unresolved, {r['outside_bound']} outside bound, {r['unknown']} untested.")
+

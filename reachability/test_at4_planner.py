@@ -305,7 +305,7 @@ class AT4Tests(unittest.TestCase):
         np.testing.assert_allclose(axis,jr.reshape(-1,3,3,7)[:,:,2,:],atol=1e-12)
 
     def test_manual_hole_timing_audit_uses_final_nozzle_length(self):
-        for speed,window in ((150.,1.),(30.,8.)):
+        for speed,window in ((150.,1.),(30.,8.),(150.,2.)):
             group=self.atx_group(1,.72,speed,window)
             job=group["validated_job"]
             for row in job["source_records"]:
@@ -512,3 +512,4 @@ class AT4Tests(unittest.TestCase):
         with self.assertRaises(PlanRejected): self.inputs()
 
 if __name__=="__main__": unittest.main()
+

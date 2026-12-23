@@ -6651,7 +6651,7 @@ class ProductViewer(QWidget):
 
         gun_polydata = pv.merge(parts, merge_points=True)
         actors = []
-        if render:
+        if render and not getattr(self, "_interactive_hole_circle_mode", False):
             for part in parts:
                 actor = self.plotter.add_mesh(
                     part,
@@ -7276,7 +7276,7 @@ class ProductViewer(QWidget):
         )
         surface_excluded = surface_excluded or hole_plume_collision
         gun_actors, gun_polydata = self._interactive_build_gun_visual(
-            nozzle, direction
+            nozzle, direction, render=not hole_route
         )
         self._interactive_spray_gun_actors = gun_actors
         gun_collision = False
@@ -7291,7 +7291,7 @@ class ProductViewer(QWidget):
                 except Exception:
                     pass
             gun_actors, _ = self._interactive_build_gun_visual(
-                nozzle, direction, collision=True
+                nozzle, direction, render=not hole_route, collision=True
             )
             self._interactive_spray_gun_actors = gun_actors
         self._interactive_spray_surface_excluded = surface_excluded
@@ -7365,6 +7365,13 @@ class ProductViewer(QWidget):
                 self, "_interactive_spray_last_expensive_preview_time", 0.0
             )
             if previous > 0.0 and now - previous < (1.0 / 30.0):
+                # These actors are not yet in the live actor list.
+                for actor in gun_actors:
+                    try:
+                        self.plotter.remove_actor(actor, render=False)
+                    except Exception:
+                        pass
+                self._interactive_spray_gun_actors = []
                 return
             self._interactive_spray_last_expensive_preview_time = now
 
@@ -7440,6 +7447,13 @@ class ProductViewer(QWidget):
             self, "_interactive_spray_last_cursor_update_time", None
         )
         if previous is not None and now - previous < (1.0 / 30.0):
+            # These actors are not yet in the live actor list.
+            for actor in gun_actors:
+                try:
+                    self.plotter.remove_actor(actor, render=False)
+                except Exception:
+                    pass
+            self._interactive_spray_gun_actors = []
             return
         self._interactive_spray_last_cursor_update_time = now
         self._interactive_remove_live_actors()
@@ -8050,6 +8064,16 @@ class ProductViewer(QWidget):
                 self.plotter.render()
             return False
 
+        # Remove any existing cursor gun immediately, including when the
+        # opening pick misses. CAD collision geometry remains in use.
+        self._interactive_remove_live_actors()
+        for actor in getattr(self, "_interactive_spray_gun_actors", []):
+            try:
+                self.plotter.remove_actor(actor, render=False)
+            except Exception:
+                pass
+        self._interactive_spray_gun_actors = []
+        self.plotter.render()
         # H mode uses a reference plane, even if the opening pick fails.
         self._interactive_update_surface_angle_indicator(None)
         # H mode always resolves the detected bore axis, even when the

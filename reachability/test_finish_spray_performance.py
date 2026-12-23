@@ -13,12 +13,12 @@ from vtkmodules.vtkFiltersSources import vtkSphereSource
 VIEWER=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
 
 
-def method(name):
-    node=next(n for n in ast.walk(ast.parse(VIEWER.read_text()))
+def method(name, path=VIEWER, **extra):
+    node=next(n for n in ast.walk(ast.parse(path.read_text()))
               if isinstance(n,ast.FunctionDef) and n.name==name)
     node.decorator_list=[]
-    namespace=dict(np=np,vtkCollisionDetectionFilter=vtkCollisionDetectionFilter)
-    exec(compile(ast.Module(body=[node],type_ignores=[]),str(VIEWER),"exec"),namespace)
+    namespace=dict(np=np,vtkCollisionDetectionFilter=vtkCollisionDetectionFilter,**extra)
+    exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),namespace)
     return namespace[name]
 
 
@@ -71,6 +71,34 @@ class FinishPerformanceTests(unittest.TestCase):
         self.assertFalse(check(viewer,sphere((3.95,0,0),.3,20)))
         self.assertIsNot(viewer._interactive_spray_collision_filter,previous)
 
+    def test_hole_cursor_hides_gun_actors_but_preserves_collision_geometry(self):
+        added=[]
+        pv=SimpleNamespace(Cylinder=lambda **kw:kw,merge=lambda parts,**kw:parts)
+        build=method("_interactive_build_gun_visual",pv=pv)
+        viewer=SimpleNamespace(_interactive_hole_circle_mode=True,
+            _interactive_sprayer_profile={},_get_source_mm_factor=lambda:1.,
+            plotter=SimpleNamespace(add_mesh=lambda part,**kw:added.append(part) or part),
+            _interactive_set_cursor_overlay_depth=lambda actor:None)
+        actors,hidden=build(viewer,np.zeros(3),np.array([0.,0.,1.]))
+        self.assertEqual(actors,[])
+        self.assertEqual(added,[])
+        self.assertEqual(len(hidden),2)
+        viewer._interactive_hole_circle_mode=False
+        actors,visible=build(viewer,np.zeros(3),np.array([0.,0.,1.]))
+        self.assertEqual(len(actors),2)
+        for a,b in zip(hidden,visible):
+            np.testing.assert_array_equal(a["center"],b["center"])
+            self.assertEqual(a["height"],b["height"])
+            self.assertEqual(a["radius"],b["radius"])
+
+    def test_pending_atx_blocks_ordinary_finish(self):
+        main=VIEWER.parents[1]/"app/main_window.py"
+        finish=method("_finish_interactive_spray_path",path=main)
+        viewer=SimpleNamespace(_interactive_spray_active=True)
+        window=SimpleNamespace(_operation_running=False,viewer=viewer,
+                               _pending_atx_routes=lambda:[{"group":1}])
+        self.assertIsNone(finish(window))  # Must return before accessing any widgets.
+
     def test_route_preview_uses_saved_cruise(self):
         metrics=method("_build_interactive_route_metrics")
         records=[dict(nozzle_point_product=np.array([x,0,0]),stroke_id=1,
@@ -84,3 +112,4 @@ class FinishPerformanceTests(unittest.TestCase):
 
 
 if __name__=="__main__":unittest.main()
+

@@ -21,8 +21,11 @@ class ATXPoseReport(QDialog):
         self.pass_label="IK-provisional" if self.provisional else "passed"
         self.selected_routes=[]
         self.finish_requested=False
-        self.routes=(prepared or {}).get("groups",[])
-        self.failed_groups=(prepared or {}).get("failed_groups",[])
+        self.routes=list((prepared or {}).get("groups",[]))
+        self.failed_groups=list((prepared or {}).get("failed_groups",[]))
+        self._selected_windows={}
+        self._availability=availability
+        self._window_dirty=False
         self.route_plot=None; self.plot=None
         self._station_drawn=None; self._route_drawn=None; self._closing=False
         self.vertices=vertices; self.faces=faces; self.product=product; self.camera=camera
@@ -68,6 +71,25 @@ class ATXPoseReport(QDialog):
         self.tabs=QTabWidget(self); layout.addWidget(self.tabs,1)
         self.graph=ATXGroupGraph(result,self,availability=availability)
         self.tabs.addTab(self.graph,"Group availability vs X")
+        # Range selectors operate on the exact sampled station indices,
+        # rather than inferring feasibility between arbitrary coordinates.
+        window_controls=QHBoxLayout()
+        self.window_start=QComboBox();self.window_end=QComboBox()
+        for i,x in enumerate(grid):
+            self.window_start.addItem(f"{x:.6f} m",i)
+            self.window_end.addItem(f"{x:.6f} m",i)
+        window_controls.addWidget(QLabel("Start X"));window_controls.addWidget(self.window_start)
+        window_controls.addWidget(QLabel("End X"));window_controls.addWidget(self.window_end)
+        use=QPushButton("Use selected X area");use.clicked.connect(self.apply_window)
+        window_controls.addWidget(use)
+        reset=QPushButton("Use recommended area");reset.clicked.connect(self.reset_window)
+        window_controls.addWidget(reset)
+        self.graph.layout().addLayout(window_controls)
+        self.window_info=QLabel();self.window_info.setWordWrap(True)
+        self.graph.layout().addWidget(self.window_info)
+        self.graph.groups.currentIndexChanged.connect(self.sync_window)
+        self.window_start.currentIndexChanged.connect(self.window_edited)
+        self.window_end.currentIndexChanged.connect(self.window_edited)
         view=QWidget(self); view_layout=QVBoxLayout(view)
         self.info=QLabel(); view_layout.addWidget(self.info)
         self.station_view=view; self.station_layout=view_layout
@@ -77,8 +99,9 @@ class ATXPoseReport(QDialog):
         self.tabs.currentChanged.connect(self._draw_visible_tab)
         if prepared is not None:
             summary=QLabel(f"{len(self.routes)} available group(s) · {len(self.failed_groups)} unavailable. "
-                "Save sparse controls, then Finish Spray Path interpolates and checks the route. "
-                "AT2 and AT4 must still be run.")
+                "Apply ATX groups to materialize and CAD-check their routes automatically. "
+                "The selected X area is retained. The configured cruise is preferred, increased only if needed to fit; "
+                "AT2 and AT4 must still pass the proposed speed.")
             if self.failed_groups:
                 summary.setText(summary.text()+"\n"+"\n".join(
                     f"Group {r['group']}: {r['reason']}" for r in self.failed_groups))
@@ -93,14 +116,13 @@ class ATXPoseReport(QDialog):
             self.route_view=route_view; self.route_layout=route_layout
             self.tabs.addTab(route_view,"Provisional sparse groups" if self.provisional else "Available sparse groups")
             self.route_choice.currentIndexChanged.connect(self.draw_route)
+            self.route_choice.currentIndexChanged.connect(self._route_group_changed)
         controls=QHBoxLayout()
         if self.routes:
-            save=QPushButton(f"Save Group {self.routes[0]['group']}")
-            save.clicked.connect(self.save_group); controls.addWidget(save)
-            self.route_choice.currentIndexChanged.connect(
-                lambda i:save.setText(f"Save Group {self.routes[i]['group']}"))
-            finish=QPushButton("Finish Spray Path")
-            finish.clicked.connect(self.finish_groups); controls.addWidget(finish)
+            self.save_button=QPushButton("Apply selected ATX group")
+            self.save_button.clicked.connect(self.save_group); controls.addWidget(self.save_button)
+            self.finish_button=QPushButton("Apply all ATX groups")
+            self.finish_button.clicked.connect(self.finish_groups); controls.addWidget(self.finish_button)
         for label,handler in (("Export pose CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.reject)):
             b=QPushButton(label); b.clicked.connect(handler); controls.addWidget(b)
         layout.addLayout(controls)
@@ -110,6 +132,95 @@ class ATXPoseReport(QDialog):
         # Open the report immediately on its availability graph. Create VTK
         # renderers only when a visible 3D preview is requested.
         self.tabs.setCurrentIndex(0)
+        self.sync_window()
+
+    def window_edited(self,*_):
+        self._window_dirty=True
+        self.window_info.setText("X area changed — click Use selected X area to check every sampled station.")
+        for name in ("save_button","finish_button"):
+            button=getattr(self,name,None)
+            if button is not None:button.setEnabled(False)
+
+    def sync_window(self,*_):
+        gid=self.graph.groups.currentData()
+        route=next((r for r in self.routes if r["group"]==gid),None)
+        grid=self.result["world_x_m"]
+        self.window_start.blockSignals(True);self.window_end.blockSignals(True)
+        try:
+            self.window_start.setCurrentIndex(grid.index(route["start_x_m"]) if route else 0)
+            self.window_end.setCurrentIndex(grid.index(route["end_x_m"]) if route else len(grid)-1)
+        finally:
+            self.window_start.blockSignals(False);self.window_end.blockSignals(False)
+        self._window_dirty=False
+        if route:
+            self.window_info.setText(
+                f"{'Selected' if gid in self._selected_windows else 'Recommended'} area: "
+                f"{route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
+                f"{len(route['covered_pose_ids'])}/{route['total']} common available controls.")
+            self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
+            if hasattr(self,"route_choice"):
+                index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
+                self.route_choice.setCurrentIndex(index)
+        else:
+            self.window_info.setText("No available area for this group.")
+            self.graph.plot.set_window(None,None)
+        if hasattr(self,"save_button"):self.save_button.setEnabled(bool(route))
+        if hasattr(self,"finish_button"):self.finish_button.setEnabled(bool(self.routes))
+
+    def _route_group_changed(self,index):
+        if not 0<=index<len(self.routes) or self._window_dirty:return
+        gid=self.routes[index]["group"]
+        graph_index=self.graph.groups.findData(gid)
+        if graph_index>=0 and graph_index!=self.graph.groups.currentIndex():
+            self.graph.groups.setCurrentIndex(graph_index)
+
+    def _refresh_route_choices(self):
+        if hasattr(self,"route_choice"):
+            self.route_choice.blockSignals(True)
+            try:
+                self.route_choice.clear()
+                for route in self.routes:
+                    self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f}–{route['end_x_m']:.6f} m")
+            finally:
+                self.route_choice.blockSignals(False)
+        self._route_drawn=None
+        self.sync_window()
+        self.draw_route()
+
+    def apply_window(self):
+        from core.atx_route_draft import select_sampled_groups
+        gid=self.graph.groups.currentData()
+        if gid is None:return
+        windows=dict(self._selected_windows)
+        windows[gid]=(self.window_start.currentData(),self.window_end.currentData())
+        selection=select_sampled_groups(self.result,availability=self._availability,
+                                        selected_windows=windows)
+        if not any(r["group"]==gid for r in selection["groups"]):
+            reason=next((r["reason"] for r in selection["failed_groups"] if r["group"]==gid),
+                        "Selected X area unavailable.")
+            QMessageBox.warning(self,"ATX X area",reason)
+            return
+        # Do not silently invalidate a previously available group.
+        lost={r["group"] for r in self.routes}-{r["group"] for r in selection["groups"]}
+        if lost:
+            QMessageBox.warning(self,"ATX X area","Selected area conflicts with group(s) "+", ".join(map(str,sorted(lost))))
+            return
+        self._selected_windows=windows
+        self.routes=selection["groups"];self.failed_groups=selection["failed_groups"]
+        self._refresh_route_choices()
+
+    def reset_window(self):
+        from core.atx_route_draft import select_sampled_groups
+        gid=self.graph.groups.currentData()
+        windows=dict(self._selected_windows);windows.pop(gid,None)
+        selection=select_sampled_groups(self.result,availability=self._availability,selected_windows=windows)
+        lost={r["group"] for r in self.routes if r["group"]!=gid}-{r["group"] for r in selection["groups"]}
+        if lost:
+            QMessageBox.warning(self,"ATX X area","Recommended area conflicts with group(s) "+", ".join(map(str,sorted(lost))))
+            return
+        self._selected_windows=windows
+        self.routes=selection["groups"];self.failed_groups=selection["failed_groups"]
+        self._refresh_route_choices()
 
     def _draw_visible_tab(self,index):
         if index==1:
@@ -128,13 +239,17 @@ class ATXPoseReport(QDialog):
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
 
     def save_group(self):
-        routes=[self.routes[self.route_choice.currentIndex()]]
-        if self.confirm_partial(routes):
+        if self._window_dirty:return
+        gid=(self.routes[self.route_choice.currentIndex()]["group"] if self.tabs.currentIndex()==2
+             else self.graph.groups.currentData())
+        routes=[r for r in self.routes if r["group"]==gid]
+        if routes and self.confirm_partial(routes):
             self.selected_routes=routes
+            self.finish_requested=True
             self.accept()
 
     def finish_groups(self):
-        if self.confirm_partial(self.routes):
+        if not self._window_dirty and self.routes and self.confirm_partial(self.routes):
             self.selected_routes=list(self.routes)
             self.finish_requested=True
             self.accept()
@@ -151,7 +266,7 @@ class ATXPoseReport(QDialog):
             self.route_layout.addWidget(self.route_plot.interactor,1)
         self.route_info.setText(f"{len(route['covered_pose_ids'])}/{route['total']} sparse poses · "
             f"X {route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
-            "Sparse controls only; speed and length calculated on Finish Spray Path.\n"+
+            "Sparse controls only; speed and length calculated when applying ATX.\n"+
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
         if self.provisional:
