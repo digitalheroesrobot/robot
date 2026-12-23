@@ -157,11 +157,24 @@ class PaintingOrchestrator(QObject):
     def _poll_pause(self):
         pending = []
         failures = []
-        for robot, current in self._current.items():
+        for robot, current in list(self._current.items()):
             if current is None:
                 continue
-            if current["process"].poll() is not None:
-                failures.append(robot)
+            return_code = current["process"].poll()
+            if return_code is not None:
+                if return_code == 0:
+                    task = current["task"]
+                    self._write_log(
+                        "ROBOT_TASK_COMPLETED_DURING_PAUSE",
+                        f"robot={robot} object_id={task['object_id']} return_code=0",
+                    )
+                    if not current.get("log_closed"):
+                        current["log"].close()
+                        current["log_closed"] = True
+                    self._cleanup_task_files(current)
+                    self._current[robot] = None
+                else:
+                    failures.append(robot)
                 continue
             if self._read_marker(current["pause_ack_file"]) != "PAUSED":
                 pending.append(robot)
