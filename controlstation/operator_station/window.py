@@ -370,10 +370,15 @@ class OperatorHMI(QMainWindow):
         paint_layout.addLayout(paint_values)
         data_rows.addWidget(paint_tile)
 
-        for caption, key in (("OBJECT SPEED", "object_speed"), ("OBJECT COUNT", "count")):
+        for caption, key in (
+            ("OBJECT SPEED", "object_speed"),
+            ("ENTRY / FULLY PAINTED", "count"),
+        ):
             tile = self._create_metric_tile(caption)
             value_label = self._metric_value_label(tile)
             value_label.setText("-- mm/s" if key == "object_speed" else "0 / 0")
+            if key == "count":
+                tile.layout().itemAt(0).widget().setStyleSheet("font-size:12px;")
             self.metric_labels[key] = value_label
             data_rows.addWidget(tile)
         data_rows.addStretch(1)
