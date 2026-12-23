@@ -19,6 +19,31 @@ def schedule_config(motion,bounds):
     return dict(conveyor=conveyor,minimum=low,preferred=min(high,max(low,preferred)),maximum=high)
 
 
+def separate_side_assignments(assignments, methods):
+    """Split only mixed source groups; preserve every non-side assignment."""
+    result=dict(assignments)
+    by_group=defaultdict(list)
+    for patch,gid in result.items():
+        by_group[gid].append(patch)
+    used=set(result.values())
+    next_id=max(used,default=0)+1
+    for gid,patches in sorted(by_group.items()):
+        side=[p for p in patches if methods[p]=="side_surface"]
+        if not side or len(side)==len(patches):
+            continue
+        # Match the existing positive signed-int group ID contract, even
+        # when a manually selected ID is already at its upper bound.
+        if next_id>2147483647:
+            next_id=1
+        while next_id in used:
+            next_id+=1
+        for patch in side:
+            result[patch]=next_id
+        used.add(next_id)
+        next_id+=1
+    return result
+
+
 def side_group_ids(catalogue):
     groups=defaultdict(set)
     for patch,gid in catalogue["surface_groups"].items():

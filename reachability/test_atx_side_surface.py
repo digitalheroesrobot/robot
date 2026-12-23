@@ -70,6 +70,32 @@ class SideTests(unittest.TestCase):
             self.assertAlmostEqual(group[0]["_atx_target_speed_mm_s"],part["speed_mm_s"])
             self.assertTrue(all(r["spray_on"] for r in group))
 
+    def test_automatic_mixed_group_separation(self):
+        from core.atx_side_surface import separate_side_assignments
+        original={1:1,2:1,3:1,4:2,5:2,6:3,7:3,8:4}
+        methods={1:"circular",2:"side_surface",3:"side_surface",4:"contour",
+                 5:"side_surface",6:"side_surface",7:"side_surface",8:"internal_circular"}
+        assigned=separate_side_assignments(original,methods)
+        self.assertEqual(assigned,{1:1,2:5,3:5,4:2,5:6,6:3,7:3,8:4})
+        self.assertEqual(original[2],1)
+        self.assertEqual(separate_side_assignments(assigned,methods),assigned)
+        self.assertEqual(separate_side_assignments({1:2147483647,2:2147483647},
+            {1:"circular",2:"side_surface"}),{1:2147483647,2:1})
+
+    def test_scan_separates_before_generating_cad_controls(self):
+        import threading
+        from core.trajectory_x_pose import generate_and_scan
+        class GenerationReached(Exception): pass
+        messages=[]
+        with patch("core.trajectory_x_pose.generate_sparse_controls",side_effect=GenerationReached) as generate:
+            with self.assertRaises(GenerationReached):
+                generate_and_scan(*self.mesh,[1,2],self.profile,5.,np.eye(4),np.eye(4),
+                    {"workspace_conveyor_speed_mm_s":30.},threading.Event(),directory="unused",
+                    surface_groups={1:1,2:1},methods={1:"contour",2:"side_surface"},
+                    tilt_deg=45.,progress_callback=messages.append,side_speed_bounds=(30.,150.,300.))
+        self.assertEqual(generate.call_args.kwargs["surface_groups"],{1:1,2:2})
+        self.assertTrue(any("automatically reassigned" in s for s in messages))
+
     def test_selected_window_restricts_and_unknown_breaks(self):
         route=select_sampled_groups(self.cat,selected_windows={1:(6,11)})["groups"][0]
         self.assertEqual(route["covered_pose_ids"],[4,5,6])

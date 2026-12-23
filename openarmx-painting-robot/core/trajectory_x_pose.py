@@ -145,13 +145,15 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     standard_geometry=[]
     side_config=None
     if manual_records is None and "side_surface" in methods.values():
-        from core.atx_side_surface import schedule_config
+        from core.atx_side_surface import schedule_config,separate_side_assignments
         side_config=schedule_config(motion,side_speed_bounds)
-        grouped={}
-        for patch,gid in surface_groups.items():
-            grouped.setdefault(gid,set()).add(methods[patch])
-        if any("side_surface" in m and len(m)>1 for m in grouped.values()):
-            raise ValueError("Assign side surfaces their own Group ID, separate from Circle, Edge and Hole.")
+        separated=separate_side_assignments(surface_groups,methods)
+        for patch in sorted(separated):
+            if separated[patch]!=surface_groups[patch]:
+                progress_callback(f"[ATX] Side surface {patch}: automatically reassigned "
+                                  f"Group {surface_groups[patch]} → {separated[patch]}; "
+                                  "original Circle, Edge and Hole groups retained.")
+        surface_groups=separated
     if manual_records is None:
         poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback,
