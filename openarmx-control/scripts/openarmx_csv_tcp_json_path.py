@@ -1222,7 +1222,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                     if parent:
                         os.makedirs(parent, exist_ok=True)
                     with open(self.stop_ack_file, 'w', encoding='utf-8') as stream:
-                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\\n')
+                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\n')
                         stream.flush()
                 except OSError as error:
                     self.get_logger().error(
