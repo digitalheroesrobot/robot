@@ -924,7 +924,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                     self._set_point_time(point,elapsed+local)
                     combined.joint_trajectory.points.append(point)
                     self._remaining_point_metadata.append({
-'kind':'group','group_id':group_id,'local_index':local_index,
+                        'kind':'group','group_id':group_id,'local_index':local_index,
                         'absolute_index':len(self._remaining_point_metadata),
                     })
             elapsed+=self._trajectory_duration(group_trajectory)
