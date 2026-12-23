@@ -129,7 +129,7 @@ class OperatorHMI(QMainWindow):
         header.addWidget(language)
         self.object_button = QPushButton("PRODUCT SELECT")
         self.object_button.setObjectName("ObjectSelect")
-        self.object_button.setIcon(self._draw_action_icon("product", "#55E6D2"))
+        self.object_button.setIcon(self._draw_action_icon("product", "#4A9BEE"))
         self.object_button.setIconSize(QSize(24, 24))
         self.object_button.setFixedHeight(52)
         self.object_button.clicked.connect(self._select_object)
@@ -235,11 +235,11 @@ class OperatorHMI(QMainWindow):
 
         self.camera_pane = ViewPane("REAL CAMERA", "LIVE CAMERA FEED")
         self.trajectory_pane = ViewPane("REAL PAINTING TRAJECTORY", "SELECT REAL OR SIMULATION TO START THE ROBOT ENVIRONMENT.")
-        self.camera_pane.expand_button.setIcon(self._draw_action_icon("expand", "#55E6D2"))
-        self.trajectory_pane.expand_button.setIcon(self._draw_action_icon("expand", "#55E6D2"))
+        self.camera_pane.expand_button.setIcon(self._draw_action_icon("expand", "#8EAAC2"))
+        self.trajectory_pane.expand_button.setIcon(self._draw_action_icon("expand", "#8EAAC2"))
         self.camera_pane.expand_button.setIconSize(QSize(18, 18))
         self.trajectory_pane.expand_button.setIconSize(QSize(18, 18))
-        self.trajectory_pane.retry_button.setIcon(self._draw_action_icon("retry", "#55E6D2"))
+        self.trajectory_pane.retry_button.setIcon(self._draw_action_icon("retry", "#4A9BEE"))
         self.trajectory_pane.retry_button.setIconSize(QSize(30, 30))
         self.trajectory_pane.retry_button.clicked.connect(self.retry_environment.emit)
         self.camera_pane.expand_button.clicked.connect(lambda: self._toggle_expand("camera"))
@@ -261,8 +261,8 @@ class OperatorHMI(QMainWindow):
         controls.addStretch(1)
         self.control_buttons = []
         for label, name, icon_name, icon_color in (
-            ("START", "StartButton", "start", "#55E6D2"),
-            ("STOP", "StopButton", "stop", "#F07A82"),
+            ("START", "StartButton", "start", "#31C6A5"),
+            ("STOP", "StopButton", "stop", "#F05D68"),
         ):
             button = QPushButton(label)
             button.setObjectName(name)
@@ -276,7 +276,7 @@ class OperatorHMI(QMainWindow):
         controls.addStretch(1)
         reset_button = QPushButton("RESET")
         reset_button.setObjectName("ResetButton")
-        reset_button.setIcon(self._draw_action_icon("reset", "#42C7F5"))
+        reset_button.setIcon(self._draw_action_icon("reset", "#4A9BEE"))
         reset_button.setIconSize(QSize(30, 30))
         reset_button.setMinimumSize(230, 68)
         reset_button.setEnabled(False)
@@ -383,11 +383,11 @@ class OperatorHMI(QMainWindow):
 
         paint_tile = QFrame()
         paint_tile.setObjectName("PaintingSpeedTile")
-        paint_tile.setFixedHeight(148)
+        paint_tile.setFixedHeight(136)
         paint_tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         paint_layout = QVBoxLayout(paint_tile)
-        paint_layout.setContentsMargins(10, 7, 10, 7)
-        paint_layout.setSpacing(4)
+        paint_layout.setContentsMargins(11, 8, 11, 8)
+        paint_layout.setSpacing(3)
         paint_title = QLabel("PAINTING SPEED")
         paint_title.setObjectName("PaintingSpeedTitle")
         paint_layout.addWidget(paint_title)
@@ -401,25 +401,16 @@ class OperatorHMI(QMainWindow):
             robot_column.setSpacing(0)
             robot_name = QLabel(f"ROBOT {robot}")
             robot_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            robot_name.setStyleSheet("color:#B7D0D9;font-size:10px;font-weight:800;letter-spacing:0.7px;")
+            robot_name.setStyleSheet("color:#9FB6C9;font-size:10px;font-weight:800;letter-spacing:0.7px;")
             speed = QLCDNumber()
             speed.setObjectName("PaintingSpeedDigits")
-            speed.setDigitCount(3)
-            speed.setSmallDecimalPoint(True)
-            speed.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
-            speed.setFrameShape(QFrame.Shape.NoFrame)
-            speed.setMinimumHeight(68)
+            self._configure_lcd(speed, 3, "#438FF0")
+            speed.setMinimumHeight(50)
             speed.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            speed_palette = speed.palette()
-            speed_palette.setColor(QPalette.ColorRole.WindowText, QColor("#83E9F4"))
-            speed_palette.setColor(QPalette.ColorRole.Light, QColor("#D8FCFF"))
-            speed_palette.setColor(QPalette.ColorRole.Dark, QColor("#2C7180"))
-            speed.setPalette(speed_palette)
-            speed.setStyleSheet("background:transparent; border:0;")
             speed.display("--.-")
             unit = QLabel("mm/s")
             unit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            unit.setStyleSheet("color:#91B8C4;font-size:10px;font-weight:700;letter-spacing:0.5px;")
+            unit.setStyleSheet("color:#91A9BC;font-size:10px;font-weight:700;letter-spacing:0.5px;")
             robot_column.addWidget(robot_name)
             robot_column.addWidget(speed)
             robot_column.addWidget(unit)
@@ -428,7 +419,9 @@ class OperatorHMI(QMainWindow):
         paint_layout.addLayout(paint_values)
         data_rows.addWidget(paint_tile)
 
-        speed_tile, speed_digits = self._create_numeric_metric_tile("OBJECT SPEED", 3, "--.-", "mm/s")
+        speed_tile, speed_digits = self._create_numeric_metric_tile(
+            "OBJECT SPEED", 3, "--.-", "mm/s", "#25C4B5"
+        )
         self.metric_labels["object_speed"] = speed_digits
         data_rows.addWidget(speed_tile)
 
@@ -454,14 +447,28 @@ class OperatorHMI(QMainWindow):
         self.page_layout.addWidget(self.bottom_line)
 
     @staticmethod
-    def _create_numeric_metric_tile(caption, digits, initial, unit=None):
+    def _configure_lcd(display, digits, color):
+        display.setObjectName("MetricDigits")
+        display.setDigitCount(digits)
+        display.setSmallDecimalPoint(True)
+        display.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
+        display.setFrameShape(QFrame.Shape.NoFrame)
+        palette = display.palette()
+        palette.setColor(QPalette.ColorRole.WindowText, QColor(color))
+        palette.setColor(QPalette.ColorRole.Light, QColor("#DCEBFA"))
+        palette.setColor(QPalette.ColorRole.Dark, QColor("#183B5B"))
+        display.setPalette(palette)
+        display.setStyleSheet("background:transparent; border:0;")
+
+    @staticmethod
+    def _create_numeric_metric_tile(caption, digits, initial, unit=None, digit_color="#438FF0"):
         tile = QFrame()
         tile.setObjectName("MetricTile")
-        tile.setMinimumHeight(88)
+        tile.setMinimumHeight(84)
         tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(tile)
-        layout.setContentsMargins(12, 7, 12, 7)
-        layout.setSpacing(1)
+        layout.setContentsMargins(11, 7, 11, 7)
+        layout.setSpacing(2)
         name = QLabel(caption)
         name.setObjectName("MetricName")
         name.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -469,14 +476,9 @@ class OperatorHMI(QMainWindow):
         value_row.setContentsMargins(0, 0, 0, 0)
         value_row.setSpacing(5)
         value = QLCDNumber()
-        value.setObjectName("MetricDigits")
-        value.setDigitCount(digits)
-        value.setSmallDecimalPoint(True)
-        value.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
-        value.setFrameShape(QFrame.Shape.NoFrame)
-        value.setMinimumHeight(48)
+        OperatorHMI._configure_lcd(value, digits, digit_color)
+        value.setMinimumHeight(50)
         value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        value.setStyleSheet("background:transparent; border:0;")
         value.display(initial)
         value_row.addWidget(value, 1)
         if unit:
@@ -505,13 +507,11 @@ class OperatorHMI(QMainWindow):
         entry = QLCDNumber()
         painted = QLCDNumber()
         for display in (entry, painted):
-            display.setObjectName("MetricDigits")
-            display.setDigitCount(4)
-            display.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
-            display.setFrameShape(QFrame.Shape.NoFrame)
-            display.setMinimumHeight(48)
+            OperatorHMI._configure_lcd(
+                display, 4, "#438FF0" if display is entry else "#25C4B5"
+            )
+            display.setMinimumHeight(50)
             display.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            display.setStyleSheet("background:transparent; border:0;")
             display.display("0000")
         separator = QLabel("/")
         separator.setObjectName("MetricSeparator")
