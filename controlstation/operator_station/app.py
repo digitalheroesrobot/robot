@@ -119,6 +119,17 @@ def main():
         if state in ("FAILED", "STOP_FAILED", "RESET_FAILED"):
             QMessageBox.critical(window, "ROBOT OPERATION REQUIRES ATTENTION", message)
 
+    def on_painting_orchestrator_state(state, message):
+        window.set_trajectory_process_state(state, message)
+        if state == "RUNNING":
+            visualization.resume_product_motion()
+        elif state in ("STOPPING", "STOP_FAILED", "STOPPED"):
+            visualization.pause_product_motion()
+        elif state == "READY":
+            visualization.reset_product_pose()
+        if state in ("FAILED", "STOP_FAILED", "RESET_FAILED"):
+            QMessageBox.critical(window, "ROBOT OPERATION REQUIRES ATTENTION", message)
+
     def on_home_process_state(state, message):
         window.set_reset_process_state(state, message)
         if state == "FAILED":
@@ -142,7 +153,7 @@ def main():
         painting_orchestrator.reset()
 
     trajectory_runner.state_changed.connect(on_trajectory_process_state)
-    painting_orchestrator.state_changed.connect(on_trajectory_process_state)
+    painting_orchestrator.state_changed.connect(on_painting_orchestrator_state)
     trajectory_runner.home_state_changed.connect(on_home_process_state)
     # window.start_requested.connect(trajectory_runner.start)
     window.start_requested.connect(painting_orchestrator.start)
