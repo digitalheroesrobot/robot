@@ -4,7 +4,7 @@ import numpy as np
 from core.atx_side_surface import vertical_guide_ok
 
 
-def connected_tracks(poses, reachable, passed, lo, hi, rotation, search, stop, *, limit=12, max_paths=2048):
+def connected_tracks(poses, reachable, passed, lo, hi, rotation, search, stop, *, limit=16, max_paths=2048):
     """Build bounded alternatives from reachable anchors, independent of guide IDs.
 
     Every new spray-on link is checked with the existing full CAD witness and
@@ -30,7 +30,15 @@ def connected_tracks(poses, reachable, passed, lo, hi, rotation, search, stop, *
         candidates=sorted((j for j in candidates if (masks[i]&masks[ids[j]]).any()),
                           key=lambda j:(float(np.linalg.norm(delta[j])),ids[j]))
         limited=limited or len(candidates)>limit
-        candidates=candidates[:limit]
+        # Prefer spatially close candidates but reserve alternatives from
+        # different CAD guides/faces instead of exhausting the budget on one.
+        first=candidates[:max(1,limit//2)]
+        seen={(poses[ids[j]].get("standard_stroke_index"),poses[ids[j]]["surface_id"]) for j in first}
+        diverse=[]
+        for j in candidates[len(first):]:
+            key=(poses[ids[j]].get("standard_stroke_index"),poses[ids[j]]["surface_id"])
+            if key not in seen:diverse.append(j);seen.add(key)
+        candidates=(first+diverse+[j for j in candidates[len(first):] if j not in diverse])[:limit]
         for j in candidates:
             stop();b=ids[j]
             for a in (i,b):
@@ -52,13 +60,20 @@ def connected_tracks(poses, reachable, passed, lo, hi, rotation, search, stop, *
         # DAG longest chain, plus all valid two-anchor links as alternatives.
         best={}
         for i in sorted(allowed,key=lambda i:float(np.asarray(poses[i]["nozzle_mm"])@rotation[2]),reverse=True):
-            choices=[(i,*best[b]) for b in outgoing[i] if b in best]
-            best[i]=max(choices,key=lambda p:(len(p),tuple(-j for j in p))) if choices else (i,)
-            if len(best[i])>1:paths.add(best[i])
+            choices=[(i,*tail) for b in outgoing[i] if b in best for tail in best[b]]
+            ranked=sorted(set(choices),key=lambda p:(-len(p),p))
+            # Multiple graph chains survive instead of committing to one
+            # longest route that may block other reachable anchors.
+            best[i]=ranked[:3] if ranked else [(i,)]
+            paths.update(p for p in best[i] if len(p)>1)
         # Individual links remain recoverable if a longer chain doesn't fit.
     paths.update(links)
     ordered=sorted(paths,key=lambda p:(-len(p),p))
     limited=limited or len(ordered)>max_paths
+    # Retain short links too, so long chains cannot starve isolated anchors.
+    if limited and len(ordered)>max_paths:
+        half=max_paths//2
+        ordered=list(dict.fromkeys(ordered[:half]+sorted(links)[:half]))
     return ordered[:max_paths],links,limited
 
 

@@ -148,7 +148,7 @@ def compensated_export_rows(result):
                 or p.get("validation_scope") != "PAINT_ONLY_SIMULATION"
                 or p.get("execution_preflight_required") is not True
                 or not np.isfinite(bounds).all() or bounds[1] <= bounds[0]
-                or bounds[3] <= bounds[2] or not 0 < bounds[4] <= 300):
+                or bounds[3] <= bounds[2] or not 0 < bounds[4] <= 350):
             raise ValueError("Invalid or incomplete AT4 painting group")
         expected[gid] = p
 

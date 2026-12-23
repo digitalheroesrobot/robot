@@ -708,7 +708,7 @@ def load_job(csv_path):
     if bounds is not None:
         if (not clean_csv or not isinstance(bounds,list) or len(bounds)!=2 or
                 any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in bounds)
-                or not (30<=bounds[0]<=bounds[1]<=300 or (0<bounds[0]==bounds[1]<=300 and data.get("atx_certified_speed_mm_s")==bounds[0]))
+                or not (20<=bounds[0]<=bounds[1]<=350 or (0<bounds[0]==bounds[1]<=350 and data.get("atx_certified_speed_mm_s")==bounds[0]))
                 or "adaptive_min_paint_speed_mm_s" in data
                 or speed!=max(s.get("painting_speed_mm_s",0) for s in sections)):
             raise PlanRejected("Invalid certified AT2 speed range")
@@ -724,7 +724,7 @@ def load_job(csv_path):
             internal=True in flags
         selected=section.get("painting_speed_mm_s",speed)
         if (isinstance(selected,bool) or not isinstance(selected,(int,float))
-                or not math.isfinite(selected) or not min(speed,30.)<=selected<=speed
+                or not math.isfinite(selected) or not min(speed,20.)<=selected<=speed
                 or (bounds is None and not internal and selected!=speed)
                 or (bounds is not None and not bounds[0]<=selected<=bounds[1])):
             raise PlanRejected("Painting group speed outside approved range")

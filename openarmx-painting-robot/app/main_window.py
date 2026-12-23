@@ -7819,7 +7819,7 @@ class MainWindow(QMainWindow):
                     )
             distance_mm = distance_units * mm_factor
             from core.atx_route_draft import group_speed
-            try:atx_speed=group_speed(group_records,30.,300.)
+            try:atx_speed=group_speed(group_records,20.,350.)
             except ValueError:atx_speed=None
             timing_distance_mm=distance_mm
             if atx_speed is not None and all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
@@ -7851,7 +7851,7 @@ class MainWindow(QMainWindow):
                 ),
             })
         from core.recorded_painting_areas import aggregate_area_metrics
-        return aggregate_area_metrics(records,result)
+        return aggregate_area_metrics(records,result,conveyor_mm_s=float(self.world_robot_settings["workspace_conveyor_speed_mm_s"]))
 
     def _on_recorded_spray_group_selected(self,current,previous=None):
         if getattr(self,"_recorded_spray_list_updating",False):
@@ -7891,7 +7891,9 @@ class MainWindow(QMainWindow):
         )
         total_text = (
             f"TOTAL SPRAY LENGTH: {total_distance:.1f} mm\n"
-            f"TOTAL EXECUTION TIME: {self.viewer._format_route_time(total_duration)}"
+            + (f"TOTAL SPRAY-ON TIME: {total_duration:.2f} s"
+               if any(m.get("side_source_group") is not None for m in metrics)
+               else f"TOTAL EXECUTION TIME: {self.viewer._format_route_time(total_duration)}")
         )
 
         list_widget=self.recorded_spray_group_list
@@ -7903,7 +7905,7 @@ class MainWindow(QMainWindow):
         self.recorded_spray_path_empty_label.setVisible(not metrics)
         list_widget.setVisible(bool(metrics))
         self.recorded_spray_path_total_label.setText(total_text)
-        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"],m["materialized_repeat_count"],m["surface_group_ids"],m.get("atx_speed"),m.get("member_ids"),m.get("area_x"),m.get("surface_count"),m.get("speed_range"))
+        signature=tuple((m["group_id"],m["draw_order"],m["distance_mm"],m["duration_s"],m["repeat_count"],m["materialized_repeat_count"],m["surface_group_ids"],m.get("atx_speed"),m.get("member_ids"),m.get("area_x"),m.get("surface_count"),m.get("speed_range"),m.get("area_time_s"),m.get("paint_average_speed_mm_s"))
                         for m in metrics)
         if signature==getattr(self,"_recorded_spray_panel_signature",None) and list_widget.count()==len(metrics):
             return
@@ -7966,9 +7968,22 @@ class MainWindow(QMainWindow):
                     f"TIME  {self.viewer._format_route_time(metric['duration_s'])}"+
                     (f" · {metric['atx_speed']:.2f} mm/s" if metric.get("atx_speed") is not None else "")
                 )
+                if side is not None and metric.get("area_time_s") is not None:
+                    time_label.setText(f"AREA {metric['area_time_s']:.2f} s · PAINT {metric['duration_s']:.2f} s")
+                    time_label.setToolTip("Area time includes spray-off/idle. Paint time is the sum of scheduled stroke durations.")
                 time_label.setObjectName("SprayGroupMetric")
                 metric_layout.addWidget(time_label)
                 if side is not None:
+                    rate=metric.get("paint_average_speed_mm_s")
+                    bounds=metric.get("speed_range")
+                    if rate is not None:
+                        detail_speed=f"CRUISE {rate:.2f} mm/s"
+                        if bounds and bounds[1]-bounds[0]>1e-7:detail_speed+=f" ({bounds[0]:.1f}–{bounds[1]:.1f})"
+                        speed_label=QLabel(detail_speed)
+                        speed_label.setObjectName("SprayGroupMetric")
+                        speed_label.setWordWrap(True)
+                        metric_layout.addWidget(speed_label)
+                    item.setSizeHint(QSize(350,96))
                     area=metric.get("area_x")
                     detail=f"{metric['stroke_count']} vertical strokes · {metric['surface_count']} surfaces"
                     if area:detail+=f" · X {area[0]:.4f}–{area[1]:.4f} m"

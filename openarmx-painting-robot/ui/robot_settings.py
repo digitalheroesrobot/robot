@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (
 
 DEFAULT_ROBOT_SETTINGS = {
     "painting_speed_mm_s": 150.0,
-    "at2_min_paint_speed_mm_s": 30.0,
-    "at2_max_paint_speed_mm_s": 300.0,
+    "at2_min_paint_speed_mm_s": 20.0,
+    "at2_max_paint_speed_mm_s": 350.0,
     "waypoint_spacing_mm": 5.0,
     "fixed_x_max_tilt_deg": 45.0,
     "compute_backend": "auto",
@@ -29,10 +29,10 @@ def fixed_x_tilt_limit(settings: dict) -> float:
 
 
 def at2_speed_range(settings):
-    lower=float(settings.get("at2_min_paint_speed_mm_s",30.))
-    upper=float(settings.get("at2_max_paint_speed_mm_s",300.))
-    if not 30 <= lower <= upper <= 300:
-        raise ValueError("AT2 minimum and maximum must be within 30–300 mm/s, in order.")
+    lower=float(settings.get("at2_min_paint_speed_mm_s",20.))
+    upper=float(settings.get("at2_max_paint_speed_mm_s",350.))
+    if not 20 <= lower <= upper <= 350:
+        raise ValueError("AT2 minimum and maximum must be within 20–350 mm/s, in order.")
     return lower,upper
 
 
@@ -53,6 +53,17 @@ def load_robot_settings(path: str | Path) -> dict:
                 mode=payload.get("compute_backend","auto")
                 if mode not in ("auto","cpu","gpu"):
                     raise ValueError("Unknown computation backend")
+                # Migrate only an unmigrated old default pair; preserve custom
+                # user ranges, including intentionally reselected 30–300.
+                if (payload.get("at2_speed_policy_version") is None
+                        and settings["at2_min_paint_speed_mm_s"]==30.
+                        and settings["at2_max_paint_speed_mm_s"]==300.):
+                    settings["at2_min_paint_speed_mm_s"]=20.
+                    settings["at2_max_paint_speed_mm_s"]=350.
+                    save_robot_settings(config,settings | {"compute_backend":payload.get("compute_backend","auto")})
+                mode=payload.get("compute_backend","auto")
+                if mode not in ("auto","cpu","gpu"):
+                    raise ValueError("Unknown computation backend")
                 settings["compute_backend"]=mode
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             raise RuntimeError(f"Could not read robot settings: {config}")
@@ -65,6 +76,7 @@ def save_robot_settings(path: str | Path, settings: dict) -> None:
     config = Path(path)
     config.parent.mkdir(parents=True, exist_ok=True)
     payload = {
+        "at2_speed_policy_version": 2,
         "painting_speed_mm_s": float(settings["painting_speed_mm_s"]),
         "at2_min_paint_speed_mm_s": at2_speed_range(settings)[0],
         "at2_max_paint_speed_mm_s": at2_speed_range(settings)[1],
@@ -108,7 +120,7 @@ class RobotSettingsDialog(QDialog):
         for spin,value,label in zip((self.at2_min_spin,self.at2_max_spin),
                                     at2_speed_range(self.settings),
                                     ("AT2 minimum painting speed","AT2 maximum painting speed")):
-            spin.setRange(30.,300.)
+            spin.setRange(20.,350.)
             spin.setDecimals(1)
             spin.setSuffix(" mm/s")
             spin.setValue(value)
@@ -182,4 +194,5 @@ class RobotSettingsDialog(QDialog):
             "compute_backend": self.compute_combo.currentData(),
         }
         self.accept()
+
 

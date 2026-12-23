@@ -746,7 +746,7 @@ def atx_timing(source, x, settings):
     speed,end,window,nominal=values[0]
     conveyor=settings["conveyor"]
     exact=all(r.get("_atx_calculated_speed") is True for r in source)
-    if not (0<speed<=300 and (exact or speed>=max(30.,settings.get("atx_min_speed",.03)*1000)) and speed<=settings["paint_speed"]*1000+1e-8
+    if not (0<speed<=350 and (exact or speed>=max(20.,settings.get("atx_min_speed",.02)*1000)) and speed<=settings["paint_speed"]*1000+1e-8
             and conveyor>0 and settings["x_min"]<=x<end<=settings["x_max"]+1e-9
             and 0<nominal<=window+1e-8 and math.isclose((end-x)/conveyor,window,abs_tol=1e-7)):
         raise PlanRejected("ATX window, conveyor or speed policy changed; regenerate ranked route")
@@ -898,7 +898,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
         required_mm_s=length_mm/timing["window"]
         effective_mm_s=length_mm/timing["nominal"]
         exact=all(r.get("_atx_calculated_speed") is True for r in source)
-        minimum_mm_s=0. if exact else max(30.,settings.get("atx_min_speed",.03)*1000.)
+        minimum_mm_s=0. if exact else max(20.,settings.get("atx_min_speed",.02)*1000.)
         expected_mm_s=max(minimum_mm_s,required_mm_s)
         if exact and (not math.isclose(target,required_mm_s,rel_tol=1e-6,abs_tol=1e-5)
                       or not math.isclose(timing["nominal"],timing["window"],abs_tol=1e-7)):

@@ -219,8 +219,8 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             if confirmed_only or fixed_area:
                 from core.atx_route_draft import group_speed_bounds
                 from core.trajectory_reachability import _unit_scale_to_meters
-                atx_bounds=group_speed_bounds(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",30.) or 30.,
-                    kwargs.get("fixed_x_paint_speed_mm_s",300.) or 300.,start_x=start_x,
+                atx_bounds=group_speed_bounds(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",20.) or 20.,
+                    kwargs.get("fixed_x_paint_speed_mm_s",350.) or 350.,start_x=start_x,
                     conveyor_mm_s=float(context.get("motion",{}).get("workspace_conveyor_speed_mm_s",0.)),
                     source_mm_factor=_unit_scale_to_meters(source_unit)*1000.)
                 if atx_bounds is not None:

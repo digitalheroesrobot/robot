@@ -17,7 +17,7 @@ def short_surface_stroke(poses, speed):
     """Additional recovery only for short, high-speed exterior sections."""
     p = np.asarray(poses, float)
     return (p.ndim == 2 and p.shape[1] == 7 and 4 <= len(p) <= 20
-            and np.isfinite(p).all() and .15 < speed <= .30
+            and np.isfinite(p).all() and .15 < speed <= .35
             and 0. < np.linalg.norm(np.diff(p[:, :3], axis=0), axis=1).sum() <= .03)
 
 
@@ -77,7 +77,7 @@ def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,
         raise PlanRejected("Lead fallback restricted to short strokes (<=30 mm)")
     zero=np.zeros(7)
     for speed in speeds:
-        if not ((0<speed<=.30) if fixed_adaptive_speed else (.10<=speed<=.15)):
+        if not ((0<speed<=.35) if fixed_adaptive_speed else (.10<=speed<=.15)):
             raise PlanRejected("Lead cruise outside adaptive policy")
         for mode,path in (("NATURAL_CUBIC",CubicSpline(s,q,axis=0,bc_type="natural")),
                           ("BOUNDED_C2",_bounded_joint_path(s,q))):

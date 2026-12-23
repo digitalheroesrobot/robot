@@ -14,9 +14,11 @@ from core.painting_plan_export import write_plan
 
 class AdaptiveSpeedTests(unittest.TestCase):
     def test_range_and_search(self):
-        for bounds in [(29,300),(50,301),(200,100),(50,float('nan'))]:
+        for bounds in [(19,350),(50,351),(200,100),(50,float('nan'))]:
             with self.assertRaises(ValueError):
                 speed_range(*bounds)
+        self.assertEqual(speed_range(20,350),(20.,350.))
+        self.assertEqual(speed_range(350,350),(350.,350.))
         self.assertEqual(speed_range(22.1,22.1),(22.1,22.1))
         self.assertEqual(search_speed(22.1,22.1,lambda s:(s,None))[0],22.1)
         attempted=[]

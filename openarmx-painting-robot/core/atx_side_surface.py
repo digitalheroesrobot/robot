@@ -17,8 +17,8 @@ def schedule_config(motion,bounds):
         raise ValueError("Side surface requires current approved painting speed settings.")
     low,preferred,high=map(float,bounds)
     conveyor=float(motion["workspace_conveyor_speed_mm_s"])/1000.
-    if not all(map(math.isfinite,(low,preferred,high,conveyor))) or not (30<=low<=high<=300 and preferred>0 and conveyor>0):
-        raise ValueError("Side surface requires positive conveyor speed and an approved 30–300 mm/s range.")
+    if not all(map(math.isfinite,(low,preferred,high,conveyor))) or not (20<=low<=high<=350 and preferred>0 and conveyor>0):
+        raise ValueError("Side surface requires positive conveyor speed and an approved 20–350 mm/s range.")
     return dict(conveyor=conveyor,minimum=low,preferred=min(high,max(low,preferred)),maximum=high,corridor_mm=DEFAULT_CORRIDOR_MM)
 
 
@@ -382,7 +382,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                             ids=[k for k,_ in items[a:b+1]]
                             if any(set(poses[k]["pose_id"] for k in ids)&set(p["pose_ids"]) for p in partials if si<0 or p["standard_stroke_index"]<0):continue
                             score=((len(ids),-end,length,-si,-a) if mode=="grid"
-                                   else (length,len(ids),-grid[last],-end,-si,-a))
+                                   else ((len(ids),-grid[last],-end,length,-si,-a) if mode=="deadline"
+                                         else (length,len(ids),-grid[last],-end,-si,-a)))
                             if best is None or score>best[0]:
                                 best=(score,ids,si,a,b,end,length,min(speed,maximum),dz,last)
                 if best is None:
@@ -420,12 +421,14 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             return metrics["span_mm"]<=1000.+1e-6
 
         def quality(parts,edges,metrics):
-            return (len({i for p in parts for i in p["pose_ids"]}),len(edges),
-                    round(sum(p["length_mm"] for p in parts),7),
-                    -round(max(0.,metrics["span_mm"]-2*corridor_mm),7),
-                    -round(metrics["span_mm"],7),
+            # Maximize unique coverage, then minimize cruise and idle time.
+            # The corridor is a preference, not a reason to waste conveyor time.
+            return (len({i for p in parts for i in p["pose_ids"]}),len(edges),-len(parts),
                     -round(max(p["speed_mm_s"] for p in parts),7),
-                    -round(sum(p["speed_mm_s"]*p["length_mm"] for p in parts),7),-len(parts))
+                    round(sum(p["painting_time_s"] for p in parts),7),
+                    -round(max(0.,metrics["span_mm"]-2*corridor_mm),7),
+                    -round(metrics["span_mm"],7))
+        from core.atx_side_timing import retime_side_slots
         original,original_edges=schedule("grid")
         original_baseline=_baseline_metrics(original,geometry["strokes"],by_id,product,conveyor)
         partials,used_edges,baseline=[],set(),None
@@ -440,11 +443,17 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     a,b=sorted(indexes[k] for k in (p["pose_ids"][0],p["pose_ids"][-1]))
                     p["connected_points"]=list(points[a:b+1])
                     if p["reverse"]:p["connected_points"].reverse()
+            if parts:
+                timed=retime_side_slots(parts,float(grid[lo]),float(grid[hi]),conveyor,gap_m,maximum,
+                                       fixed_first=fixed_first,reservation_limit=float(grid[-1]))
+                if timed:
+                    timed_metrics=_baseline_metrics(timed,geometry["strokes"],by_id,product,conveyor)
+                    if admissible(timed,timed_metrics):parts=timed
             metrics=_baseline_metrics(parts,geometry["strokes"],by_id,product,conveyor)
             if admissible(parts,metrics) and (baseline is None or quality(parts,edges,metrics)>quality(partials,used_edges,baseline)):
                 partials,used_edges,baseline=parts,edges,metrics
         consider(original,original_edges)
-        for mode in ("compact","compact_fast","calculated"):
+        for mode in ("compact","compact_fast","calculated","deadline"):
             consider(*schedule(mode))
         # Try centered schedules even when a full-coverage schedule already
         # exists. Do not sacrifice an anchor to improve the X alignment.
@@ -485,7 +494,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             if paths:
                 before=(partials,used_edges,baseline)
                 old_count=len({k for p in partials for k in p["pose_ids"]})
-                for mode in ("compact","compact_fast","calculated","grid"):
+                for mode in ("compact","compact_fast","calculated","grid","deadline"):
                     consider(*schedule(mode))
                 # Greedy compact candidates are cheap; bounded baseline
                 # search adds a second ordering without changing other modes.
@@ -493,28 +502,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     rotation,poses,stop,corridor_mm=max(corridor_mm, min(500.,(grid[hi]-grid[lo])*1000.)),fixed_first=fixed_first)
                 limited=limited or more
                 for candidate,edges in proposals:consider(candidate,edges)
-                if len({k for p in partials for k in p["pose_ids"]})<=old_count:
+                if len({k for p in partials for k in p["pose_ids"]})<old_count:
                     partials,used_edges,baseline=before
-        # Fill the actual available checked slot of each selected strip,
-        # keeping the chosen starts and reserving the spray-off gap before
-        # the next strip. No coating-speed floor or default cruise override.
-        if partials:
-            trial=[]
-            for i,p in enumerate(partials):
-                start=p["start_x_m"]
-                limit=min(float(grid[hi]),p["checked_bracket_x_m"][1])
-                if i+1<len(partials):
-                    limit=min(limit,partials[i+1]["start_x_m"]-gap_m)
-                # The existing slot is already checked; avoid floating-point
-                # shrinkage when the retained transfer allowance is exact.
-                end=max(p["end_x_m"],limit)
-                seconds=(end-start)/conveyor
-                speed=p["length_mm"]/seconds
-                trial.append(dict(p,end_x_m=end,window_s=seconds,painting_time_s=seconds,
-                    speed_mm_s=speed,reserved_until_x_m=min(float(grid[-1]),end+gap_m)))
-            metrics=_baseline_metrics(trial,geometry["strokes"],by_id,product,conveyor)
-            if admissible(trial,metrics) and (len(trial)==1 or metrics["span_mm"]<=max(2*corridor_mm,baseline["span_mm"])+1e-6):
-                partials,baseline=trial,metrics
         # Store the exact common clock, including idle gaps. It is not a
         # fabricated inter-stroke robot transfer. Preserve the selected origin.
         cursor=float(grid[lo])

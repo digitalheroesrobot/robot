@@ -166,7 +166,7 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed, *, p
     if bounds is not None:
         if (not isinstance(bounds,list) or len(bounds)!=2 or
                 any(isinstance(x,bool) or not isinstance(x,(int,float)) or not np.isfinite(x) for x in bounds)
-                or not (30<=bounds[0]<=bounds[1]<=300 or (0<bounds[0]==bounds[1]<=300 and candidate.get("atx_certified_speed_mm_s")==bounds[0]))
+                or not (20<=bounds[0]<=bounds[1]<=350 or (0<bounds[0]==bounds[1]<=350 and candidate.get("atx_certified_speed_mm_s")==bounds[0]))
                 or "adaptive_min_paint_speed_mm_s" in candidate):
             raise ValueError("Invalid certified AT2 speed range")
         if not plain_csv:
@@ -202,7 +202,7 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed, *, p
         internal=True in flags
         selected=section.get("painting_speed_mm_s",speed)
         if (isinstance(selected,bool) or not isinstance(selected,(int,float))
-                or not np.isfinite(selected) or not (min(float(speed),30.)<=selected<=float(speed))
+                or not np.isfinite(selected) or not (min(float(speed),20.)<=selected<=float(speed))
                 or (bounds is None and not internal and selected!=float(speed))
                 or (bounds is not None and not bounds[0]<=selected<=bounds[1])):
             raise ValueError("Painting group speed outside approved range")

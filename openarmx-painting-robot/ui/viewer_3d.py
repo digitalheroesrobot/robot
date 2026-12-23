@@ -503,7 +503,7 @@ class ProductViewer(QWidget):
         self._interactive_recorded_replay_timing = None
         self._robot_motion_settings = {
             "painting_speed_mm_s": 150.0,
-            "at2_min_paint_speed_mm_s": 30.0,
+            "at2_min_paint_speed_mm_s": 20.0,
             "waypoint_spacing_mm": 5.0,
         }
         self._interactive_spray_path_actor = None
@@ -1467,8 +1467,8 @@ class ProductViewer(QWidget):
         values = dict(settings or {})
         speed = float(values.get("painting_speed_mm_s", 150.0))
         spacing_mm = float(values.get("waypoint_spacing_mm", 5.0))
-        hole_speed = float(values.get("at2_min_paint_speed_mm_s", 30.0))
-        if not np.isfinite(hole_speed) or not 30. <= hole_speed <= 300.:
+        hole_speed = float(values.get("at2_min_paint_speed_mm_s", 20.0))
+        if not np.isfinite(hole_speed) or not 20. <= hole_speed <= 350.:
             raise ValueError("Hole painting speed must be within the approved AT2 range.")
         if not np.isfinite(speed) or speed <= 0.0:
             raise ValueError("Robot painting speed must be a positive finite value.")
@@ -2360,7 +2360,7 @@ class ProductViewer(QWidget):
             distance=float(distances[i-1])
             if distance <= 1e-12:
                 continue
-            default_speed=(float(settings.get("at2_min_paint_speed_mm_s",30.))
+            default_speed=(float(settings.get("at2_min_paint_speed_mm_s",20.))
                 if all(r.get("_hole_route") or r.get("surface_point_source")=="HOLE_INSERTION_PLANE"
                        for r in (first,second)) else speed)
             selected=min([default_speed]+[float(r["_analysed_bore_speed_mm_s"]) for r in (first,second)
@@ -2369,7 +2369,7 @@ class ProductViewer(QWidget):
             first_atx = first.get("_atx_target_speed_mm_s")
             second_atx = second.get("_atx_target_speed_mm_s")
             if (first_atx is not None and first_atx == second_atx
-                    and np.isfinite(first_atx) and 0. < first_atx <= 300.):
+                    and np.isfinite(first_atx) and 0. < first_atx <= 350.):
                 selected = float(first_atx)
                 atx_speeds.add(selected)
                 # Explicit internal bore ATX uses wall-impact arc length.
@@ -2445,7 +2445,7 @@ class ProductViewer(QWidget):
         atx_speeds = metrics.get("atx_speeds_mm_s", [])
         speed_label = ("ATX GROUP SPEEDS: " + ", ".join(f"{s:.2f}" for s in atx_speeds) + " mm/s"
                        if atx_speeds else f"{speed:.1f} mm/s configured"
-                       + (f"; Hole {self._robot_motion_settings.get('at2_min_paint_speed_mm_s',30.):.1f} mm/s"
+                       + (f"; Hole {self._robot_motion_settings.get('at2_min_paint_speed_mm_s',20.):.1f} mm/s"
                           if any(r.get("_hole_route") for r in records) else "")
                        + ("; bore fallback to 50 mm/s if required" if any(
                            r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in records) else ""))
