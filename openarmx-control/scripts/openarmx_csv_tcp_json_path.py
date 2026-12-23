@@ -1314,81 +1314,55 @@ class OpenArmXCSVTcpJsonPath(Node):
             remaining, f'{label} resumed from waypoint {nearest_index}', retime=False
         )
 
-    def _wait_for_joint_standstill(self, timeout=5.0):
-        deadline = time.monotonic() + float(timeout)
-        previous_positions = None
-        last_received_at = None
-        stable_samples = 0
-        while rclpy.ok() and time.monotonic() < deadline:
-            rclpy.spin_once(self, timeout_sec=0.05)
-            received_at = self._joint_state_received_at
-            if received_at is None or received_at == last_received_at:
-                continue
-            last_received_at = received_at
-            measured = self.build_measured_start_state()
-            if measured is None:
-                stable_samples = 0
-                previous_positions = None
-                continue
-            positions = list(measured.joint_state.position)
-            velocity_stable = True
-            message = self._joint_state
-            if message is not None and len(message.velocity) == len(message.name):
-                velocity_by_name = dict(zip(message.name, message.velocity))
-                if all(name in velocity_by_name for name in self.expected_joint_names):
-                    velocity_stable = all(
-                        abs(float(velocity_by_name[name])) <= 0.01
-                        for name in self.expected_joint_names
-                    )
-            position_stable = (
-                previous_positions is not None
-                and max(abs(positions[i] - previous_positions[i]) for i in range(7)) <= 0.001
-            )
-            if position_stable and velocity_stable:
-                stable_samples += 1
-            else:
-                stable_samples = 0
-            previous_positions = positions
-            if stable_samples >= 5:
-                self.get_logger().info(
-                    'PAUSE standstill confirmed from five consecutive stable joint-state samples.'
-                )
-                return True
-        self.get_logger().error(
-            f'PAUSE standstill was not confirmed within {timeout:.1f}s.'
-        )
-        return False
-
     def _stop_for_pause(self, label, result_future):
         self.get_logger().warning(
             f'{label}: PAUSE requested; stopping the active MoveIt trajectory.'
         )
-        if self.execution_event_pub.get_subscription_count() < 1:
+        self._emit_status(
+            'PAUSE_STOP_REQUESTED',
+            f'{label}: waiting for MoveIt to finish the stopped trajectory action.'
+        )
+
+        last_publish_at = 0.0
+        last_wait_log_at = 0.0
+        while rclpy.ok() and not result_future.done():
+            now = time.monotonic()
+            subscriber_count = self.execution_event_pub.get_subscription_count()
+            if subscriber_count > 0 and now - last_publish_at >= 1.0:
+                self.execution_event_pub.publish(String(data='stop'))
+                last_publish_at = now
+                self.get_logger().warning(
+                    f'{label}: MoveIt stop event sent to '
+                    f'{subscriber_count} execution-manager subscriber(s).'
+                )
+            elif subscriber_count < 1 and now - last_wait_log_at >= 2.0:
+                self.get_logger().warning(
+                    f'{label}: waiting for /trajectory_execution_event subscriber; '
+                    'controller remains alive.'
+                )
+                last_wait_log_at = now
+
+            try:
+                rclpy.spin_once(self, timeout_sec=0.05)
+            except KeyboardInterrupt:
+                self.get_logger().warning(
+                    f'{label}: interrupt received while PAUSE is pending; '
+                    'continuing to wait for MoveIt terminal state.'
+                )
+
+        if not rclpy.ok():
             self.get_logger().error(
-                f'{label}: no /trajectory_execution_event subscriber; PAUSE cannot be confirmed.'
-            )
-            self._write_control_phase('PAUSE_FAILED')
-            self._emit_status('PAUSE_FAILED', 'MoveIt stop-event subscriber unavailable.')
-            return False
-        self.execution_event_pub.publish(String(data='stop'))
-        deadline = time.monotonic() + 8.0
-        while rclpy.ok() and not result_future.done() and time.monotonic() < deadline:
-            rclpy.spin_once(self, timeout_sec=0.05)
-        if not result_future.done():
-            self.get_logger().error(f'{label}: MoveIt did not reach a terminal state after PAUSE.')
-            self._write_control_phase('PAUSE_FAILED')
-            self._emit_status('PAUSE_FAILED', 'MoveIt stop was not confirmed.')
-            return False
-        if not self._wait_for_joint_standstill(timeout=5.0):
-            self._write_control_phase('PAUSE_FAILED')
-            self._emit_status(
-                'PAUSE_FAILED',
-                'MoveIt stopped the trajectory, but measured joint standstill was not confirmed.'
+                f'{label}: ROS shutdown occurred before MoveIt PAUSE completion.'
             )
             return False
+
+        self.get_logger().info(
+            f'{label}: MoveIt execution action reached a terminal state; '
+            'no separate joint standstill test is performed.'
+        )
         self._emit_status(
             'PAUSE_STOP_CONFIRMED',
-            f'{label}: MoveIt terminal state and measured joint standstill confirmed.'
+            f'{label}: MoveIt execution action reached a terminal state.'
         )
         return True
 
