@@ -2,15 +2,17 @@
 """Qt application setup and Operator Station window launch."""
 
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .window import OperatorHMI
-from .config import ACTIVE_ROBOTS
+from .config import ACTIVE_ROBOTS, USE_FAKE_MEGAPOSE
 from .services.robot_environment_manager import RobotEnvironmentManager
 from .services.robot_status_monitor import RobotStatusMonitor
 from .widgets.rviz_embed import RvizRenderPanelWidget
+from .widgets.megapose_camera_embed import MegaPoseCameraWidget
 from .services.trajectory_visualization import TrajectoryVisualizationManager
 from .services.csv_json_trajectory_manager import CsvJsonTrajectoryManager
 from .services.painting_orchestrator import PaintingOrchestrator
@@ -111,24 +113,38 @@ def main():
     visualization.tcp_speed_changed.connect(window.set_painting_speed)
     window.set_production_metrics(None, 0, 0)
 
-    # Fake-input-only MegaPose receiver; the Control Station camera module stays untouched.
-    megapose_receiver = MegaPosePoseReceiver(window)
-    megapose_receiver.status_changed.connect(window.megapose_view.setText)
-
-    def show_fake_megapose_pose(pose):
-        window.megapose_view.setText(
-            "FAKE MEGAPOSE INPUT\n"
-            f"OBJECT ID: {pose['object_id']}\n"
-            f"POSITION: X {pose['x']:.3f}  Y {pose['y']:.3f}  Z {pose['z']:.3f} m\n"
-            f"RPY: {pose['roll']:.1f}  {pose['pitch']:.1f}  {pose['yaw']:.1f} deg\n"
-            f"VELOCITY X: {pose['velocity'][0]:.3f} m/s\n"
-            f"SEQUENCE: {pose['sequence']}"
+    def show_megapose_pose_status(pose):
+        window.set_megapose_status(
+            f"ID {pose['object_id']}  |  "
+            f"X {pose['x']:.3f} m  |  "
+            f"Vx {pose['velocity'][0]:+.3f} m/s"
         )
 
-    megapose_receiver.pose_updated.connect(show_fake_megapose_pose)
-    megapose_receiver.pose_updated.connect(visualization.update_megapose_pose)
-    megapose_receiver.start()
-    app.aboutToQuit.connect(megapose_receiver.stop)
+    if int(USE_FAKE_MEGAPOSE) == 1:
+        # Preserve the existing synthetic JSON source and its validation unchanged.
+        megapose_receiver = MegaPosePoseReceiver(window)
+        megapose_receiver.status_changed.connect(window.megapose_view.setText)
+        megapose_receiver.pose_updated.connect(show_megapose_pose_status)
+        megapose_receiver.pose_updated.connect(visualization.update_megapose_pose)
+        megapose_receiver.start()
+        app.aboutToQuit.connect(megapose_receiver.stop)
+    else:
+        # Use a private copy of the Control Station camera widget; do not modify
+        # or import its implementation into the Control Station package.
+        megapose_camera = MegaPoseCameraWidget(
+            Path.home() / "openarmx_ws" / "megapose6d_cpu",
+            window,
+        )
+        window.set_megapose_widget(megapose_camera)
+        megapose_camera.pose_updated.connect(show_megapose_pose_status)
+        megapose_camera.pose_updated.connect(visualization.update_megapose_pose)
+        megapose_camera.failed.connect(
+            lambda message: window.set_megapose_status("MEGAPOSE ERROR: " + message)
+        )
+        megapose_camera.stopped.connect(
+            lambda: window.set_megapose_status("MEGAPOSE CAMERA STOPPED")
+        )
+        app.aboutToQuit.connect(megapose_camera.stop)
 
     def on_trajectory_process_state(state, message):
         window.set_trajectory_process_state(state, message)
