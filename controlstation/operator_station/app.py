@@ -60,6 +60,15 @@ def main():
         #StopButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #ResetButton { color:#DDF6FF; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #326D8A,stop:1 #20465E); border:2px solid #5AA8C7; border-radius:7px; font-size:20px; font-weight:900; padding:8px 24px; spacing:14px; }
         #ResetButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
+        #StartButton:hover:!disabled { background:#32958B; border-color:#8AFFF0; }
+        #StartButton:pressed:!disabled { background:#12433F; }
+        #StopButton:hover:!disabled { background:#A94E5A; border-color:#FFB2BA; }
+        #StopButton:pressed:!disabled { background:#4D2028; }
+        #ResetButton:hover:!disabled { background:#3D83A5; border-color:#A6E9FF; }
+        #ResetButton:pressed:!disabled { background:#1A3B50; }
+        #ObjectSelect:hover { background:#326B7B; border-color:#8AECE4; }
+        #ExpandButton:hover { background:#1B3D49; border-color:#62D9D0; }
+        #ExpandButton:pressed { background:#0D222C; }
         #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
         #DialogTitle { color:#55E6D2; font-size:24px; font-weight:700; }
         #Muted { color:#8199A5; }
