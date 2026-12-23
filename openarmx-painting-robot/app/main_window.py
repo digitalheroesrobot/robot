@@ -1446,13 +1446,7 @@ class MainWindow(QMainWindow):
             "validate smooth joint motion and export one timed analysis CSV.")
         self.analyse_trajectory_4_button.clicked.connect(self._analyse_trajectory_4)
         csv_layout.addWidget(self.analyse_trajectory_4_button)
-        self.merge_at4_button = QPushButton("MERGE AT4 TRAJECTORIES")
-        self.merge_at4_button.setMinimumHeight(40)
-        self.merge_at4_button.setToolTip(
-            "Merge multiple compensated AT4 CSV and joint JSON pairs on a shared World X conveyor clock. "
-            "No transfer waypoints or robot motion are generated.")
-        self.merge_at4_button.clicked.connect(self._merge_at4_trajectories)
-        csv_layout.addWidget(self.merge_at4_button)
+
 
         self.analyse_workspace_button = QPushButton("ANALYSE PAINTING WORKSPACE")
         self.analyse_workspace_button.setMinimumHeight(40)
@@ -2193,6 +2187,15 @@ class MainWindow(QMainWindow):
         self.atx_button.clicked.connect(self._choose_atx_method)
         self.atx_button.hide()
         action_layout.addWidget(self.atx_button)
+        self.merge_at4_button = QPushButton("MERGE AT4 TRAJECTORIES")
+        self.merge_at4_button.setObjectName("SecondaryButton")
+        self.merge_at4_button.setMinimumHeight(40)
+        self.merge_at4_button.setToolTip(
+            "Merge multiple compensated AT4 CSV and joint JSON pairs on a shared World X conveyor clock. "
+            "No transfer waypoints or robot motion are generated.")
+        self.merge_at4_button.clicked.connect(self._merge_at4_trajectories)
+        self.merge_at4_button.hide()
+        action_layout.addWidget(self.merge_at4_button)
         self.atx_load_button=QPushButton("LOAD ATX RESULT (JSON)")
         self.atx_load_button.setObjectName("SecondaryButton")
         self.atx_load_button.setToolTip("Reuse an exported Robot 1 ATX catalogue without rerunning IK.")
@@ -3940,6 +3943,9 @@ class MainWindow(QMainWindow):
         self.atx_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY)
             and (not manual_atx or bool(self._manual_atx_groups())))
+        self.merge_at4_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.merge_at4_button.setEnabled(route_page and self.selected_robot=="robot1"
+            and not self._operation_running)
         self.atx_load_button.setVisible(route_page and self.selected_robot=="robot1")
         self.atx_load_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
@@ -5077,9 +5083,6 @@ class MainWindow(QMainWindow):
             self.analyse_trajectory_3_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "analyse_trajectory_4_button"):
             self.analyse_trajectory_4_button.setEnabled(enabled and self.selected_robot == "robot1")
-        if hasattr(self,"merge_at4_button"):
-            self.merge_at4_button.setEnabled(self.active_stage==STAGE_SPRAY_SIMULATION
-                and self.selected_robot=="robot1" and not self._operation_running)
         self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "runtime_retry_button"):
             self.runtime_retry_button.setEnabled(not self._operation_running and not self._runtime_retry_busy)
