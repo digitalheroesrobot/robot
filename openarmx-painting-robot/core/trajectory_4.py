@@ -37,6 +37,19 @@ def save_failure_bundle(root, destination=None):
         if os.path.exists(tmp): os.unlink(tmp)
 
 
+def at4_source_records(records):
+    """Keep side-route provenance and corridor across the subprocess boundary."""
+    fields=("nozzle_point_product","quaternion_product_xyzw","surface_point_product",
+        "surface_point_source","_hole_route","_repeat_count","spray_on","face_index",
+        "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s",
+        "_atx_single_station")
+    side_fields=("_atx_side_source_group","_atx_side_baseline_world_x_m",
+                 "_atx_side_corridor_mm","_atx_calculated_speed")
+    if any("_atx_side_source_group" in r for r in records):
+        fields+=side_fields
+    return [{k:r[k] for k in fields if k in r} for r in records]
+
+
 def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             stop_event=None, progress_callback=None):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
@@ -53,14 +66,10 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             if isinstance(value,np.generic): return value.item()
             raise TypeError(f"Unsupported AT4 source metadata: {type(value).__name__}")
         # Only serialize fields consumed by the new planner, not VTK/UI objects.
-        fields=("nozzle_point_product","quaternion_product_xyzw","surface_point_product",
-            "surface_point_source","_hole_route","_repeat_count","spray_on","face_index",
-            "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s",
-            "_atx_single_station")
         jobs=[]
         for g in groups:
             j=g["validated_job"]
-            source=[{k:r[k] for k in fields if k in r} for r in j["source_records"]]
+            source=at4_source_records(j["source_records"])
             jobs.append(dict(group_id=g["group_id"],selected_x_m=g["selected_x_m"],
                  validated_job=dict(source_records=source,plan=j["plan"],
                      approved_tilt_deg=j["approved_tilt_deg"],robot_product_transform=j["robot_product_transform"])))

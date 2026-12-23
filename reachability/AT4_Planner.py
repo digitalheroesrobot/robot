@@ -813,6 +813,9 @@ def _settings_values(settings):
 def side_corridor(source, transform, x, axis):
     """Return baseline in robot-axis projection, only for strict side routes."""
     if not any("_atx_side_source_group" in r for r in source):return None
+    group=source[0].get("_atx_side_source_group")
+    if group is None or any(r.get("_atx_side_source_group")!=group for r in source):
+        raise PlanRejected("Incomplete or mixed side surface group provenance")
     try:
         values=np.asarray([[r["_atx_side_baseline_world_x_m"],r["_atx_side_corridor_mm"]] for r in source],float)
     except (KeyError,TypeError,ValueError) as exc:
@@ -834,7 +837,8 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
     """Build one timed, compensated-pose proposal per complete ATX/AT2 stroke.
 
     No stationary retiming, speed ladder, alternative X or stroke reordering
-    inside a group. AT2 supplies geometry and warm-start joints, not a moving
+    inside a group. Certified side alternatives may finish early at the exact
+    saved cruise, without changing the reserved window or subsequent starts. AT2 supplies geometry and warm-start joints, not a moving
     motion certificate.
     """
     _settings_values(settings)
@@ -932,6 +936,27 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                     f"selected length/time={selected_mm/duration:.6f} mm/s, "
                     f"shortest source interval={selected_distances.min()*1000.:.6f} mm, "
                     f"shortest nominal knot dt={selected_distances.min()/max(selected_distances.sum(),1e-20)*duration*1000.:.6f} ms")
+            # A certified exterior side alternative can preserve every surface hit
+            # while shortening TCP arc length (e.g. common-axis recovery).
+            # Retain ATX cruise and the original reserved conveyor slot, rather
+            # than slowing the robot or shifting subsequent strokes.
+            reserved_duration=duration
+            if (corridor is not None and section.get("method")=="SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE"
+                    and not section.get("internal_bore",False)
+                    and all(not r.get("_hole_route") and r.get("surface_point_source")=="PICKED_SURFACE"
+                            for r in source)
+                    and len(selected_distances) and np.isfinite(selected_distances).all()
+                    and math.isclose(length_mm/duration,target,rel_tol=1e-6,abs_tol=1e-5)):
+                selected_duration=float(selected_distances.sum())/timing["speed"]
+                if 0<selected_duration<duration-1e-8:
+                    duration=selected_duration
+                    log(f"[AT4 SIDE TIMING] Group {g['group_id']} stroke {section['section']}: "
+                        f"selected TCP arc at unchanged {target:.6f} mm/s = {duration:.6f}s; "
+                        f"reserved {reserved_duration:.6f}s; unused spray-off time "
+                        f"{reserved_duration-duration:.6f}s; next start X unchanged")
+                elif selected_duration>duration+1e-8:
+                    raise PlanRejected(f"Group {g['group_id']} stroke {section['section']}: selected side TCP arc "
+                                       f"requires {selected_duration:.6f}s, exceeds reserved {duration:.6f}s")
             check=surface_check(section,[source[i-1] for i in ids],transform,
                 settings["scale"],settings["nominal_mm"],float(job["approved_tilt_deg"]),model,stop)
             try:
@@ -946,8 +971,10 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             prepared.append(dict(group=g["group_id"],stroke=section["section"],x=x,
                 start_x=x,ref=ref,speed=timing["speed"],
                 poses=poses,check=check,rows=len(ids),end_x=timing["end_x"],side_corridor=corridor))
+            if duration<reserved_duration:
+                prepared[-1]["reserved_end_x"]=x+settings["conveyor"]*reserved_duration
         log(f"[AT4] Group {g['group_id']}: fixed X={x:.6f}m, {target:.3f} mm/s, "
-            f"{timing['nominal']:.3f}s painting; conveyor compensation only")
+            f"{duration:.3f}s painting; conveyor compensation only")
     return prepared
 
 
@@ -1055,7 +1082,7 @@ def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
                 or x<low-1e-9 or x<previous_end-1e-9
                 or end>min(high,item["end_x"])+1e-9):
             raise PlanRejected(f"Group {item['group']}: overlapping or invalid fixed ATX painting window")
-        previous_end=end
+        previous_end=max(end,item.get("reserved_end_x",end))
     log(f"[AT4 PAINT ONLY] First spray X={origin:.6f}m; no approach, inter-group transfer or stopping checks")
     log("[AT4 PAINT ONLY] Independent groups; separate execution preflight required")
     for item in prepared:

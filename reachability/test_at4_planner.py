@@ -330,6 +330,77 @@ class AT4Tests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"requires .*mm/s"):
             prepare([g],self.model,self.limits,dict(self.settings,paint_speed=.3),lambda:None)
 
+    def short_side_group(self, *, side=True, longer=False):
+        from scipy.spatial.transform import Rotation
+        g=self.atx_group(1,.72,150.)
+        j=g["validated_job"]
+        j["approved_tilt_deg"]=45.
+        section=j["plan"]["sections"][0]
+        section["method"]="SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE"
+        selected=np.asarray(section["poses"])
+        # Same surface witnesses, variable initial spray axes; the selected
+        # common-axis TCP path eliminates lateral orientation-induced travel.
+        rotations=Rotation.from_euler("x",(30*np.sin(np.linspace(0,2*np.pi,len(selected))))[:,None],degrees=True)
+        hits=selected[:,:3]+[0,0,.05]
+        original=hits-.05*rotations.as_matrix()[:,:,2]
+        if longer:
+            original=selected[:,:3].copy()
+            selected[:,0]*=1.1
+        length=np.linalg.norm(np.diff(original,axis=0),axis=1).sum()
+        duration=length/.15
+        for i,row in enumerate(j["source_records"]):
+            row.update(nozzle_point_product=original[i],surface_point_product=hits[i],
+                       quaternion_product_xyzw=rotations.as_quat()[i] if not longer else [0,0,0,1],
+                       surface_point_source="PICKED_SURFACE",
+                       _atx_window_s=duration,_atx_painting_time_s=duration,
+                       _atx_end_x_m=.72+.03*duration)
+            if side:
+                row.update(_atx_side_source_group=8,_atx_side_baseline_world_x_m=.8,
+                           _atx_side_corridor_mm=120.,_atx_calculated_speed=True)
+        return g
+
+    def test_side_metadata_serialized_and_shortened_tcp_keeps_cruise_and_gap(self):
+        from core.trajectory_4 import at4_source_records
+        from AT4_Planner import schedule_paint_only
+        g=self.short_side_group()
+        raw=g["validated_job"]["source_records"]
+        original_window=raw[0]["_atx_window_s"]
+        g["validated_job"]["source_records"]=at4_source_records(raw)
+        self.assertEqual(g["validated_job"]["source_records"][0]["_atx_side_source_group"],8)
+        self.assertTrue(g["validated_job"]["source_records"][0]["_atx_calculated_speed"])
+        next_x=.72+.03*original_window
+        next_group=self.atx_group(2,next_x)
+        items=prepare([g,next_group],self.model,self.limits,self.settings,lambda:None)
+        self.assertAlmostEqual(items[0]["ref"]["duration"],1.)
+        self.assertAlmostEqual(items[0]["speed"],.15)
+        self.assertAlmostEqual(items[0]["reserved_end_x"],next_x)
+        self.assertGreater(original_window,1.05)
+        phases,_=schedule_paint_only(items,self.model,self.limits,self.settings,lambda *_:True,ik=exact_ik)
+        self.assertEqual(len(phases),2)
+        self.assertAlmostEqual(phases[1][0],original_window)
+        self.assertGreater(phases[1][0]-phases[0][1]["duration"],.05)
+        # The shorter path cannot allow another stroke to steal its reserved slot.
+        items[1]["start_x"]=.72+.03*(1.+original_window)/2
+        with self.assertRaisesRegex(PlanRejected,"overlapping"):
+            schedule_paint_only(items,self.model,self.limits,self.settings,lambda *_:True,ik=exact_ik)
+
+    def test_side_shortening_not_applied_to_other_methods_or_incomplete_provenance(self):
+        g=self.short_side_group(side=False)
+        with self.assertRaisesRegex(PlanRejected,"requires .*mm/s"):
+            prepare([g],self.model,self.limits,self.settings,lambda:None)
+        g=self.short_side_group()
+        g["validated_job"]["source_records"][-1].pop("_atx_side_source_group")
+        with self.assertRaisesRegex(PlanRejected,"mixed side surface group"):
+            prepare([g],self.model,self.limits,self.settings,lambda:None)
+        g=self.short_side_group()
+        g["validated_job"]["plan"]["sections"][0]["method"]="CARTESIAN_COMPLETE"
+        with self.assertRaisesRegex(PlanRejected,"requires .*mm/s"):
+            prepare([g],self.model,self.limits,self.settings,lambda:None)
+
+    def test_side_lengthening_cannot_overrun_fixed_window(self):
+        with self.assertRaisesRegex(PlanRejected,"exceeds reserved"):
+            prepare([self.short_side_group(longer=True)],self.model,self.limits,self.settings,lambda:None)
+
     def test_atx_stale_or_incomplete_timing_rejected(self):
         settings=dict(self.settings,paint_speed=.3)
         g=self.atx_group(1,.72)
