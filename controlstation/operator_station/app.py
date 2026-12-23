@@ -22,66 +22,56 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet("""
         QWidget { color:#D8E2EA; font-family:'DejaVu Sans'; font-size:14px; }
-        #Root { background:#081B2D; border:1px solid #263F56; }
-        #Brand { color:#E6EEF6; font-size:25px; font-weight:800; letter-spacing:1.2px; }
-        #Clock { color:#398AF3; font-family:monospace; font-size:43px; font-weight:900; padding:0 6px; background:transparent; }
-        #Language { color:#91A8BE; font-weight:700; padding:0 10px; }
-        #ObjectSelect { color:#E5F0FA; background:#12304A; border:1px solid #315A7C; border-radius:5px; padding:10px 18px; font-size:14px; font-weight:800; min-width:165px; spacing:10px; }
-        #ProductThumbnail { color:#AFC2CD; background:#0C2236; border:1px solid #294760; border-radius:4px; }
-        #Menu { background:#091D30; border-right:1px solid #263F56; }
-        #MenuButton { color:#AFC1D2; background:transparent; border:0; border-bottom:1px solid #203A51; border-radius:4px; font-size:12px; font-weight:800; padding:5px 1px 7px 1px; text-align:center; }
-        #MenuButton:checked { color:#FFFFFF; background:#145B9B; border:1px solid #2D83CE; border-left:4px solid #4B9AF0; }
-        #PageHost { background:#081B2D; }
-        #Boundary { background:#263F56; border:0; }
-        #ViewPane { background:#0D2438; border:1px solid #29445C; }
-        #ViewTitle { color:#DDE8F3; background:#102A40; font-size:13px; font-weight:800; letter-spacing:1px; }
-        #ExpandButton { color:#C7D9E9; background:#102A40; border:1px solid #31516D; border-radius:4px; font-size:13px; font-weight:800; padding:5px 12px; }
-        #ViewPlaceholder { color:#AFC1D2; background:#0A2033; font-size:14px; font-weight:500; padding:22px; }
-        #RightRail { background:#081B2D; border:0; }
-        #RightSection { background:#0D2438; border:1px solid #29445C; }
-        #SectionHeader { color:#E0EAF4; background:#0A2033; border-bottom:1px solid #29445C; font-size:16px; font-weight:900; letter-spacing:1.1px; padding:8px 2px; }
-        #MegaPoseView { color:#AFC1D2; background:#0A2033; border:1px solid #29445C; font-size:14px; font-weight:700; }
+        #Root { background:#0B1118; border:1px solid #24404C; }
+        #Brand { color:#F0F6FA; font-size:25px; font-weight:800; letter-spacing:1.2px; }
+        #Clock { color:#83E9F4; font-family:monospace; font-size:45px; font-weight:900; padding:0 6px; background:transparent; }
+        #Language { color:#AAB4BE; font-weight:700; padding:0 10px; }
+        #ObjectSelect { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:13px 22px; font-size:15px; font-weight:700; min-width:165px; }
+        #ProductThumbnail { color:#AFC2CD; background:#07121A; border:1px solid #286071; border-radius:4px; }
+        #Menu { background:#0B1118; }
+        #MenuButton { color:#AFC2CD; background:transparent; border:0; border-bottom:1px solid #263B48; border-radius:0; font-size:13px; font-weight:800; padding:5px 1px 8px 1px; text-align:center; }
+        #MenuButton:checked { color:#55E6D2; background:#10202A; border:0; border-left:4px solid #36D9D0; }
+        #PageHost { background:#0B1118; }
+        #Boundary { background:#24404C; border:0; }
+        #ViewPane { background:#050A10; border:1px solid #00AFC8; }
+        #ViewTitle { color:#55E6D2; background:#0B1C26; font-size:13px; font-weight:700; letter-spacing:1px; }
+        #ExpandButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; font-size:13px; font-weight:800; padding:5px 12px; }
+        #ViewPlaceholder { color:#A7BBC6; background:#050A10; font-size:14px; font-weight:500; padding:22px; }
+        #RightRail { background:#0B1118; border:0; }
+        #RightSection { background:#07121A; border:1px solid #24404C; }
+        #SectionHeader { color:#C4F4F0; background:#0B1C26; border-bottom:1px solid #31515E; font-size:17px; font-weight:900; letter-spacing:1.2px; padding:8px 2px; }
+        #MegaPoseView { color:#8199A5; background:#050A10; border:1px solid #24404C; font-size:14px; font-weight:700; }
         #LampHousing { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #344957, stop:0.22 #263744, stop:0.62 #17232D, stop:1 #080E14); border:3px solid #718491; border-radius:15px; }
         #LampHousingGreen { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #35634B, stop:0.22 #244A36, stop:0.62 #173326, stop:1 #091A12); border:3px solid #20F477; border-radius:15px; }
         #LampHousingRed { background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #63343D, stop:0.22 #49252D, stop:0.62 #351C22, stop:1 #1B0D12); border:3px solid #FF4057; border-radius:15px; }
         #LampUnknown { background:qradialgradient(cx:0.34, cy:0.28, radius:1.0, fx:0.34, fy:0.28, stop:0 #B8C7D0, stop:0.18 #9AAAB4, stop:0.58 #687782, stop:0.86 #4C5B65, stop:1 #34424B); border:4px solid #D0D9DE; border-radius:27px; }
         #LampGreen { background:qradialgradient(cx:0.34, cy:0.28, radius:1.0, fx:0.34, fy:0.28, stop:0 #8BFFB7, stop:0.16 #42FF8D, stop:0.52 #00D957, stop:0.84 #00A944, stop:1 #006B2D); border:4px solid #C2FFD7; border-radius:27px; }
         #LampRed { background:qradialgradient(cx:0.34, cy:0.28, radius:1.0, fx:0.34, fy:0.28, stop:0 #FFB0B9, stop:0.16 #FF687A, stop:0.52 #F51F38, stop:0.84 #C90F2B, stop:1 #79091C); border:4px solid #FFD0D5; border-radius:27px; }
-        #RobotLabel { color:#DDE8F3; font-size:12px; font-weight:900; letter-spacing:1.1px; }
-        #MetricTile { background:#102A40; border:1px solid #294760; border-left:3px solid #347FC8; border-radius:5px; }
-        #PaintingSpeedTile { background:#122F49; border:1px solid #315A7C; border-left:4px solid #398AF3; border-radius:5px; }
-        #PaintingSpeedTitle { color:#E4EDF7; font-size:15px; font-weight:900; letter-spacing:1px; }
-        #PaintingSpeedDigits { background:transparent; border:0; padding:0; }
-        #MetricName { color:#AFC1D2; font-size:13px; font-weight:800; letter-spacing:0.5px; }
-        #MetricDigits { background:transparent; border:0; padding:0; }
-        #MetricUnit { color:#91A9BC; font-size:11px; font-weight:700; }
-        #MetricSeparator { color:#7892AA; font-size:19px; font-weight:700; padding:0 3px; }
-        #StartButton { color:#E9FFF8; background:#176B60; border:1px solid #2FC5A5; border-radius:5px; font-size:18px; font-weight:900; padding:8px 24px; spacing:12px; }
+        #RobotLabel { color:#F0F6FA; font-size:13px; font-weight:900; letter-spacing:1.2px; }
+        #MetricTile { background:#0C202A; border:1px solid #284754; border-left:3px solid #39CFC3; border-radius:2px; }
+        #PaintingSpeedTile { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #173744,stop:0.55 #102B37,stop:1 #0D222D); border:1px solid #397181; border-left:4px solid #55E6D2; border-radius:3px; }
+        #PaintingSpeedTitle { color:#D5F7F5; font-size:14px; font-weight:900; letter-spacing:1.0px; }
+        #PaintingSpeedDigits { color:#83E9F4; font-family:monospace; font-size:40px; font-weight:900; background:transparent; padding:0; }
+        #MetricName { color:#D0E3E9; font-size:15px; font-weight:800; letter-spacing:0.6px; }
+        #MetricValue { color:#83E9F4; font-family:monospace; font-size:30px; font-weight:900; padding:0; background:transparent; }
+        #MetricDigits { color:#83E9F4; font-family:monospace; font-size:30px; font-weight:900; padding:0; background:transparent; }
+        #StartButton { color:#55E6D2; background:#10202A; border:2px solid #36D9D0; border-radius:4px; font-size:21px; font-weight:700; }
         #StartButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
-        #StopButton { color:#FFF0F1; background:#812F3A; border:1px solid #E65B68; border-radius:5px; font-size:18px; font-weight:900; padding:8px 24px; spacing:12px; }
+        #StopButton { color:#F07A82; background:#24151A; border:2px solid #A84450; border-radius:4px; font-size:21px; font-weight:700; }
         #StopButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
-        #ResetButton { color:#E8F3FF; background:#174E7B; border:1px solid #3989D2; border-radius:5px; font-size:18px; font-weight:900; padding:8px 24px; spacing:12px; }
+        #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
         #ResetButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
-        #StartButton:hover:!disabled { background:#218575; border-color:#69E4C8; }
-        #StartButton:pressed:!disabled { background:#10453F; }
-        #StopButton:hover:!disabled { background:#A94450; border-color:#FF9DA6; }
-        #StopButton:pressed:!disabled { background:#4D2028; }
-        #ResetButton:hover:!disabled { background:#21699D; border-color:#8AC9F5; }
-        #ResetButton:pressed:!disabled { background:#12344F; }
-        #ObjectSelect:hover { background:#1B4C73; border-color:#68B4F6; }
-        #ExpandButton:hover { background:#173A56; border-color:#4A9BEE; }
-        #ExpandButton:pressed { background:#091B2C; }
-        #OtherPage { color:#4A9BEE; background:#081B2D; font-size:26px; font-weight:700; }
-        #DialogTitle { color:#4A9BEE; font-size:24px; font-weight:700; }
-        #Muted { color:#8199AF; }
-        QLineEdit, QListWidget { color:#E5EEF8; background:#0A2033; border:1px solid #29445C; padding:10px; font-size:17px; }
-        QMessageBox { color:#D8E2EA; background:#081B2D; border:1px solid #31516D; }
+        #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
+        #DialogTitle { color:#55E6D2; font-size:24px; font-weight:700; }
+        #Muted { color:#8199A5; }
+        QLineEdit, QListWidget { color:#E5F7FA; background:#0B1C26; border:1px solid #24404C; padding:10px; font-size:17px; }
+        QMessageBox { color:#D8E2EA; background:#0B1118; border:1px solid #286071; }
         QMessageBox QLabel { color:#D8E2EA; background:transparent; }
         QMessageBox QPushButton {
-            color:#4A9BEE; background:#0A2033; border:1px solid #31516D;
+            color:#55E6D2; background:#0B1C26; border:1px solid #286071;
             border-radius:4px; padding:8px 24px; min-width:90px; font-weight:700;
         }
-        QMessageBox QPushButton:hover { background:#173A56; }
+        QMessageBox QPushButton:hover { background:#153541; }
         QPushButton:disabled { color:#77818B; background:#171D23; border:1px solid #39434D; }
     """)
     window = OperatorHMI()
