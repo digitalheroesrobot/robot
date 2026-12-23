@@ -482,7 +482,7 @@ class OperatorHMI(QMainWindow):
         state = self._operation_state
 
         self.start_button.setEnabled(environment_ready and state == "READY")
-        self.stop_button.setEnabled(state in ("RUNNING", "PAUSING", "PAUSED"))
+        self.stop_button.setEnabled(state in ("RUNNING", "PAUSED"))
         self.reset_button.setEnabled(state in ("PAUSED", "RESET_FAILED", "STOPPED"))
 
         self.start_button.setText("START")
