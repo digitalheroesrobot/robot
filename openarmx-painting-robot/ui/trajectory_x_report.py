@@ -6,11 +6,11 @@ import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
-    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget)
+    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget,QCheckBox)
 from core.standard_waypoints import preview_world_points
 from ui.standard_waypoints_dialog import _apply_camera
 from ui.atx_group_graph import ATXGroupGraph
-from core.atx_group_availability import catalogue_filename,surfaces_without_sparse_controls
+from core.atx_group_availability import catalogue_filename,surfaces_without_sparse_controls,selected_windows as read_selected_windows,selected_pose_rows
 
 
 class ATXPoseReport(QDialog):
@@ -27,7 +27,7 @@ class ATXPoseReport(QDialog):
         self._side_groups=side_group_ids(result)
         self._optimize_side=optimize_side
         self._excluded_groups=set(excluded_groups)
-        self._selected_windows=dict(selected_windows or {})
+        self._selected_windows=read_selected_windows(result,selected_windows)
         self.routes=[r for r in self.routes if r["group"] not in self._excluded_groups]
         self.failed_groups=[r for r in self.failed_groups if r["group"] not in self._excluded_groups]
         self._availability=availability
@@ -121,6 +121,11 @@ class ATXPoseReport(QDialog):
             for route in self.routes:
                 self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f} m")
             route_layout.addWidget(self.route_choice)
+            if self._side_groups and self._optimize_side:
+                self.baseline_preview=QCheckBox("Show conveyor-compensated vertical baseline")
+                self.baseline_preview.setChecked(True)
+                self.baseline_preview.toggled.connect(self._baseline_preview_changed)
+                route_layout.addWidget(self.baseline_preview)
             self.route_info=QLabel(); self.route_info.setWordWrap(True); route_layout.addWidget(self.route_info)
             self.route_view=route_view; self.route_layout=route_layout
             self.tabs.addTab(route_view,"Provisional sparse groups" if self.provisional else "Available sparse groups")
@@ -292,6 +297,10 @@ class ATXPoseReport(QDialog):
             self.finish_requested=True
             self.accept()
 
+    def _baseline_preview_changed(self,*_):
+        self._route_drawn=None
+        self.draw_route()
+
     def draw_route(self,*_):
         if self._closing or self.tabs.currentIndex()!=2 or not self.routes:
             return
@@ -299,6 +308,9 @@ class ATXPoseReport(QDialog):
         if index==self._route_drawn:
             return
         route=self.routes[index]
+        baseline=route.get("side_baseline")
+        compensated=bool(baseline and hasattr(self,"baseline_preview") and self.baseline_preview.isChecked())
+        if hasattr(self,"baseline_preview"):self.baseline_preview.setVisible(bool(baseline))
         if self.route_plot is None:
             self.route_plot=QtInteractor(self.route_view,auto_update=False)
             self.route_layout.addWidget(self.route_plot.interactor,1)
@@ -308,15 +320,30 @@ class ATXPoseReport(QDialog):
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
         if route.get("side_partials"):
-            self.route_info.setText(self.route_info.text()+"\n"+f"{len(route['side_partials'])} separate vertical strokes (provisional; AT2/AT4 required). "+
+            self.route_info.setText(self.route_info.text()+"\n"+f"{len(route['side_partials'])} alternating vertical strokes (provisional; AT2/AT4 required). "+
+                f"{route.get('dense_waypoint_count',0)} dense guide waypoints; "
+                f"{len(route['covered_pose_ids'])}/{route.get('reachable_in_window_count',route['total'])} reachable anchors retained in selected area. "
+                f"Available conveyor time {route.get('available_time_s',0):.2f} s. "+
                 f"Scheduled paint length {sum(p['length_mm'] for p in route['side_partials']):.1f} mm; "+
                 f"paint time {sum(p['painting_time_s'] for p in route['side_partials']):.2f} s. "
-                "Each stroke has an independent sampled X slot; spray-off transfers remain unplanned. "+
+                "Each stroke has an independent X slot within checked brackets; spray-off transfers remain unplanned. "+
                 f"Unscheduled guide segments: {route.get('uncovered_guide_edges',0)}.\n"+
                 "\n".join(f"Stroke {i+1}: X {p['start_x_m']:.4f}–{p['end_x_m']:.4f} m · "
                     f"{p['length_mm']:.1f} mm · {p['speed_mm_s']:.1f} mm/s"
                     for i,p in enumerate(route["side_partials"][:12]))+
                 ("\nAdditional strokes are shown in the color preview." if len(route["side_partials"])>12 else ""))
+        if baseline:
+            original_span=baseline.get("original_span_mm")
+            comparison=(f"(previous schedule {original_span:.1f} mm). "
+                        if original_span is not None else "(new feasible schedule). ")
+            self.route_info.setText(self.route_info.text()+"\n"+
+                f"Virtual World X baseline: {baseline['world_x_m']:.6f} m · "
+                f"compensated X span {baseline['span_mm']:.1f} mm "
+                +comparison+
+                ("Moving TCP preview; CAD is shown at the selected start X for reference. "
+                 if compensated else "Product-local guide preview. ")+
+                "Baseline is a planning target, not a fixed nozzle constraint; AT2/AT4 still validate motion."+
+                (" Search budget reached; best available schedule retained." if baseline.get("search_limited") else ""))
         if self.provisional:
             self.route_info.setText(self.route_info.text()+"\nPROVISIONAL: full robot collision checks required at AT2.")
         if route.get("single_station"):
@@ -338,19 +365,35 @@ class ATXPoseReport(QDialog):
         pts=preview_world_points([p["nozzle_mm"] for p in route["poses"]],matrix)
         if route.get("side_partials"):
             colors=["#39b981","#ffca58","#63a9ff","#e994dc","#ff896b","#7dd3fc"]
+            from core.atx_side_surface import compensated_guide_points
             by_id={p["pose_id"]:p for p in route["poses"]}
+            lines=[]
             for i,part in enumerate(route["side_partials"]):
-                points=preview_world_points([by_id[k]["nozzle_mm"] for k in part["pose_ids"]],matrix)
                 color=colors[i%len(colors)]
-                self.route_plot.add_points(points,color=color,point_size=8,render_points_as_spheres=True,render=False)
-                # Preview the actual locally reconstructed dense guide, never
-                # draw a line connecting different scheduled partials.
                 guide=route["_standard_strokes"][part["standard_stroke_index"]]["points"]
                 a,b=sorted((by_id[part["pose_ids"][0]]["standard_point_index"],
                             by_id[part["pose_ids"][-1]]["standard_point_index"]))
-                line=preview_world_points([p["nozzle"] for p in guide[a:b+1]],matrix)
+                local=[p["nozzle"] for p in guide[a:b+1]]
+                if part["reverse"]:local.reverse()
+                line=(compensated_guide_points(local,self.product,part["start_x_m"],
+                       baseline["conveyor_mm_s"]/1000.,part["speed_mm_s"]) if compensated
+                      else preview_world_points(local,matrix))
+                anchor_indices=[(b-by_id[k]["standard_point_index"] if part["reverse"]
+                                 else by_id[k]["standard_point_index"]) for k in part["pose_ids"]]
+                self.route_plot.add_points(line[anchor_indices],color=color,point_size=8,render_points_as_spheres=True,render=False)
+                # Draw the actual dense guide in the chosen frame. No fake
+                # spray-on links or unvalidated transfers between strokes.
                 if len(line)>1:
+                    self.route_plot.add_points(line,color=color,point_size=4,render_points_as_spheres=True,render=False)
                     self.route_plot.add_mesh(pv.lines_from_points(line),color=color,line_width=3,render=False)
+                    lines.append(line)
+            if compensated and lines:
+                cloud=np.vstack(lines)
+                x=baseline["world_x_m"]*1000.
+                y=float(np.median(cloud[:,1]))
+                z0,z1=float(cloud[:,2].min()),float(cloud[:,2].max())
+                self.route_plot.add_mesh(pv.lines_from_points(np.array([[x,y,z0],[x,y,z1]])),
+                    color="#e5e7eb",line_width=2,render=False)
         else:
             self.route_plot.add_points(pts,color="#ffdf65",point_size=10,render_points_as_spheres=True,render=False)
         camera=dict(self.camera)
@@ -398,27 +441,35 @@ class ATXPoseReport(QDialog):
         self._station_drawn=i
 
     def export_json(self):
-        path,_=QFileDialog.getSaveFileName(self,"Export independent pose catalogue",catalogue_filename(self.result),"JSON (*.json)")
+        if self._window_dirty:
+            QMessageBox.warning(self,"ATX export","Confirm the edited X area before exporting.")
+            return
+        path,_=QFileDialog.getSaveFileName(self,"Export independent pose catalogue (full scan + selected X areas)",catalogue_filename(self.result,self._selected_windows),"JSON (*.json)")
         if not path: return
         try:
             if not path.lower().endswith(".json"):path+=".json"
-            with open(path,"w",encoding="utf-8") as f: json.dump({k:v for k,v in self.result.items() if k not in ("_standard_geometry","_side_schedule")},f,allow_nan=False,indent=2)
+            payload={k:v for k,v in self.result.items() if k not in ("_standard_geometry","_side_schedule")}
+            payload["selected_x_windows"]={str(g):list(band) for g,band in self._selected_windows.items()}
+            with open(path,"w",encoding="utf-8") as f: json.dump(payload,f,allow_nan=False,indent=2)
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 
     def export_csv(self):
-        path,_=QFileDialog.getSaveFileName(self,"Export independently passed poses","robot1_atx_pose_catalogue.csv","CSV (*.csv)")
+        if self._window_dirty:
+            QMessageBox.warning(self,"ATX export","Confirm the edited X area before exporting.")
+            return
+        path,_=QFileDialog.getSaveFileName(self,"Export independently passed poses (selected X areas)",
+            catalogue_filename(self.result,self._selected_windows,csv=True),"CSV (*.csv)")
         if not path: return
         try:
+            if not path.lower().endswith(".csv"):path+=".csv"
             with open(path,"w",encoding="utf-8",newline="") as f:
                 writer=csv.writer(f)
                 writer.writerow(["catalogue_kind","pose_id","surface_id","group_id","world_x_m",
                     "tcp_product_x_mm","tcp_product_y_mm","tcp_product_z_mm",
                     "tcp_robot_x_m","tcp_robot_y_m","tcp_robot_z_m","qx","qy","qz","qw",
                     *self.result["joint_names"]])
-                for station in self.result["stations"]:
-                    for row in station["solutions"]:
-                        p=self.result["poses"][row["pose_index"]]
-                        writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
+                for station,p,row in selected_pose_rows(self.result,self._selected_windows):
+                    writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
                             station["x_m"],*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"]])
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 

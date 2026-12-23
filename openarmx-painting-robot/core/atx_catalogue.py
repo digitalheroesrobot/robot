@@ -176,6 +176,9 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     result["best_pass_count"]=len(best["solutions"]) if best else 0
     result["best_x_m"]=best["x_m"] if result["best_pass_count"] else None
     result["world_x_m"]=grid.tolist()
+    from core.atx_group_availability import selected_windows
+    windows=selected_windows(result)
+    result["selected_x_windows"]={str(g):list(band) for g,band in windows.items()}
     full=[s for s in result["stations"] if len(s["checked_ids"])==s["reach_bound_count"]]
     result["complete"]=len(full)==len(grid)
     peak=max((len(s["solutions"]) for s in full),default=0)

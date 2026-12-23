@@ -118,6 +118,86 @@ class SideTests(unittest.TestCase):
             for part in r.get("side_partials",[]):
                 self.assertLessEqual(part["end_x_m"],regular[0]["start_x_m"])
 
+    def test_compact_schedule_recovers_extra_connected_vertical_strokes(self):
+        c=copy.deepcopy(self.cat)
+        for st in c["stations"]:
+            ids=list(range(9)) if st["index"]<=4 else []
+            st.update(checked_ids=ids,reach_bound_count=len(ids),solutions=[dict(pose_index=j) for j in ids])
+            c["reach_bound_counts"][st["index"]]=len(ids)
+        route=select_sampled_groups(c,selected_windows={1:(0,4)})["groups"][0]
+        self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
+        self.assertEqual(route["dense_waypoint_count"],15)
+        self.assertEqual(route["uncovered_reachable_pose_ids"],[])
+        self.assertEqual(len(route["side_partials"]),3)
+        self.assertEqual(route["start_x_m"],c["world_x_m"][0])
+        self.assertEqual(route["end_x_m"],c["world_x_m"][4])
+        for i,p in enumerate(route["side_partials"]):
+            a,b=p["checked_bracket_x_m"]
+            self.assertLessEqual(a,p["start_x_m"])
+            self.assertLessEqual(p["end_x_m"],b)
+            self.assertLessEqual(p["end_x_m"],route["end_x_m"])
+            self.assertLessEqual(p["speed_mm_s"],300.)
+            self.assertAlmostEqual(p["painting_time_s"],p["length_mm"]/p["speed_mm_s"])
+            for st in c["stations"]:
+                if a<=st["x_m"]<=b:
+                    self.assertTrue({k-1 for k in p["pose_ids"]}<={r["pose_index"] for r in st["solutions"]})
+            if i:
+                self.assertGreaterEqual(p["start_x_m"]+1e-10,route["side_partials"][i-1]["reserved_until_x_m"])
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        rows=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        dense=finish_sparse_groups(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
+        self.assertEqual(len(dense),15)
+        from core.trajectory_x_search import ordered_groups
+        for part,rows in zip(route["side_partials"],ordered_groups(dense).values()):
+            self.assertAlmostEqual(rows[0][FIELD],part["start_x_m"])
+            self.assertAlmostEqual(rows[0]["_atx_end_x_m"],part["end_x_m"])
+
+    def test_baseline_aligns_arrivals_without_moving_local_guides(self):
+        from core.atx_side_surface import compensated_guide_points
+        c=copy.deepcopy(self.cat)
+        for st in c["stations"]:
+            ids=list(range(9))
+            st.update(checked_ids=ids,reach_bound_count=9,solutions=[dict(pose_index=j) for j in ids])
+            c["reach_bound_counts"][st["index"]]=9
+        original=copy.deepcopy(c["poses"])
+        route=select_sampled_groups(c)["groups"][0]
+        self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
+        self.assertEqual(len(route["side_partials"]),3)
+        self.assertEqual([p["pose_ids"] for p in route["side_partials"]],[[7,8,9],[6,5,4],[1,2,3]])
+        baseline=route["side_baseline"]
+        self.assertLess(baseline["span_mm"],10.)
+        self.assertGreater(baseline["original_span_mm"],90.)
+        self.assertEqual(c["poses"],original)
+        for part in route["side_partials"]:
+            self.assertAlmostEqual(part["speed_mm_s"],150.)
+            self.assertGreaterEqual(part["start_x_m"],route["start_x_m"])
+            self.assertLessEqual(part["end_x_m"],route["end_x_m"])
+            guide=c["_standard_geometry"]["strokes"][part["standard_stroke_index"]]["points"]
+            xyz=[p["nozzle"] for p in guide]
+            if part["reverse"]:xyz.reverse()
+            world=compensated_guide_points(xyz,c["product_world_transform"],part["start_x_m"],.03,150.)
+            np.testing.assert_allclose(world[:,0].min()/1000.,part["compensated_world_x_m"][0])
+            np.testing.assert_allclose(world[:,0].max()/1000.,part["compensated_world_x_m"][1])
+            self.assertAlmostEqual(world[-1,0]-world[0,0],8.)
+        rows=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.mesh,self.profile,5.,45.))
+        dense=finish_sparse_groups(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
+        self.assertEqual(len(dense),15)
+        for p in route["side_partials"]:
+            group=[r for r in dense if abs(r[FIELD]-p["start_x_m"])<1e-9]
+            self.assertEqual(len(group),5)
+            self.assertAlmostEqual(group[0]["_atx_end_x_m"],p["end_x_m"])
+
+    def test_compensated_preview_uses_world_axis_and_reverse_arc(self):
+        from core.atx_side_surface import compensated_guide_points
+        from scipy.spatial.transform import Rotation
+        matrix=np.eye(4);matrix[:3,:3]=Rotation.from_euler("z",90,degrees=True).as_matrix()
+        matrix[:3,3]=[.9,.2,.1]
+        points=np.array([[10.,20.,30.],[10.,20.,70.]])
+        world=compensated_guide_points(points,matrix,.785,.03,100.)
+        np.testing.assert_allclose(world,[[765.,210.,130.],[777.,210.,170.]],atol=1e-9)
+        reverse=compensated_guide_points(points[::-1],matrix,.785,.03,100.)
+        np.testing.assert_allclose(reverse,[[765.,210.,170.],[777.,210.,130.]],atol=1e-9)
+
     def test_automatic_mixed_group_separation(self):
         from core.atx_side_surface import separate_side_assignments
         original={1:1,2:1,3:1,4:2,5:2,6:3,7:3,8:4}

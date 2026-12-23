@@ -90,18 +90,57 @@ def group_availability(result):
     return output
 
 
-def catalogue_filename(result):
+def selected_windows(result, raw=None):
+    """Validate user-confirmed inclusive station indices against this catalogue."""
+    if raw is None:raw=result.get("selected_x_windows",{})
+    if not isinstance(raw,dict):
+        raise ValueError("Invalid selected ATX X windows")
+    gids=set(map(int,result.get("surface_groups",{}).values()))
+    n=len(result["world_x_m"])
+    windows={}
+    for key,band in raw.items():
+        if type(key) not in (int,str) or not str(key).isdigit():
+            raise ValueError("Invalid ATX selected group")
+        gid=int(key)
+        if (gid not in gids or gid in windows or not isinstance(band,(list,tuple))
+                or len(band)!=2 or any(type(i) is not int for i in band)
+                or not 0<=band[0]<band[1]<n):
+            raise ValueError("Invalid selected ATX X window")
+        windows[gid]=tuple(band)
+    return windows
+
+
+def selected_pose_rows(result, windows=None):
+    """CSV rows within explicit selected windows; unselected groups keep full scan."""
+    windows=selected_windows(result,windows)
+    for station in result["stations"]:
+        for row in station["solutions"]:
+            pose=result["poses"][row["pose_index"]]
+            band=windows.get(pose["group_id"])
+            if band is None or band[0]<=station["index"]<=band[1]:
+                yield station,pose,row
+
+
+def catalogue_filename(result, windows=None, *, csv=False):
     """Robot/group and longest highest-availability sampled X band.
 
     Full catalogue is saved regardless of the representative filename. Multiple
     groups each get their own band; a missing band is named unavailable.
     """
     groups=group_availability(result)
+    windows=selected_windows(result,windows)
     grid=np.asarray(result["world_x_m"],float)
     def x_text(value):
         return f"{float(value):.9f}".rstrip("0").rstrip(".") or "0"
     parts=[]
     for gid,info in groups.items():
+        if gid in windows:
+            lo,hi=windows[gid]
+            parts.append(f"group{gid}_{x_text(grid[lo])}_{x_text(grid[hi])}")
+            continue
+        if csv:
+            parts.append(f"group{gid}_full_scan")
+            continue
         runs=info["fully_available_x_m"]
         if not runs and info["best_pass_count"]:
             runs=_runs(grid,[i for i,row in enumerate(info["rows"])
@@ -111,4 +150,4 @@ def catalogue_filename(result):
             parts.append(f"group{gid}_{x_text(lo)}_{x_text(hi)}")
         else:
             parts.append(f"group{gid}_unavailable")
-    return "robot1_"+("__".join(parts) or "no_groups")+".json"
+    return "robot1_"+("__".join(parts) or "no_groups")+(".csv" if csv else ".json")

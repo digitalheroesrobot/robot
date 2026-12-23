@@ -704,7 +704,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 end=float(part["end_x_m"])
                 seconds=(end-start)/conveyor
                 speed=float(part["speed_mm_s"])
-                if (not math.isclose(length,part["length_mm"],abs_tol=1e-6,rel_tol=1e-8)
+                if (not float(route["start_x_m"])-1e-9<=start<end<=float(route["end_x_m"])+1e-9
+                        or not math.isclose(length,part["length_mm"],abs_tol=1e-6,rel_tol=1e-8)
                         or not minimum<=speed<=maximum or seconds<=0 or length/speed>seconds+1e-8
                         or (index and start<side_parts[index-1]["end_x_m"]-1e-9)):
                     raise ValueError(f"Group {gid}: side-surface scheduled length or time changed; rerun ATX.")

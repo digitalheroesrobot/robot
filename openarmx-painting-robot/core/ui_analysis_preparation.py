@@ -12,12 +12,13 @@ def prepare_fixed_x_records(records, unit):
 def prepare_atx_report(operation, context, *args, **kwargs):
     """Compute report-only indexes from validated results, never from file extras."""
     from core.atx_catalogue import context_signature
-    from core.atx_group_availability import group_availability
+    from core.atx_group_availability import group_availability, selected_windows
     from core.atx_route_draft import select_sampled_groups
     result = operation(*args, **kwargs)
     kwargs["progress_callback"]("[ATX] Preparing group availability and report…")
     availability = group_availability(result)
-    selection = select_sampled_groups(result, availability=availability, optimize_side=False)
+    selection = select_sampled_groups(result, availability=availability,
+                                      selected_windows=selected_windows(result), optimize_side=False)
     return result, selection, availability, context_signature(*context)
 
 def prepare_side_optimization(result, availability, selected_windows, cancel_event, *, progress_callback):

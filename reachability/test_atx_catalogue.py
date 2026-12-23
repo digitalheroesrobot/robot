@@ -46,6 +46,25 @@ class CatalogueTests(unittest.TestCase):
         self.assertTrue(r["loaded_from_file"]);self.assertFalse(r["executable"])
         self.assertEqual(group_availability(r)[1]["fully_available_x_m"],[[.405,.5]])
         self.assertEqual(r["stations"],self.result["stations"])
+    def test_selected_window_export_and_reload(self):
+        from core.atx_group_availability import catalogue_filename,selected_pose_rows,selected_windows
+        # Add an extra station so the chosen window differs from recommendation.
+        self.motion["workspace_x_resolution_mm"]=47.5
+        grid=[.405,.4525,.5]
+        self.result["world_x_m"]=grid
+        self.result["reach_bound_counts"]=[1]*3
+        self.result["stations"]=[dict(self.result["stations"][0],index=i,x_m=x) for i,x in enumerate(grid)]
+        self.result["selected_x_windows"]={"1":[0,1]}
+        loaded=self.load()
+        self.assertEqual(selected_windows(loaded),{1:(0,1)})
+        self.assertEqual(catalogue_filename(loaded),"robot1_group1_0.405_0.4525.json")
+        self.assertEqual(catalogue_filename(loaded,csv=True),"robot1_group1_0.405_0.4525.csv")
+        self.assertEqual([s["index"] for s,_,_ in selected_pose_rows(loaded)],[0,1])
+        self.assertEqual(len(loaded["stations"]),3) # reusable JSON retains all samples
+        for bad in ({"1":[1,0]},{"1":[0,3]},{"2":[0,1]},{"1":[False,1]}):
+            self.result["selected_x_windows"]=bad
+            with self.assertRaises(ValueError):self.load()
+
     def test_reject_changed_context(self):
         for change in (dict(spacing=6.),dict(tilt_deg=10.),dict(profile={"standoff_mm":60.}),
                        dict(vertices=self.v+1),dict(allowed=np.array([False])),
