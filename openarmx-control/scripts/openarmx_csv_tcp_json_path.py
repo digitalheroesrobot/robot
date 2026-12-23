@@ -1279,7 +1279,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                             os.makedirs(parent, exist_ok=True)
                         temporary = self.stop_failed_file + '.tmp'
                         with open(temporary, 'w', encoding='utf-8') as stream:
-                            stream.write('STOP_FAILED\\n')
+                            stream.write('STOP_FAILED\n')
                             stream.flush()
                             os.fsync(stream.fileno())
                         os.replace(temporary, self.stop_failed_file)
