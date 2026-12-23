@@ -1446,6 +1446,13 @@ class MainWindow(QMainWindow):
             "validate smooth joint motion and export one timed analysis CSV.")
         self.analyse_trajectory_4_button.clicked.connect(self._analyse_trajectory_4)
         csv_layout.addWidget(self.analyse_trajectory_4_button)
+        self.merge_at4_button = QPushButton("MERGE AT4 TRAJECTORIES")
+        self.merge_at4_button.setMinimumHeight(40)
+        self.merge_at4_button.setToolTip(
+            "Merge multiple compensated AT4 CSV and joint JSON pairs on a shared World X conveyor clock. "
+            "No transfer waypoints or robot motion are generated.")
+        self.merge_at4_button.clicked.connect(self._merge_at4_trajectories)
+        csv_layout.addWidget(self.merge_at4_button)
 
         self.analyse_workspace_button = QPushButton("ANALYSE PAINTING WORKSPACE")
         self.analyse_workspace_button.setMinimumHeight(40)
@@ -5070,6 +5077,9 @@ class MainWindow(QMainWindow):
             self.analyse_trajectory_3_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "analyse_trajectory_4_button"):
             self.analyse_trajectory_4_button.setEnabled(enabled and self.selected_robot == "robot1")
+        if hasattr(self,"merge_at4_button"):
+            self.merge_at4_button.setEnabled(self.active_stage==STAGE_SPRAY_SIMULATION
+                and self.selected_robot=="robot1" and not self._operation_running)
         self.analyse_workspace_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "runtime_retry_button"):
             self.runtime_retry_button.setEnabled(not self._operation_running and not self._runtime_retry_busy)
@@ -5252,6 +5262,56 @@ class MainWindow(QMainWindow):
                 QMessageBox.Yes | QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
             return
         return self._analyse_interactive_trajectory(fixed_x=True,search_x=True)
+
+    def _merge_at4_trajectories(self):
+        from core.at4_merge import merge_at4_pairs
+        from ui.world_robot_settings import workspace_motion_settings
+        if self._operation_running or self.selected_robot!="robot1":
+            return
+        paths,_=QFileDialog.getOpenFileNames(self,"Select compensated AT4 CSV files (matching joint JSON required)",
+                                            "","CSV (*.csv)")
+        if not paths:
+            return
+        try:
+            conveyor=workspace_motion_settings(self.world_robot_settings)["workspace_conveyor_speed_mm_s"]
+        except Exception as exc:
+            QMessageBox.warning(self,"Merge AT4 trajectories",str(exc)); return
+        self._start_operation_ui("MERGE AT4 TRAJECTORIES")
+        self._worker=OperationWorker(merge_at4_pairs,paths,conveyor)
+        self._worker.succeeded.connect(self._on_at4_merge_complete)
+        self._worker.failed.connect(self._on_at4_merge_failed)
+        self._worker.finished.connect(self._on_worker_thread_finished)
+        self._worker.start()
+
+    def _on_at4_merge_failed(self,message):
+        self._finish_operation_ui(False)
+        QMessageBox.warning(self,"Merge AT4 trajectories",message)
+
+    def _on_at4_merge_complete(self,result):
+        from core.at4_merge import save_merged_at4
+        self._finish_operation_ui(True)
+        lines=[f"{result['files']} files, {result['groups']} painting groups, {result['samples']} original samples.",
+               f"Conveyor: {result['conveyor_mm_s']:.3f} mm/s; common clock: 0–{result['duration_s']:.6f}s.",
+               "No transfer waypoints added. MoveGroup transfer planning is separate.",
+               "Simulation-only painting data; transfers, approach and execution not validated."]
+        for gap in result["gaps"]:
+            lines.append(f"{gap['before']} → {gap['after']}: gap {gap['start_s']:.6f}–{gap['end_s']:.6f}s "
+                         f"({gap['duration_s']:.6f}s)")
+        if QMessageBox.question(self,"Merge AT4 trajectories","\n".join(lines)+"\n\nSave merged CSV and joints JSON?",
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            return
+        path,_=QFileDialog.getSaveFileName(self,"Save merged AT4 CSV and joint JSON",
+                                         "robot1_conveyor_compensated_complete.csv","CSV (*.csv)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"): path+=".csv"
+        try:
+            csv_path,joint_path=save_merged_at4(path,result)
+        except (OSError,ValueError) as exc:
+            QMessageBox.warning(self,"Merge AT4 trajectories",str(exc)); return
+        QMessageBox.information(self,"Merged AT4 trajectories",f"CSV: {csv_path}\nJoint JSON: {joint_path}\n\n"
+                                "Painting timestamps and joint samples preserved on the shared conveyor clock. "
+                                "Only time gaps remain between groups; no transfer planning or execution authorization.")
 
     def _analyse_trajectory_4(self, *, export_directory=None):
         from core.trajectory_4 import run_at4
