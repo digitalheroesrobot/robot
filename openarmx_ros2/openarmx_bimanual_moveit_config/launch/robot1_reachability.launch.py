@@ -14,6 +14,9 @@ import os
 import xacro
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch.actions import EmitEvent, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch_ros.actions import Node
 from moveit_configs_utils import MoveItConfigsBuilder
 
@@ -160,8 +163,15 @@ def generate_launch_description():
         ],
     )
 
-    return LaunchDescription([
-        joint_state_publisher,
-        robot_state_publisher,
-        move_group,
-    ])
+    required_nodes = (joint_state_publisher, robot_state_publisher, move_group)
+    # No half-alive dedicated runtime may retain the inherited launch lock.
+    # Register before starting nodes, including failures during initialization.
+    shutdown_handlers = [
+        RegisterEventHandler(OnProcessExit(
+            target_action=node,
+            on_exit=[EmitEvent(event=Shutdown(
+                reason="Required Robot1 reachability process exited"))],
+        ))
+        for node in required_nodes
+    ]
+    return LaunchDescription([*shutdown_handlers, *required_nodes])

@@ -1,5 +1,7 @@
 """ROS/Qt-independent regression tests for startup readiness and runtime ownership."""
 import json
+import fcntl
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -118,23 +120,27 @@ class RuntimeOwnershipTests(unittest.TestCase):
                 runtime.stop()
 
     def test_two_apps_cannot_launch_before_discovery(self):
+        # Real child processes inherit the locked fd. Once the first process
+        # exits, its GUI may remain alive without retaining the launch slot.
         with TemporaryDirectory() as d:
             first=self.make_runtime(d)
-            second=Robot1ReachabilityRuntime(Path(d))
-            second.ros_setup=first.ros_setup
-            second.install_setup=first.install_setup
-            second.log_path=first.log_path
-            second.launch_lock_path=first.launch_lock_path
+            second=self.make_runtime(d)
+            original_popen=subprocess.Popen
+            def harmless_child(*args, **kwargs):
+                return original_popen([sys.executable,"-c","import time; time.sleep(30)"], **kwargs)
             with patch("core.robot1_reachability_runtime.subprocess.run",return_value=self.discovery(0,[])), \
-                 patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
-                self.assertEqual(first.start(),"started")
-                self.assertEqual(second.start(),"already_available")
-                launch.assert_called_once()
-                launch.return_value.poll.return_value=0
-                first.stop()
-                self.assertEqual(second.start(),"started")
-                self.assertEqual(launch.call_count,2)
-                second.stop()
+                 patch("core.robot1_reachability_runtime.subprocess.Popen",side_effect=harmless_child) as launch:
+                try:
+                    self.assertEqual(first.start(),"started")
+                    self.assertEqual(second.start(),"launch_slot_busy")
+                    launch.assert_called_once()
+                    first._process.terminate()
+                    first._process.wait(timeout=5)
+                    self.assertEqual(second.start(),"started")
+                    self.assertEqual(launch.call_count,2)
+                finally:
+                    first.stop()
+                    second.stop()
 
     def test_graph_change_after_launch_lock_reuses_external(self):
         with TemporaryDirectory() as d:
@@ -145,7 +151,8 @@ class RuntimeOwnershipTests(unittest.TestCase):
                  patch("core.robot1_reachability_runtime.subprocess.Popen") as launch:
                 self.assertEqual(runtime.start(),"already_available")
                 launch.assert_not_called()
-                self.assertIsNone(runtime._launch_guard)
+                with runtime.launch_lock_path.open("r+") as guard:
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     @staticmethod
     def ready():
@@ -162,6 +169,55 @@ class RuntimeOwnershipTests(unittest.TestCase):
                 self.assertTrue(runtime.ensure_ready(target="workspace",poll_interval_s=0)["workspace_ready"])
                 start.assert_called_once()
                 stop.assert_not_called()
+
+    def test_ensure_ready_automatically_acquires_released_slot(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            missing=runtime.blocked("No global /move_group found.")
+            with patch.object(runtime,"readiness",side_effect=[missing,missing,missing,self.ready()]), \
+                 patch.object(runtime,"start",side_effect=["launch_slot_busy","launch_slot_busy","started"]) as start:
+                self.assertTrue(runtime.ensure_ready(poll_interval_s=0)["trajectory_ready"])
+                self.assertEqual(start.call_count,3)
+                self.assertFalse(runtime.waiting_for_launch_slot)
+
+    def test_ensure_ready_reuses_external_discovered_while_waiting(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            missing=runtime.blocked("No global /move_group found.")
+            with patch.object(runtime,"readiness",side_effect=[missing,missing,self.ready()]), \
+                 patch.object(runtime,"start",side_effect=["launch_slot_busy","already_available"]) as start, \
+                 patch.object(runtime,"stop") as stop:
+                self.assertTrue(runtime.ensure_ready(poll_interval_s=0)["trajectory_ready"])
+                self.assertEqual(start.call_count,2)
+                stop.assert_not_called()
+
+    def test_ensure_ready_contended_timeout_permits_monitor_retry(self):
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            missing=runtime.blocked("No global /move_group found.")
+            with patch.object(runtime,"readiness",return_value=missing), \
+                 patch.object(runtime,"start",return_value="launch_slot_busy"), \
+                 patch.object(runtime,"stop") as stop:
+                result=runtime.ensure_ready(startup_timeout_s=0)
+                self.assertFalse(result["trajectory_ready"])
+                self.assertTrue(runtime.waiting_for_launch_slot)
+                self.assertIn("automatic discovery/retry", result["trajectory_reason"])
+                stop.assert_not_called()
+
+    def test_ensure_ready_cancels_contended_wait(self):
+        import threading
+        with TemporaryDirectory() as d:
+            runtime=self.make_runtime(d)
+            cancelled=threading.Event()
+            missing=runtime.blocked("No global /move_group found.")
+            def busy():
+                cancelled.set()
+                return "launch_slot_busy"
+            with patch.object(runtime,"readiness",return_value=missing), \
+                 patch.object(runtime,"start",side_effect=busy) as start:
+                result=runtime.ensure_ready(cancel_event=cancelled,poll_interval_s=0)
+                self.assertIn("cancelled",result["trajectory_reason"])
+                start.assert_called_once()
 
     def test_ensure_ready_does_not_start_on_duplicate(self):
         with TemporaryDirectory() as d:

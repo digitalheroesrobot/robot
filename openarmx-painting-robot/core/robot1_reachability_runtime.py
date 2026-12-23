@@ -28,7 +28,6 @@ class Robot1ReachabilityRuntime:
         self.log_path = Path("/tmp/openarmx_robot1_reachability.log")
         self.probe_path = self.workspace_root / "reachability" / "Robot1_Readiness.py"
         self._process = None
-        self._launch_guard = None
         # All app instances of this user/domain share an advisory launch lock.
         # Never unlink it: a competing process may still hold its inode.
         domain = int(os.environ.get("ROS_DOMAIN_ID", "0"))
@@ -225,6 +224,11 @@ class Robot1ReachabilityRuntime:
         return {**result, **{key: result[key] if detail in result[key] else result[key]+" "+detail
                              for key in ("trajectory_reason", "workspace_reason")}}
 
+    @property
+    def waiting_for_launch_slot(self):
+        """Allow the GUI health monitor to retry a contended slot later."""
+        return self._last_startup_failure.startswith("MoveIt launch slot still occupied")
+
     def ensure_ready(self, *, target="trajectory", cancel_event=None,
                      startup_timeout_s=35., attempts=2, poll_interval_s=1.):
         """Supervisor for the application-owned hardware-free planning runtime.
@@ -232,7 +236,9 @@ class Robot1ReachabilityRuntime:
         Wait for genuine service/model readiness, including slow DDS startup.
         Only a confirmed crashed parent/child can be restarted once per request.
         A live launch with inconclusive DDS discovery is left running.
-        External runtimes are never stopped. No robot motion commands are sent.
+        A contended launch slot is retried until discovery succeeds or the
+        slot becomes available. External runtimes are never stopped.
+        No robot motion commands are sent.
         """
         if target not in ("trajectory", "workspace"):
             raise ValueError("Unknown readiness target")
@@ -294,23 +300,48 @@ class Robot1ReachabilityRuntime:
                     return result
                 if duplicate(result):
                     break
-                if status != "already_available" and (
+                if status not in ("already_available", "launch_slot_busy") and (
                         not self.owns_running_runtime() or self.move_group_child_failed()):
                     break  # Parent or critical child exited; retry immediately.
                 if time.monotonic() >= deadline:
                     break
-                if pause():
+                if pause() or cancelled():
                     return cancelled_result()
+                if status == "launch_slot_busy" and time.monotonic() < deadline:
+                    try:
+                        next_status = self.start(report_busy=False)
+                    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+                        # Inconclusive discovery cannot authorize a launch.
+                        # Continue polling within this bounded window.
+                        continue
+                    if next_status in ("started", "already_started"):
+                        # Give the newly acquired runtime its own startup budget.
+                        deadline = time.monotonic() + startup_timeout_s
+                    status = next_status
             if cancelled():
                 return cancelled_result()
 
             # A transient discovery/service timeout is NOT a crash. Preserve
             # a live parent and child. The monitor will continue probing, and
             # the operator can request a new verification at any time.
-            if status == "already_available" and not self.owns_running_runtime():
+            if status in ("already_available", "launch_slot_busy") and not self.owns_running_runtime():
                 if duplicate(result):
                     return {**result, "trajectory_reason":result["trajectory_reason"]+
                             " External ROS nodes were left untouched."}
+                if status == "launch_slot_busy":
+                    self._last_startup_failure = (
+                        "MoveIt launch slot still occupied by another local process; "
+                        "automatic discovery/retry will continue. If an older launch "
+                        "is stuck, close it from its original application or terminal. "
+                        f"Log: {self.log_path}")
+                    return self.with_launch_diagnostic(result)
+                # A previously discovered external runtime may have exited.
+                # Only fresh discovery + lock acquisition can authorize a launch.
+                if ("no global /move_group" in result["trajectory_reason"].lower()
+                        and attempt+1 < max(1, attempts)):
+                    if pause():
+                        return cancelled_result()
+                    continue
                 return result
             self._last_startup_failure = self.launch_diagnostic()
             if self.owns_running_runtime():
@@ -325,12 +356,7 @@ class Robot1ReachabilityRuntime:
 
         return self.with_launch_diagnostic(result)
 
-    def _release_launch_guard(self):
-        if self._launch_guard is not None:
-            os.close(self._launch_guard)
-            self._launch_guard = None
-
-    def start(self):
+    def start(self, *, report_busy=True):
         """Reuse a discovered runtime; serialize app-owned launches per local ROS domain."""
         with self._lock:
             if self._process is not None and self._process.poll() is None:
@@ -341,8 +367,6 @@ class Robot1ReachabilityRuntime:
                 if self._log_file is not None:
                     self._log_file.close()
                     self._log_file = None
-            self._release_launch_guard()
-
             if not self.ros_setup.is_file():
                 raise FileNotFoundError(f"ROS setup file not found: {self.ros_setup}")
             if not self.install_setup.is_file():
@@ -359,8 +383,9 @@ class Robot1ReachabilityRuntime:
                 try:
                     fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    print("[REACHABILITY] Another local app owns the MoveIt launch slot; waiting for discovery.", flush=True)
-                    return "already_available"
+                    if report_busy:
+                        print("[REACHABILITY] MoveIt launch slot occupied; waiting for discovery or automatic acquisition.", flush=True)
+                    return "launch_slot_busy"
                 # Recheck after acquiring the lock; another app or external
                 # runtime may have appeared between discovery and acquisition.
                 if self._existing_runtime():
@@ -397,8 +422,9 @@ class Robot1ReachabilityRuntime:
                     self._log_file.close()
                     self._log_file = None
                     raise
-                self._launch_guard = guard
-                guard = None
+                # The child inherited this open file description. Closing the
+                # GUI's copy in finally leaves the lock held only by the launch
+                # process, so a crashed launch releases it even if the GUI lives.
                 print(
                     "[REACHABILITY] Robot1 MoveIt startup requested. "
                     f"Launch log: {self.log_path}", flush=True,
@@ -414,7 +440,6 @@ class Robot1ReachabilityRuntime:
             process = self._process
             self._process = None
             if process is None:
-                self._release_launch_guard()
                 return
 
             if process.poll() is None:
@@ -430,8 +455,6 @@ class Robot1ReachabilityRuntime:
             if self._log_file is not None:
                 self._log_file.close()
                 self._log_file = None
-
-            self._release_launch_guard()
 
             print(
                 "[REACHABILITY] Robot1 MoveIt runtime stopped.",

@@ -177,7 +177,8 @@ class RuntimeReadinessMonitor(QObject):
         try:
             result=json.loads(rows[-1])
             self._publish(result)
-            if (not result["trajectory_ready"] and not self.auto_recovery_attempted
+            if (not result["trajectory_ready"]
+                    and (not self.auto_recovery_attempted or self.runtime.waiting_for_launch_slot)
                     and "no global /move_group" in result["trajectory_reason"].lower()):
                 self._begin_recovery("trajectory")
         except (ValueError,KeyError,TypeError):
