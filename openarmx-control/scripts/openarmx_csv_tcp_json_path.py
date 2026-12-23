@@ -845,10 +845,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             return None
         profiles=[
             ('RRTConnectkConfigDefault',5,5.0,1.0,1.0),
-            ('RRTConnectkConfigDefault',15,10.0,0.8,0.8),
-            ('RRTkConfigDefault',10,12.0,0.8,0.8),
-            ('PRMkConfigDefault',12,15.0,0.7,0.7),
-            ('',20,20.0,0.6,0.6),
+            ('RRTConnectkConfigDefault',10,5.0,0.8,0.8),
         ]
         last_reason='no_plan_returned'
         candidates=[]
