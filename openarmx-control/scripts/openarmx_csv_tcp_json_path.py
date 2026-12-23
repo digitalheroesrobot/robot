@@ -53,6 +53,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         ready_file=None,
         trigger_file=None,
         stop_ack_file=None,
+        stop_retry_file=None,
         phase_file=None,
         collision_checking=True,
         require_complete_preflight=False,
@@ -79,6 +80,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.stop_ack_file = os.path.expanduser(stop_ack_file) if stop_ack_file else None
+        self.stop_retry_file = os.path.expanduser(stop_retry_file) if stop_retry_file else None
         self.phase_file = os.path.expanduser(phase_file) if phase_file else None
         # Legacy GUI constructor arguments remain accepted for call compatibility.
         if not collision_checking:
@@ -1191,61 +1193,97 @@ class OpenArmXCSVTcpJsonPath(Node):
             f'{label}: user requested a controlled trajectory stop.'
         )
 
-        # Stop the active ros2_control trajectory through MoveIt's execution manager.
-        subscriber_count = self.execution_event_pub.get_subscription_count()
-        if subscriber_count < 1:
-            self.get_logger().error(
-                f'{label}: no subscriber is connected to /trajectory_execution_event.'
-            )
-        else:
+        def publish_stop_event():
+            subscriber_count = self.execution_event_pub.get_subscription_count()
+            if subscriber_count < 1:
+                self.get_logger().error(
+                    f'{label}: no subscriber is connected to /trajectory_execution_event.'
+                )
+                return False
             self.execution_event_pub.publish(String(data='stop'))
             self.get_logger().warning(
                 f'{label}: published MoveIt stop event to '
                 f'{subscriber_count} execution-manager subscriber(s).'
             )
+            return True
 
-        # Wait for MoveIt to finish cancelling the active controller trajectory.
-        try:
-            rclpy.spin_until_future_complete(
-                self, result_future, timeout_sec=5.0
-            )
-        except KeyboardInterrupt:
-            self.get_logger().warning(
-                f'{label}: additional interrupt while waiting for the stopped result.'
-            )
+        stop_published = publish_stop_event()
+        last_ack_error_log = 0.0
+        ack_written = False
+        retry_file = self.stop_retry_file
+        initial_deadline = time.monotonic() + 5.0
 
-        elapsed = time.monotonic() - cancel_started
-        if result_future.done() and subscriber_count > 0:
-            if self.stop_ack_file:
+        # Keep this controller alive until the parent receives a durable STOP ACK.
+        # The parent requests another stop-event publication through the retry file.
+        while rclpy.ok():
+            if result_future.done() and stop_published and self.stop_ack_file:
                 try:
                     parent = os.path.dirname(self.stop_ack_file)
                     if parent:
                         os.makedirs(parent, exist_ok=True)
-                    with open(self.stop_ack_file, 'w', encoding='utf-8') as stream:
-                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\n')
+                    temporary = self.stop_ack_file + '.tmp'
+                    with open(temporary, 'w', encoding='utf-8') as stream:
+                        stream.write('MOVEIT_TERMINAL_STATE_CONFIRMED\\n')
                         stream.flush()
+                        os.fsync(stream.fileno())
+                    os.replace(temporary, self.stop_ack_file)
+                    ack_written = True
+                    break
+                except OSError as error:
+                    now = time.monotonic()
+                    if now - last_ack_error_log >= 1.0:
+                        self.get_logger().error(
+                            f'{label}: could not write STOP acknowledgement; '
+                            f'controller will remain available for retry: {error}'
+                        )
+                        last_ack_error_log = now
+
+            if retry_file and os.path.isfile(retry_file):
+                try:
+                    os.unlink(retry_file)
+                except FileNotFoundError:
+                    pass
                 except OSError as error:
                     self.get_logger().error(
-                        f'{label}: could not write STOP acknowledgement: {error}'
+                        f'{label}: could not clear STOP retry request: {error}'
                     )
+                stop_published = publish_stop_event()
+
+            if not retry_file and time.monotonic() >= initial_deadline:
+                break
+
+            try:
+                rclpy.spin_until_future_complete(
+                    self, result_future, timeout_sec=0.20
+                )
+            except KeyboardInterrupt:
+                self.get_logger().warning(
+                    f'{label}: additional interrupt while waiting for STOP confirmation.'
+                )
+                continue
+
+            if result_future.done() and stop_published and not self.stop_ack_file:
+                break
+
+        elapsed = time.monotonic() - cancel_started
+        if ack_written:
             self._emit_status(
                 'EXEC_CANCELLED',
-                f'{label}: MoveIt reported a terminal trajectory state '
-                f'after the stop event ({elapsed:.2f}s).'
+                f'{label}: MoveIt reported a terminal trajectory state and '
+                f'STOP acknowledgement was written ({elapsed:.2f}s).'
             )
             self.get_logger().warning(
-                f'{label}: controlled stop sequence completed in {elapsed:.2f}s.'
+                f'{label}: STOP acknowledged; controller may now exit ({elapsed:.2f}s).'
             )
         else:
             self._emit_status(
                 'EXEC_CANCEL_TIMEOUT',
-                f'{label}: MoveIt did not confirm a stopped trajectory within '
-                f'{elapsed:.2f}s; check controller state and use the hardware '
-                'emergency stop if motion continues.'
+                f'{label}: STOP is not acknowledged after {elapsed:.2f}s; '
+                'controller remains alive for another STOP request.'
             )
             self.get_logger().error(
-                f'{label}: STOP could not be verified after {elapsed:.2f}s. '
-                'Do not assume the robot has stopped.'
+                f'{label}: STOP is not verified. Keeping controller process alive '
+                'so the operator can retry STOP.'
             )
         return False
 
@@ -1681,6 +1719,7 @@ def main(args=None):
     parser.add_argument('--ready-file', default=None)
     parser.add_argument('--trigger-file', default=None)
     parser.add_argument('--stop-ack-file', default=None)
+    parser.add_argument('--stop-retry-file', default=None)
     parser.add_argument('--phase-file', default=None)
     options, ros_args = parser.parse_known_args(args)
 
@@ -1702,6 +1741,7 @@ def main(args=None):
             ready_file=options.ready_file,
             trigger_file=options.trigger_file,
             stop_ack_file=options.stop_ack_file,
+            stop_retry_file=options.stop_retry_file,
             phase_file=options.phase_file,
             collision_checking=True,
         )
