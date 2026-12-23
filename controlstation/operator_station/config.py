@@ -62,3 +62,6 @@ ROBOT_RESET_LOG_FILES = {
     2: "/tmp/operator_station_robot2_home.log",
     3: "/tmp/operator_station_robot3_home.log",
 }
+
+# 1: retain the synthetic MegaPose input; 0: use the live RealSense MegaPose process.
+USE_FAKE_MEGAPOSE = 1
