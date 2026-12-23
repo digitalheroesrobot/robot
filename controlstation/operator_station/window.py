@@ -482,7 +482,7 @@ class OperatorHMI(QMainWindow):
         state = self._operation_state
 
         self.start_button.setEnabled(environment_ready and state == "READY")
-        self.stop_button.setEnabled(state in ("RUNNING", "PAUSED"))
+        self.stop_button.setEnabled(state in ("RUNNING", "PAUSED", "PAUSE_FAILED"))
         self.reset_button.setEnabled(state in ("PAUSED", "PAUSE_FAILED", "RESET_FAILED", "STOPPED"))
 
         self.start_button.setText("START")
@@ -490,6 +490,8 @@ class OperatorHMI(QMainWindow):
             self.stop_button.setText("PAUSING...")
         elif state == "PAUSED":
             self.stop_button.setText("RESUME")
+        elif state == "PAUSE_FAILED":
+            self.stop_button.setText("RETRY PAUSE")
         else:
             self.stop_button.setText("PAUSE")
         if state == "RESETTING":
@@ -511,6 +513,8 @@ class OperatorHMI(QMainWindow):
         self.stop_button.setToolTip(
             "Resume the saved integrated trajectory from the nearest waypoint."
             if state == "PAUSED"
+            else "Retry PAUSE for robots without a confirmed standstill."
+            if state == "PAUSE_FAILED"
             else "Wait until all active robots confirm their stopped positions."
             if state == "PAUSING"
             else "Pause active robot motion and preserve all queued work."
