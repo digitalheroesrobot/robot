@@ -4,6 +4,9 @@
 # Robot 2 and 3 controller filenames are reserved for the planned scripts.
 ACTIVE_ROBOTS = (1,)
 
+# Actual TCP speed sampling and display update frequency.
+PAINTING_SPEED_UPDATE_HZ = 2.0
+
 ROBOT_START_X = {
     1: 0.590,
     2: 0.254,
