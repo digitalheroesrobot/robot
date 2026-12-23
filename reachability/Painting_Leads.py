@@ -7,8 +7,59 @@ The caller must collision-check the ENTIRE polynomial, not only its paint window
 """
 import numpy as np
 from scipy.interpolate import BPoly, CubicSpline
+from scipy.optimize import least_squares
+from scipy.spatial.transform import Rotation
+import time
 from Painting_Timing import (PlanRejected, clean_positions, validate_bounds,
                              _bounded_joint_path)
+
+def short_surface_stroke(poses, speed):
+    """Additional recovery only for short, high-speed exterior sections."""
+    p = np.asarray(poses, float)
+    return (p.ndim == 2 and p.shape[1] == 7 and 4 <= len(p) <= 20
+            and np.isfinite(p).all() and .15 < speed <= .30
+            and 0. < np.linalg.norm(np.diff(p[:, :3], axis=0), axis=1).sum() <= .03)
+
+
+def interior_surface_seeds(model, poses, seed, speed, stop=lambda:None, *, budget=5.):
+    """Numerical hypotheses only: fit selected poses with joint-limit clearance.
+
+    The clearance is a seed-search bound, not a change to the live limits.
+    The caller must certify original surface hits, live motion, exact speed
+    and entire spray-off lead paths before accepting any hypothesis.
+    """
+    poses, seed = np.asarray(poses,float), np.asarray(seed,float)
+    if not short_surface_stroke(poses,speed) or seed.shape != (len(poses),7):
+        return
+    rotations = Rotation.from_quat(poses[:,3:]).as_matrix()
+    deadline = time.monotonic()+budget
+    for margin in (.01,.03,.06):
+        stop()
+        lo,hi = model.lower+margin,model.upper-margin
+        if np.any(lo>=hi) or time.monotonic()>=deadline:
+            return
+        def residual(flat):
+            stop()
+            if time.monotonic()>=deadline:
+                raise TimeoutError("Short surface seed budget")
+            q=flat.reshape(-1,7)
+            fk=[model.fk(x) for x in q]
+            p=np.array([x[0] for x in fk]); r=np.array([x[1] for x in fk])
+            return np.r_[((p-poses[:,:3])*1e4).ravel(),
+                (Rotation.from_matrix(rotations.transpose(0,2,1)@r).as_rotvec()*1e3).ravel(),
+                (np.diff(q,n=2,axis=0)*300.).ravel(),((q-seed)*.1).ravel()]
+        try:
+            fit=least_squares(residual,np.clip(seed,lo+1e-8,hi-1e-8).ravel(),
+                bounds=(np.tile(lo,len(poses)),np.tile(hi,len(poses))),max_nfev=70)
+        except TimeoutError:
+            return
+        q=fit.x.reshape(-1,7)
+        # Reject inaccurate initializers before costly scene queries.
+        fk=[model.fk(x) for x in q]
+        if (np.max(np.linalg.norm(np.array([x[0] for x in fk])-poses[:,:3],axis=1))<=1e-5
+                and np.max((Rotation.from_matrix(rotations).inv()*
+                            Rotation.from_matrix([x[1] for x in fk])).magnitude())<=1e-4):
+            yield q
 
 
 def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,.125,.10), fixed_adaptive_speed=False):
@@ -72,3 +123,4 @@ def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,
                        cruise_speed=speed,target_speed=speed if fixed_adaptive_speed else .15,min_cruise_speed=speed,max_cruise_speed=speed,
                        paint=True,path_mode=mode,speed_profile="SPRAY_OFF_LEADS_C2",
                        paint_window=(float(first),float(end)))
+

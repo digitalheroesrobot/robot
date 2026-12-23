@@ -27,6 +27,7 @@ from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime,
                              validation_samples, validate_paint_geometry, checked_transfer, retime_transfer_scurve,
                              validate_bounds, retime_paint, paint_timing_summary, bore_surface_distance)
+from Painting_Leads import short_surface_stroke
 
 JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
 FRAME="openarmx_body_link0"
@@ -1725,10 +1726,18 @@ class Runtime:
         speed=float(section.get("painting_speed_mm_s",self.speed*1000.))/1000.
         # The selected speed has already passed the configured-first analysis.
         # Revalidate it exactly; never silently change a commissioned plan.
+        # Replay the new AT2 short exterior profile in simulation only.
+        # It is never an authorization to use spray-off loops on hardware.
+        short_surface=(not internal and not getattr(self,"real_preflight",False)
+            and getattr(self,"at2_adaptive_speed",False)
+            and (section.get("timing") or {}).get("profile")=="SPRAY_OFF_LEADS_C2"
+            and short_surface_stroke(section["poses"],speed))
         return self.prepare(points,section["poses"],paint_speed=speed,internal_bore=internal,
-                            surface_distance_m=bore_surface_distance(section))
+                            surface_distance_m=bore_surface_distance(section),
+                            short_surface=short_surface)
 
-    def prepare(self,points,poses,*,fast_intergroup=False,paint_speed=None,internal_bore=False,surface_distance_m=None):
+    def prepare(self,points,poses,*,fast_intergroup=False,paint_speed=None,internal_bore=False,surface_distance_m=None,
+                short_surface=False):
         checked_lead=None
         maximum_speed=(paint_speed if paint_speed is not None else self.speed)*1.05 if internal_bore else None
         def check(plan):
@@ -1772,7 +1781,8 @@ class Runtime:
             validate_paint_geometry(candidate,self.model,poses,list(validation_samples(candidate)),maximum_speed=maximum_speed,surface_distance_m=surface_distance_m)
         plan=retime_paint(points,self.model,self.velocity,self.acceleration,paint_speed=self.speed if paint_speed is None else paint_speed,jerk=self.jerk,surface_distance_m=surface_distance_m,
                           minimum_speed=None if internal_bore else getattr(self,"adaptive_min_speed",None),geometry_check=geometry_check,
-                          short_stroke=len(poses)<=3,spray_off_leads=True,lead_check=check,
+                          short_stroke=len(poses)<=3 or (short_surface and not getattr(self,"real_preflight",False)),
+                          spray_off_leads=True,lead_check=check,
                           fixed_adaptive_speed=getattr(self,"at2_adaptive_speed",False) and not getattr(self,"real_preflight",False))
         if plan is not None and checked_lead is not plan:
             check(plan)
@@ -2320,4 +2330,5 @@ def main():
 
 if __name__=="__main__":
     sys.exit(main())
+
 

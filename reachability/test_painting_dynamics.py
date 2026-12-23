@@ -20,6 +20,33 @@ class LinearModel:
 
 
 class DynamicsTests(unittest.TestCase):
+    def test_short_exterior_recovery_uses_physical_length_and_exact_speed(self):
+        from Painting_Leads import short_surface_stroke, interior_surface_seeds
+        from Painting_Timing import retime_paint
+        model=LinearModel()
+        poses=np.zeros((6,7)); poses[:,0]=np.linspace(0.,.008,6); poses[:,6]=1.
+        seed=np.zeros((6,7)); seed[:,0]=poses[:,0]
+        seed[:,4]=model.lower[4]
+        speed=.2249
+        self.assertTrue(short_surface_stroke(poses,speed))
+        self.assertFalse(short_surface_stroke(poses,.15))
+        self.assertFalse(short_surface_stroke(poses,.31))
+        long=poses.copy(); long[:,0]*=5.
+        self.assertFalse(short_surface_stroke(long,speed))
+        self.assertFalse(short_surface_stroke(poses[:3],speed))
+        q=next(interior_surface_seeds(model,poses,seed,speed))
+        self.assertTrue(np.all(q>=model.lower+.01-1e-10))
+        np.testing.assert_allclose(q[:,:3],poses[:,:3],atol=1e-5)
+        def check(plan):
+            validate_paint_geometry(plan,model,poses,list(validation_samples(plan)))
+        plan=retime_paint(q,model,np.ones(7)*5,np.ones(7)*10,
+            paint_speed=speed,geometry_check=check,short_stroke=True,
+            spray_off_leads=True,fixed_adaptive_speed=True)
+        check(plan)
+        self.assertEqual(plan["cruise_speed"],speed)
+        validate_bounds(plan["spline"],model.lower,model.upper,np.ones(7)*5,np.ones(7)*10,
+                        subdivide_derivatives=True)
+
     def test_sparse_pose_jacobian_preserves_every_original_entry(self):
         from scipy.sparse import csr_matrix
         from scipy.interpolate import BSpline

@@ -7,6 +7,7 @@ from Painting_Plan import capture_section
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime, validation_samples,
                              validate_paint_geometry, checked_transfer, retime_paint, adaptive_minimum, paint_timing_summary, bore_surface_distance, surface_path_points)
 from Painting_Dynamics import optimize_configurations, hole_corner_allowance
+from Painting_Leads import short_surface_stroke, interior_surface_seeds
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Waypoint_Alternatives import (pose_geometry, SurfaceConstraint,
                                    axial_roll_deg, validate_alternative_path,
@@ -113,6 +114,10 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
         for i in section["source_rows"])
     maximum_speed=speed*1.05 if internal else None
     surface_distance=bore_surface_distance(section)
+    short_surface=(not internal and not hole and _adaptive_enabled(node)
+        and bool(section.get("source_rows")) and all(
+            i in getattr(node,"alternative_constraints",{}) for i in section["source_rows"])
+        and short_surface_stroke(section["poses"],speed))
     # Check painting before potentially costly transfers.
     for segment in reversed(section["segments"]):
         paint=segment["kind"]=="paint"
@@ -148,7 +153,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
                                             and lead_sample_validator is not None else sample_validator))
             plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                               minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
-                              short_stroke=len(section["poses"])<=3,spray_off_leads=True,lead_check=check,
+                              short_stroke=len(section["poses"])<=3 or short_surface,spray_off_leads=True,lead_check=check,
                               fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole)
             if plan is None:
                 raise PlanRejected("Empty painting segment")
@@ -386,6 +391,35 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
         hole=bool(targets) and all(t.row_index in getattr(node,"fixed_x_hole_rows",set())
                                   and t.row_index not in constraints for t in targets)
         allowance=hole_corner_allowance(reference) if hole else None
+        # Dense waypoint sampling can disguise a physically tiny stroke.
+        # For a failed high-speed exterior section, try a joint-interior fit
+        # with the existing bounded spray-off lead planner. No source hits,
+        # configured cruise, or effective limits may be relaxed.
+        if (not internal and not hole and _adaptive_enabled(node)
+                and all(t.row_index in constraints for t in targets)
+                and short_surface_stroke(reference,speed)):
+            axes=Rotation.from_quat(reference[:,3:]).as_matrix()[:,:,2]
+            distance=np.array([np.clip((pose_geometry(t,constraints[t.row_index])[0]-p[:3])@axis,
+                                      constraints[t.row_index].minimum_m,constraints[t.row_index].maximum_m)
+                               for t,p,axis in zip(targets,reference,axes)])
+            surface_check=surface_sample_validator(node,targets,constraints,model,distance)
+            for q in interior_surface_seeds(model,reference,seeds,speed,node.check_stop,budget=8.):
+                try:
+                    def geometry_check(plan):
+                        validate_paint_geometry(plan,model,reference,list(validation_samples(plan)),
+                                                sample_validator=surface_check)
+                    plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
+                        geometry_check=geometry_check,short_stroke=True,spray_off_leads=True,
+                        fixed_adaptive_speed=True)
+                    if plan is None:
+                        raise PlanRejected("Empty short surface timing")
+                    geometry_check(plan)
+                    candidate=_live_smoothed_candidate(node,start,targets,reference,q,reference,
+                        distance,np.zeros(len(reference)),limits,speed,hole=False,strict_bore=False)
+                    node.get_logger().info("[FIXED X DYNAMICS] Short exterior stroke certified")
+                    return candidate,candidate[3],None
+                except (PlanRejected,TimeoutError) as exc:
+                    node.get_logger().info(f"[FIXED X DYNAMICS] Short exterior stroke rejected: {exc}")
         # Whole-stroke branch selection before expensive nonlinear smoothing.
         # This does not change the selected TCP or spray axis.
         alternate_seed=None
