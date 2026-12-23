@@ -53,6 +53,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         ready_file=None,
         trigger_file=None,
         stop_ack_file=None,
+        stop_failed_file=None,
         stop_retry_file=None,
         phase_file=None,
         collision_checking=True,
@@ -80,6 +81,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.stop_ack_file = os.path.expanduser(stop_ack_file) if stop_ack_file else None
+        self.stop_failed_file = os.path.expanduser(stop_failed_file) if stop_failed_file else None
         self.stop_retry_file = os.path.expanduser(stop_retry_file) if stop_retry_file else None
         self.phase_file = os.path.expanduser(phase_file) if phase_file else None
         # Legacy GUI constructor arguments remain accepted for call compatibility.
@@ -1212,6 +1214,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         ack_written = False
         retry_file = self.stop_retry_file
         initial_deadline = time.monotonic() + 5.0
+        failure_reported = False
 
         # Keep this controller alive until the parent receives a durable STOP ACK.
         # The parent requests another stop-event publication through the retry file.
@@ -1248,10 +1251,44 @@ class OpenArmXCSVTcpJsonPath(Node):
                     self.get_logger().error(
                         f'{label}: could not clear STOP retry request: {error}'
                     )
+                if self.stop_failed_file:
+                    try:
+                        os.unlink(self.stop_failed_file)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as error:
+                        self.get_logger().error(
+                            f'{label}: could not clear STOP failure marker: {error}'
+                        )
                 stop_published = publish_stop_event()
+                initial_deadline = time.monotonic() + 5.0
+                failure_reported = False
 
-            if not retry_file and time.monotonic() >= initial_deadline:
-                break
+            if time.monotonic() >= initial_deadline and not failure_reported:
+                failure_reported = True
+                failure_message = (
+                    f'{label}: MoveIt did not confirm STOP within 5.0s '
+                    'after the stop request.'
+                )
+                self.get_logger().error(failure_message)
+                self._emit_status('EXEC_CANCEL_FAILED', failure_message)
+                if self.stop_failed_file:
+                    try:
+                        parent = os.path.dirname(self.stop_failed_file)
+                        if parent:
+                            os.makedirs(parent, exist_ok=True)
+                        temporary = self.stop_failed_file + '.tmp'
+                        with open(temporary, 'w', encoding='utf-8') as stream:
+                            stream.write('STOP_FAILED\\n')
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                        os.replace(temporary, self.stop_failed_file)
+                    except OSError as error:
+                        self.get_logger().error(
+                            f'{label}: could not notify orchestrator about STOP failure: {error}'
+                        )
+                if not retry_file:
+                    break
             if result_future.done() and not stop_published:
                 time.sleep(0.10)
 
@@ -1722,6 +1759,7 @@ def main(args=None):
     parser.add_argument('--ready-file', default=None)
     parser.add_argument('--trigger-file', default=None)
     parser.add_argument('--stop-ack-file', default=None)
+    parser.add_argument('--stop-failed-file', default=None)
     parser.add_argument('--stop-retry-file', default=None)
     parser.add_argument('--phase-file', default=None)
     options, ros_args = parser.parse_known_args(args)
@@ -1744,6 +1782,7 @@ def main(args=None):
             ready_file=options.ready_file,
             trigger_file=options.trigger_file,
             stop_ack_file=options.stop_ack_file,
+            stop_failed_file=options.stop_failed_file,
             stop_retry_file=options.stop_retry_file,
             phase_file=options.phase_file,
             collision_checking=True,
