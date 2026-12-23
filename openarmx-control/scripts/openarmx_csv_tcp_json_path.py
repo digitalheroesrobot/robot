@@ -1252,6 +1252,8 @@ class OpenArmXCSVTcpJsonPath(Node):
 
             if not retry_file and time.monotonic() >= initial_deadline:
                 break
+            if result_future.done() and not stop_published:
+                time.sleep(0.10)
 
             try:
                 rclpy.spin_until_future_complete(
