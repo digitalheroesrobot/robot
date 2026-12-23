@@ -851,6 +851,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             ('',20,20.0,0.6,0.6),
         ]
         last_reason='no_plan_returned'
+        candidates=[]
         for attempt,(planner,attempts,allowed,velocity_factor,acceleration_factor) in enumerate(profiles,1):
             goal=MoveGroup.Goal()
             request=goal.request
@@ -914,20 +915,70 @@ class OpenArmXCSVTcpJsonPath(Node):
                 last_reason=f'joint_goal_endpoint_gap_{gap:.6f}'
                 continue
             duration=self._trajectory_duration(trajectory)
-            if max_duration is not None and duration>max_duration+1e-6:
-                self.get_logger().warning(
-                    f'{label}: planned duration {duration:.4f}s exceeds CSV interval '
-                    f'{max_duration:.4f}s; keeping the valid MoveGroup trajectory '
-                    'without rejecting or retiming it.'
+            if max_duration is None:
+                trajectory.joint_trajectory.points[-1].positions=list(map(float,target_positions))
+                trajectory.joint_trajectory.points[0].velocities=[0.0]*7
+                trajectory.joint_trajectory.points[-1].velocities=[0.0]*7
+                return trajectory
+            candidates.append((duration,attempt,trajectory))
+            self.get_logger().info(
+                f'{label}: profile {attempt} candidate duration={duration:.4f}s.'
+            )
+
+        if max_duration is not None and candidates:
+            duration,attempt,trajectory=min(candidates,key=lambda item:item[0])
+            if duration>max_duration+1e-6:
+                self._compress_trajectory_to_duration(
+                    trajectory,max_duration,label
                 )
-            elif max_duration is not None:
-                self._stretch_trajectory_to_duration(trajectory,max_duration,label)
+                self.get_logger().warning(
+                    f'{label}: selected shortest profile {attempt} '
+                    f'({duration:.4f}s) compressed to CSV interval '
+                    f'{max_duration:.4f}s; joint velocity/acceleration excess, '
+                    'if any, will be reported as warnings only.'
+                )
+            elif duration<max_duration-1e-6:
+                self._stretch_trajectory_to_duration(
+                    trajectory,max_duration,label
+                )
+                self.get_logger().info(
+                    f'{label}: selected shortest profile {attempt} '
+                    f'({duration:.4f}s) stretched to CSV interval {max_duration:.4f}s.'
+                )
+            else:
+                self.get_logger().info(
+                    f'{label}: selected shortest profile {attempt}; duration '
+                    f'{duration:.4f}s matches CSV interval.'
+                )
             trajectory.joint_trajectory.points[-1].positions=list(map(float,target_positions))
             trajectory.joint_trajectory.points[0].velocities=[0.0]*7
             trajectory.joint_trajectory.points[-1].velocities=[0.0]*7
             return trajectory
+
         self._emit_status('PLAN_FAIL',f'{label}: all MoveGroup joint-goal profiles failed; last_reason={last_reason}.')
         return None
+
+    def _compress_trajectory_to_duration(self,trajectory,duration,label):
+        source_duration=self._trajectory_duration(trajectory)
+        if source_duration<=0.0 or duration<=0.0 or duration>=source_duration:
+            raise RuntimeError(
+                f'{label}: invalid compression duration '
+                f'{source_duration:.4f}s -> {duration:.4f}s.'
+            )
+        factor=duration/source_duration
+        for point in trajectory.joint_trajectory.points:
+            old_time=(
+                point.time_from_start.sec
+                + point.time_from_start.nanosec*1e-9
+            )
+            self._set_point_time(point,old_time*factor)
+            if point.velocities:
+                point.velocities=[value/factor for value in point.velocities]
+            if point.accelerations:
+                point.accelerations=[
+                    value/(factor*factor) for value in point.accelerations
+                ]
+
 
     def _validate_joint_trajectory_limits(self,trajectory,label):
         self._load_joint_velocity_limits()
