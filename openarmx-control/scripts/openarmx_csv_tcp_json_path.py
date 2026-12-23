@@ -1440,7 +1440,10 @@ class OpenArmXCSVTcpJsonPath(Node):
             f'Resuming from integrated trajectory waypoint {absolute_waypoint_index}.'
         )
         self._resume_waypoint_offset = absolute_waypoint_index
-        self._write_control_phase('RESUME_EXECUTING')
+        self._write_control_phase(
+            'APPROACH_EXECUTING'
+            if label.startswith('Initial approach') else 'RESUME_EXECUTING'
+        )
         return self.execute_trajectory(
             remaining, f'{label} resumed from waypoint {nearest_index}', retime=False
         )
