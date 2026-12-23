@@ -216,15 +216,30 @@ class OpenArmXCSVTcpJsonPath(Node):
         return state
 
     def wait_for_measured_start_state(self, timeout=5.0):
-        """Wait for fresh, complete feedback before planning the initial approach."""
-        deadline = time.monotonic() + float(timeout)
-        state = None
+        """Wait for a newly received, fresh, complete state before initial approach planning."""
+        wait_started = time.monotonic()
+        deadline = wait_started + float(timeout)
 
         while rclpy.ok() and time.monotonic() < deadline:
-            state = self.build_measured_start_state()
-            if state is not None:
-                return state
-            rclpy.spin_once(self, timeout_sec=min(0.05, max(0.0, deadline - time.monotonic())))
+            received_at = self._joint_state_received_at
+            if received_at is not None and received_at > wait_started:
+                state = self.build_measured_start_state()
+                if state is not None:
+                    age = max(0.0, time.monotonic() - received_at)
+                    values = list(state.joint_state.position)
+                    formatted = ', '.join(
+                        f'{name}={value:.6f}'
+                        for name, value in zip(self.expected_joint_names, values)
+                    )
+                    self.get_logger().info(
+                        f'Initial approach start state: received {age:.3f}s ago; '
+                        f'fresh seven-joint feedback: {formatted}.'
+                    )
+                    return state
+            rclpy.spin_once(
+                self,
+                timeout_sec=min(0.05, max(0.0, deadline - time.monotonic()))
+            )
 
         message = self._joint_state
         received_at = self._joint_state_received_at
@@ -1980,8 +1995,15 @@ class OpenArmXCSVTcpJsonPath(Node):
         current_q=list(current_state.joint_state.position)
         first_id,_=csv_items[0]
         first_q=self._planned_group_waypoints[first_id]['joint_waypoints'][0]
+        approach_difference = max(abs(current_q[i]-first_q[i]) for i in range(7))
+        self.get_logger().info(
+            f'Initial approach state comparison for group {first_id}: '
+            f'max_joint_difference={approach_difference:.6f} rad; '
+            f'measured_q={[round(value, 6) for value in current_q]}; '
+            f'first_json_q={[round(value, 6) for value in first_q]}.'
+        )
         approach=None
-        if max(abs(current_q[i]-first_q[i]) for i in range(7))>1e-4:
+        if approach_difference>1e-4:
             approach=self.compute_joint_goal_plan(
                 first_q,f'Initial approach to group {first_id}',current_state
             )
