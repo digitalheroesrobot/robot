@@ -1,0 +1,527 @@
+"""Native Qt camera view for the isolated MegaPose processing process."""
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, Signal, Qt, QRect
+from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QWidget
+
+
+class MegaPoseCameraWidget(QWidget):
+    """Render shared camera frames in Qt and send ROI/control commands to MegaPose."""
+    embedded = Signal()
+    failed = Signal(str)
+    stopped = Signal()
+    log_output = Signal(str)
+    pose_updated = Signal(dict)
+    LOG_PATH = Path("/tmp/openarmx_megapose_camera.log")
+    FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
+    POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
+    LOCK_PATH = Path("/tmp/openarmx_megapose_camera.lock")
+    CONDA_ENV = os.environ.get("OPENARMX_MEGAPOSE_CONDA_ENV", "megapose")
+
+    def __init__(self, camera_root, parent=None):
+        super().__init__(parent)
+        self.camera_root = Path(camera_root).expanduser()
+        self.setObjectName("MegaPoseCameraWidget")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMinimumSize(240, 180)
+        self.setStyleSheet("QWidget#MegaPoseCameraWidget { background:#050A10; border:0; }")
+        self._process = None
+        self._log_file = None
+        self._camera_lock_file = None
+        self._pixmap = QPixmap()
+        self._mtime = 0
+        self._pose = None
+        self._pose_mtime = 0
+        self._last_pose_terminal_time = 0.0
+        self._announced = False
+        self._drag_start = None
+        self._drag_end = None
+        self._pending_bbox = None
+        self._selection_active = False
+        self._message = "Press SPACE to select the target."
+        self._poll = QTimer(self)
+        self._poll.setInterval(33)
+        self._poll.timeout.connect(self._poll_frame)
+        self._health = QTimer(self)
+        self._health.setInterval(250)
+        self._health.timeout.connect(self._check_process)
+        self._stop_deadline = 0.0
+        self._stop_stage = 0
+        self._log_start_offset = 0
+        self._log_read_offset = None
+        self.last_stop_was_camera_disconnect = False
+        self.last_stop_was_unexpected = False
+        self._stop_requested = False
+
+    @property
+    def is_embedded(self):
+        return self._announced
+
+    @property
+    def is_running(self):
+        return self._process is not None and self._process.poll() is None
+
+    def _send(self, action, **values):
+        if not self.is_running or self._process.stdin is None:
+            return False
+        try:
+            self._process.stdin.write((json.dumps({"action": action, **values}) + "\n").encode())
+            self._process.stdin.flush()
+            return True
+        except (BrokenPipeError, OSError):
+            return False
+
+    def _acquire_camera_lock(self):
+        if self._camera_lock_file is not None:
+            return True
+        lock_file = None
+        try:
+            lock_file = self.LOCK_PATH.open("a+")
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if lock_file is not None:
+                lock_file.close()
+            self._fail("Another Control Station instance already owns the MegaPose camera.")
+            return False
+        except OSError as exc:
+            if lock_file is not None:
+                lock_file.close()
+            self._fail("Could not acquire the MegaPose camera lock: " + str(exc))
+            return False
+        self._camera_lock_file = lock_file
+        return True
+
+    def _release_camera_lock(self):
+        lock_file = self._camera_lock_file
+        self._camera_lock_file = None
+        if lock_file is not None:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock_file.close()
+            except OSError:
+                pass
+
+    def start(self):
+        if self.is_running or not self.isVisible() or self.width() <= 100 or self.height() <= 60:
+            return
+        script = self.camera_root / "megapose_realsense_integrated.py"
+        if not script.is_file():
+            self._fail("MegaPose entry point not found: " + str(script))
+            return
+        python_path = Path(os.environ.get(
+            "OPENARMX_MEGAPOSE_PYTHON",
+            str(Path.home() / "miniconda3" / "envs" / self.CONDA_ENV / "bin" / "python"),
+        )).expanduser()
+        if not python_path.is_file() or not os.access(python_path, os.X_OK):
+            self._fail(
+                "MegaPose Python interpreter not found or not executable: "
+                + str(python_path)
+                + ". Set OPENARMX_MEGAPOSE_PYTHON to the environment interpreter."
+            )
+            return
+        if not self._acquire_camera_lock():
+            return
+        try:
+            self.FRAME_PATH.unlink(missing_ok=True)
+            self.POSE_PATH.unlink(missing_ok=True)
+            self._pose = None
+            self._pose_mtime = 0
+            self._last_pose_terminal_time = 0.0
+            self._mtime = 0
+            self._pixmap = QPixmap()
+            self._stop_deadline = 0.0
+            self._stop_stage = 0
+            self._log_file = open(self.LOG_PATH, "ab", buffering=0)
+            self._log_start_offset = self._log_file.tell()
+            self._log_read_offset = self._log_start_offset
+            self.last_stop_was_camera_disconnect = False
+            self.last_stop_was_unexpected = False
+            self._stop_requested = False
+            # Panda3D requires an explicit CUDA device selection. Preserve an
+            # existing selection, and default to the first visible GPU.
+            megapose_env = os.environ.copy()
+            if not megapose_env.get("CUDA_VISIBLE_DEVICES"):
+                megapose_env["CUDA_VISIBLE_DEVICES"] = "0"
+
+            # The installed MegaPose package may be imported from the colcon
+            # build tree, so its inferred PROJECT_ROOT is not the source data
+            # directory. Point it explicitly at the workspace-local dataset.
+            data_dir = Path(
+                megapose_env.get(
+                    "MEGAPOSE_DATA_DIR",
+                    str(self.camera_root / "local_data"),
+                )
+            ).expanduser().resolve()
+            if not data_dir.is_dir():
+                self._log_read_offset = None
+                self._close_log()
+                self._release_camera_lock()
+                self._fail(
+                    "MegaPose data directory not found: "
+                    + str(data_dir)
+                    + ". Check the local_data directory."
+                )
+                return
+            megapose_env["MEGAPOSE_DATA_DIR"] = str(data_dir)
+            megapose_env["CONDA_PREFIX"] = str(python_path.parent.parent)
+
+            self._process = subprocess.Popen(
+                [
+                    str(python_path), "-u", str(script),
+                    "--source", "live", "--control-station",
+                ],
+                cwd=str(self.camera_root),
+                env=megapose_env,
+                stdin=subprocess.PIPE,
+                stdout=self._log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                pass_fds=(self._camera_lock_file.fileno(),),
+            )
+        except OSError as exc:
+            self._log_read_offset = None
+            self._close_log()
+            self._release_camera_lock()
+            self._fail("Could not start MegaPose: " + str(exc))
+            return
+        self.log_output.emit(
+            f"===== MEGAPOSE STARTED (PID {self._process.pid}) =====\n"
+        )
+        self._message = "STARTING REALSENSE AND MEGAPOSE..."
+        self._announced = False
+        self._poll.start()
+        self._health.start()
+        self.update()
+
+    def _poll_frame(self):
+        try:
+            stat = self.FRAME_PATH.stat()
+            if stat.st_mtime_ns != self._mtime:
+                image = QImage(str(self.FRAME_PATH))
+                if not image.isNull():
+                    self._mtime = stat.st_mtime_ns
+                    self._pixmap = QPixmap.fromImage(image)
+                    if self._message.startswith("STARTING "):
+                        self._message = ""
+                    if not self._announced:
+                        self._announced = True
+                        self.embedded.emit()
+                    self.update()
+        except FileNotFoundError:
+            pass
+        try:
+            pose_stat = self.POSE_PATH.stat()
+            if pose_stat.st_mtime_ns != self._pose_mtime:
+                with self.POSE_PATH.open("r", encoding="utf-8") as stream:
+                    pose = json.load(stream)
+                required = ("x", "y", "z", "roll", "pitch", "yaw")
+                if all(key in pose for key in required):
+                    self._pose = {key: float(pose[key]) for key in required}
+                    self._pose["sequence"] = pose.get("sequence")
+                    self._pose["object_id"] = pose.get("object_id")
+                    self._pose["quaternion"] = pose.get("quaternion")
+                    self._pose["delta_roll"] = pose.get("delta_roll")
+                    self._pose["delta_pitch"] = pose.get("delta_pitch")
+                    self._pose["delta_yaw"] = pose.get("delta_yaw")
+                    self._pose["orientation_ready"] = (
+                        pose.get("orientation_ready") is True
+                    )
+                    self._pose_mtime = pose_stat.st_mtime_ns
+                    now = time.monotonic()
+                    position = [float(pose[key]) for key in ("x", "y", "z")]
+                    quaternion = [float(value) for value in pose["quaternion"]]
+                    if len(quaternion) == 4:
+                        self._pose["timestamp"] = float(pose["timestamp"])
+                        self._pose["monotonic_timestamp"] = float(
+                            pose["monotonic_timestamp"]
+                        )
+                        # Remove the startup banner after the first valid pose arrives.
+                        # The banner occupies the bottom of the camera image and hides dRPY.
+                        if self._message.startswith("TARGET POSITION CONFIRMED."):
+                            self._message = ""
+                        velocity = pose.get("velocity")
+                        if isinstance(velocity, (list, tuple)) and len(velocity) == 3:
+                            velocity = [float(value) for value in velocity]
+                            self._pose["velocity"] = velocity
+                            self._pose["velocity_valid"] = (
+                                pose.get("velocity_valid") is True
+                            )
+                        self.pose_updated.emit(dict(self._pose))
+                        if (
+                            isinstance(velocity, (list, tuple))
+                            and len(velocity) == 3
+                            and now - self._last_pose_terminal_time >= 0.5
+                        ):
+                            self.log_output.emit(
+                                "POSE "
+                                f"sequence={pose.get('sequence')} "
+                                f"position_m=({position[0]:+.5f}, {position[1]:+.5f}, {position[2]:+.5f}) "
+                                f"quaternion_xyzw=({quaternion[0]:+.6f}, {quaternion[1]:+.6f}, "
+                                f"{quaternion[2]:+.6f}, {quaternion[3]:+.6f}) "
+                                f"velocity_mps=({velocity[0]:+.5f}, {velocity[1]:+.5f}, "
+                                f"{velocity[2]:+.5f}) "
+                                f"velocity_valid={bool(pose.get('velocity_valid'))}\n"
+                            )
+                            self._last_pose_terminal_time = now
+                    self.update()
+        except (FileNotFoundError, OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            pass
+
+    def _forward_log_output(self):
+        """Forward newly written MegaPose log bytes to the dedicated UI terminal."""
+        if self._log_read_offset is None:
+            return
+        try:
+            with self.LOG_PATH.open("rb") as stream:
+                stream.seek(self._log_read_offset)
+                chunk = stream.read(65536)
+                if not chunk:
+                    return
+                self._log_read_offset += len(chunk)
+            self.log_output.emit(chunk.decode("utf-8", errors="replace"))
+        except OSError:
+            return
+
+    def _check_process(self):
+        self._forward_log_output()
+        process = self._process
+        if process is None:
+            self._poll.stop()
+            self._health.stop()
+            return
+        if process.poll() is not None:
+            self.last_stop_was_unexpected = not self._stop_requested
+            self.last_stop_was_camera_disconnect = self._detect_camera_disconnect()
+            self._finish_stop()
+            self._message = (
+                "CAMERA DISCONNECTED. CHECK USB CONNECTION AND RESTART CAMERA."
+                if self.last_stop_was_camera_disconnect
+                else "MEGAPOSE STOPPED. Press RESTART CAMERA to start again."
+            )
+            self._pixmap = QPixmap()
+            self.update()
+            return
+        if self._stop_deadline and time.monotonic() >= self._stop_deadline:
+            try:
+                if self._stop_stage == 0:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    self._stop_stage = 1
+                    self._stop_deadline = time.monotonic() + 2.0
+                else:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    self._stop_deadline = 0.0
+            except ProcessLookupError:
+                self._stop_deadline = time.monotonic() + 0.1
+
+    def _detect_camera_disconnect(self):
+        if self._stop_requested:
+            return False
+        try:
+            with self.LOG_PATH.open("rb") as stream:
+                stream.seek(self._log_start_offset)
+                recent_log = stream.read().decode("utf-8", errors="replace").lower()
+        except OSError:
+            return False
+        camera_errors = (
+            "frame didn't arrive",
+            "no device connected",
+            "uvc control",
+            "uvcioc_ctrl_query",
+            "failed to set uvc",
+            "failed to query (set_cur) uvc",
+        )
+        return any(error in recent_log for error in camera_errors)
+
+    def _fail(self, message):
+        self._message = "MEGAPOSE CAMERA UNAVAILABLE\n" + message
+        self.update()
+        self.failed.emit(message)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), Qt.GlobalColor.black)
+        if not self._pixmap.isNull():
+            pix = self._pixmap.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                      Qt.TransformationMode.SmoothTransformation)
+            ox, oy = (self.width()-pix.width())//2, (self.height()-pix.height())//2
+            painter.drawPixmap(ox, oy, pix)
+            if self._message:
+                banner = QRect(
+                    ox + 8,
+                    oy + pix.height() - 42,
+                    max(0, pix.width() - 16),
+                    34,
+                )
+                painter.fillRect(banner, Qt.GlobalColor.black)
+                painter.setPen(Qt.GlobalColor.cyan)
+                painter.drawText(banner.adjusted(8, 0, -8, 0),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    self._message)
+            if self._pending_bbox is not None:
+                area = self._image_rect()
+                if not area.isEmpty():
+                    sx = area.width() / self._pixmap.width()
+                    sy = area.height() / self._pixmap.height()
+                    x, y, w, h = self._pending_bbox
+                    preview_rect = QRect(
+                        round(area.x() + x * sx),
+                        round(area.y() + y * sy),
+                        round(w * sx),
+                        round(h * sy),
+                    )
+                    painter.setPen(QPen(Qt.GlobalColor.green, 2))
+                    painter.drawRect(preview_rect)
+            if self._drag_start is not None and self._drag_end is not None:
+                painter.setPen(QPen(Qt.GlobalColor.green, 2))
+                painter.drawRect(QRect(self._drag_start, self._drag_end).normalized())
+        else:
+            painter.setPen(Qt.GlobalColor.cyan)
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                             self._message or "WAITING FOR CAMERA FRAME...")
+
+    def _image_rect(self):
+        if self._pixmap.isNull():
+            return QRect()
+        scale = min(self.width()/self._pixmap.width(), self.height()/self._pixmap.height())
+        w, h = int(self._pixmap.width()*scale), int(self._pixmap.height()*scale)
+        return QRect((self.width()-w)//2, (self.height()-h)//2, w, h)
+
+    def mousePressEvent(self, event):
+        self.setFocus()
+        if event.button() == Qt.MouseButton.LeftButton and self._selection_active and not self._pixmap.isNull():
+            self._drag_start = event.position().toPoint()
+            self._drag_end = self._drag_start
+            self.update()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_start is not None:
+            self._drag_end = event.position().toPoint()
+            self.update()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._drag_start is not None:
+            rect = QRect(self._drag_start, event.position().toPoint()).normalized()
+            area = self._image_rect()
+            rect = rect.intersected(area)
+            if rect.width() >= 5 and rect.height() >= 5 and not area.isEmpty():
+                sx, sy = self._pixmap.width()/area.width(), self._pixmap.height()/area.height()
+                self._pending_bbox = [
+                    round((rect.x()-area.x())*sx), round((rect.y()-area.y())*sy),
+                    round(rect.width()*sx), round(rect.height()*sy),
+                ]
+                self._message = "ROI READY. Press ENTER to confirm or ESC to cancel."
+            self._drag_start = self._drag_end = None
+            self.update()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Space:
+            if not self._selection_active:
+                self._selection_active = True
+                self._pending_bbox = None
+                self._send("begin_select")
+                self._message = "DRAG TO SELECT THE TARGET, THEN PRESS ENTER."
+                self.setFocus()
+                self.update()
+        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self._selection_active and self._pending_bbox is not None:
+                self._send("select", bbox=self._pending_bbox)
+                self._selection_active = False
+                self._pending_bbox = None
+                self._message = "TARGET POSITION CONFIRMED. INITIALIZING SIFT / MEGAPOSE."
+                self.update()
+        elif event.key() == Qt.Key.Key_R:
+            self._selection_active = True
+            self._pending_bbox = None
+            self._send("reselect")
+            self._message = "DRAG A NEW TARGET REGION, THEN PRESS ENTER."
+            self.update()
+        elif event.key() == Qt.Key.Key_P:
+            self._send("pause")
+        elif event.key() == Qt.Key.Key_Escape:
+            if self._selection_active:
+                self._send("cancel_select")
+                self._selection_active = False
+                self._pending_bbox = None
+                self._drag_start = self._drag_end = None
+                self._message = "SELECTION CANCELED."
+                self.update()
+        elif event.key() == Qt.Key.Key_Q:
+            self.stop_async()
+        else:
+            super().keyPressEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.is_running:
+            QTimer.singleShot(150, self.start)
+
+    def stop(self):
+        self.stop_async()
+        process = self._process
+        if process is not None:
+            try:
+                process.wait(timeout=6.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        self._finish_stop()
+
+    def stop_async(self):
+        process = self._process
+        if process is None or process.poll() is not None:
+            self._finish_stop()
+            return
+        if self._stop_deadline:
+            return
+        self._stop_requested = True
+        self._send("quit")
+        self._stop_stage = 0
+        self._stop_deadline = time.monotonic() + 6.0
+        if not self._health.isActive():
+            self._health.start()
+
+    def _finish_stop(self):
+        self._forward_log_output()
+        self._log_read_offset = None
+        self.log_output.emit("===== MEGAPOSE PROCESS STOPPED =====\n")
+        self._poll.stop()
+        self._health.stop()
+        self._stop_deadline = 0.0
+        self._stop_stage = 0
+        self._close_log()
+        self._release_camera_lock()
+        self._process = None
+        self._announced = False
+        self._drag_start = None
+        self._drag_end = None
+        self.stopped.emit()
+
+    def _close_log(self):
+        if self._log_file is not None:
+            try:
+                self._log_file.close()
+            except OSError:
+                pass
+            self._log_file = None
