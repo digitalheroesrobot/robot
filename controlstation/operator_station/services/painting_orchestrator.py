@@ -163,13 +163,15 @@ class PaintingOrchestrator(QObject):
         for robot, current in self._current.items():
             if current is None:
                 continue
-            current["task"]["arrival_time"] += paused_for
             try:
                 current["resume_file"].write_text("RESUME\n", encoding="utf-8")
             except OSError as error:
                 self._write_log("ROBOT_RESUME_REQUEST_FAILED", f"robot={robot}: {error}")
                 self._set_state("PAUSE_FAILED", f"Could not signal RESUME to robot {robot}: {error}")
                 return False
+        for current in self._current.values():
+            if current is not None:
+                current["task"]["arrival_time"] += paused_for
         for queue in self._queues.values():
             for task in queue:
                 task["arrival_time"] += paused_for
