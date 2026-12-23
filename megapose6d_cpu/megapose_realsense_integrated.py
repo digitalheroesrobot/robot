@@ -5455,36 +5455,6 @@ def main():
         if not MESH_PATH.exists():
             raise FileNotFoundError(f"CAD mesh not found: {MESH_PATH}")
 
-        # Load the renderer only from the guarded application entry point.
-        # Panda3D uses multiprocessing spawn; child imports must not recursively
-        # initialize another MegaPose model or start nested renderer workers.
-        if MODEL_NAME not in NAMED_MODELS:
-            raise RuntimeError(f"Unknown MegaPose model: {MODEL_NAME}")
-
-        rigid_object = RigidObject(
-            label=LABEL,
-            mesh_path=MESH_PATH,
-            mesh_units="mm",
-        )
-        object_dataset = RigidObjectDataset([rigid_object])
-        model_info = NAMED_MODELS[MODEL_NAME]
-        model_start = time.perf_counter()
-        print("[MODEL] Loading MegaPose model and Panda3D renderer.", flush=True)
-        pose_estimator = load_named_model(
-            MODEL_NAME,
-            object_dataset,
-            n_workers=1,
-            bsz_images=16,
-            device=device,
-        )
-        if device.type == "cuda":
-            torch.cuda.synchronize()
-        model_load_time = time.perf_counter() - model_start
-        print(
-            f"[MODEL] MegaPose model ready in {model_load_time:.2f}s on {device}.",
-            flush=True,
-        )
-
         if args.source == "live":
             print("[INPUT] Live RealSense camera", flush=True)
             pipeline, align, depth_scale, K = initialize_realsense()
@@ -5526,6 +5496,37 @@ def main():
                 cv2.cvtColor(first_frame["rgb"], cv2.COLOR_RGB2BGR), force=True
             )
             print("[CONTROL_STATION] Initial RealSense frame published.", flush=True)
+
+        # Load the renderer only from the guarded application entry point.
+        # Panda3D uses multiprocessing spawn; child imports must not recursively
+        # initialize another MegaPose model or start nested renderer workers.
+        if MODEL_NAME not in NAMED_MODELS:
+            raise RuntimeError(f"Unknown MegaPose model: {MODEL_NAME}")
+
+        rigid_object = RigidObject(
+            label=LABEL,
+            mesh_path=MESH_PATH,
+            mesh_units="mm",
+        )
+        object_dataset = RigidObjectDataset([rigid_object])
+        model_info = NAMED_MODELS[MODEL_NAME]
+        model_start = time.perf_counter()
+        print("[MODEL] Loading MegaPose model and Panda3D renderer.", flush=True)
+        pose_estimator = load_named_model(
+            MODEL_NAME,
+            object_dataset,
+            n_workers=1,
+            bsz_images=16,
+            device=device,
+        )
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        model_load_time = time.perf_counter() - model_start
+        print(
+            f"[MODEL] MegaPose model ready in {model_load_time:.2f}s on {device}.",
+            flush=True,
+        )
+
 
         restored_state = load_restart_pose_state(first_frame["K"], sift)
         if restored_state is not None:
