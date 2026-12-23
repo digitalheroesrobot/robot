@@ -448,7 +448,8 @@ class OperatorHMI(QMainWindow):
 
     @staticmethod
     def _configure_lcd(display, digits, color):
-        display.setObjectName("MetricDigits")
+        if not display.objectName():
+            display.setObjectName("MetricDigits")
         display.setDigitCount(digits)
         display.setSmallDecimalPoint(True)
         display.setSegmentStyle(QLCDNumber.SegmentStyle.Filled)
@@ -494,11 +495,11 @@ class OperatorHMI(QMainWindow):
     def _create_count_metric_tile():
         tile = QFrame()
         tile.setObjectName("MetricTile")
-        tile.setMinimumHeight(88)
+        tile.setMinimumHeight(84)
         tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(tile)
-        layout.setContentsMargins(12, 7, 12, 7)
-        layout.setSpacing(1)
+        layout.setContentsMargins(11, 7, 11, 7)
+        layout.setSpacing(2)
         name = QLabel("OBJECT COUNT")
         name.setObjectName("MetricName")
         values = QHBoxLayout()
