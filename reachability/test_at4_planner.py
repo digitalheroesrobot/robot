@@ -517,6 +517,59 @@ class AT4Tests(unittest.TestCase):
         self.assertAlmostEqual(maximum,np.degrees(.3))
         np.testing.assert_array_equal(poses[:,3:],np.tile([0.,0.,0.,1.],(3,1)))
 
+    def test_manual_hole_uses_alternate_axial_branch_and_live_collision_gate(self):
+        from scipy.spatial.transform import Rotation
+        from AT4_Planner import schedule_paint_only
+        class RollRobot(LinearRobot):
+            def fk(self,q):
+                p,_,jp,ja=super().fk(q)
+                return p,Rotation.from_rotvec([0.,0.,q[6]]).as_matrix(),jp,ja
+            def seeds(self,current,count):
+                for roll in (.8,-.9):
+                    yield np.r_[current[:6],roll]
+            def solve(self,p,r,seed):
+                if abs(seed[6])<.5:
+                    return None
+                q=seed.copy(); q[:3]=p
+                return q,np.degrees(q[6]),0.,0.
+        model=RollRobot()
+        g=self.atx_group(1,.72,60.,window=2.5)
+        for row in g["validated_job"]["source_records"]:
+            row.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",
+                       face_index=-1,surface_point_product=row["nozzle_point_product"].copy())
+        items=prepare([g],model,self.limits,self.settings,lambda:None)
+        self.assertTrue(items[0]["check"].at4_manual_hole)
+        self.assertTrue(items[0]["check"].at4_allow_axial_roll)
+        collisions=[]
+        def collision(x,q):
+            collisions.append((x,q[6]))
+            return q[6]<0. # first branch rejected; second must be tried
+        phases,settings=schedule_paint_only(items,model,self.limits,self.settings,collision)
+        start,plan,item=phases[0]
+        self.assertAlmostEqual(plan["duration"],2.5)
+        self.assertAlmostEqual(plan["cruise_speed"],.06)
+        self.assertAlmostEqual(settings["current_x"]+start*.03,.72)
+        self.assertAlmostEqual(settings["current_x"]+(start+plan["duration"])*.03,.795)
+        self.assertTrue(any(roll>0 for _,roll in collisions))
+        self.assertTrue(any(roll<0 for _,roll in collisions))
+        np.testing.assert_allclose(plan["_at4_revised_poses"][:,:3],item["poses"][:,:3])
+        np.testing.assert_allclose(Rotation.from_quat(plan["_at4_revised_poses"][:,3:]).as_matrix()[:,:,2],
+                                   Rotation.from_quat(item["poses"][:,3:]).as_matrix()[:,:,2],atol=1e-12)
+        self.assertTrue(np.all(plan["spline"](plan["times"])[:,6]<0))
+
+    def test_hole_differential_spline_is_c2_and_preserves_guide_velocity(self):
+        from AT4_Planner import differential_hole_spline
+        model=self.model
+        t=np.linspace(0.,1.,9)
+        q=np.zeros((len(t),7)); q[:,0]=.15*t+.005*np.sin(np.pi*t)
+        guide=[(model.fk(row)[0],np.eye(3),np.array([.12,0.,0.]),np.zeros(3)) for row in q]
+        spline=differential_hole_spline(t,q,guide,model,np.array([.03,0.,0.]),lambda:None)
+        np.testing.assert_allclose(spline(t),q,atol=1e-12)
+        np.testing.assert_allclose(spline(t,1)[:,0],.15,atol=1e-12)
+        for u in t[1:-1]:
+            for d in range(3):
+                np.testing.assert_allclose(spline(u-1e-9,d),spline(u+1e-9,d),atol=1e-6)
+
     def test_axial_recovery_disabled_for_internal_bore(self):
         group=self.atx_group(1,.72,150.)
         job=group["validated_job"]

@@ -81,7 +81,16 @@ def surface_check(section, source, transform, scale, nominal_mm, tilt, model, st
         distances.append(d)
     if all(holes):
         reference=np.asarray(original)
-        return hole_sample_validator(reference,hole_corner_allowance(reference))
+        check=hole_sample_validator(reference,hole_corner_allowance(reference))
+        # Explicit manual Hole provenance only. Axial roll may change as in
+        # AT2, but TCP, spray direction, source corridor and all moving
+        # collision checks remain mandatory. Internal bores stay full-pose.
+        check.at4_manual_hole=(not section.get("internal_bore",False) and
+            not any(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in source) and
+            all(r.get("_hole_route") or r.get("surface_point_source")=="HOLE_INSERTION_PLANE"
+                for r in source))
+        check.at4_allow_axial_roll=check.at4_manual_hole
+        return check
     if any(holes) or len(constraints)!=len(poses):
         raise PlanRejected("Mixed hole/surface section is not supported by AT4")
     targets=[SimpleNamespace(row_index=i,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
@@ -342,6 +351,105 @@ def axial_recovery_reference(poses, source_times, spline, model):
     return revised,float(np.max(np.abs(rolls)))
 
 
+def hole_arc_guide(points,poses,model,duration,speed,stop):
+    """Smooth AT2 FK guide at the same ATX duration; not a certificate.
+
+    One source joint knot per selected pose is required. The original source
+    points and spray axes are still checked by the final AT4 validator.
+    """
+    from Painting_Timing import _ArcLengthJointPath
+    q=clean_positions(points)
+    if len(q)!=len(poses) or len(q)<4:
+        return None
+    fk=[]
+    for row in q:
+        stop()
+        fk.append(model.fk(row))
+    xyz=np.array([f[0] for f in fk])
+    axes=Rotation.from_quat(np.asarray(poses)[:,3:]).as_matrix()[:,:,2]
+    if (np.max(np.linalg.norm(xyz-np.asarray(poses)[:,:3],axis=1))>.0005
+            or np.any(np.einsum("ni,ni->n",axes,np.array([f[1][:,2] for f in fk]))<np.cos(np.radians(.5)))):
+        return None
+    arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
+    if np.any(np.diff(arc)<1e-8):
+        return None
+    try:
+        guide=_ArcLengthJointPath(CubicSpline(arc,q,axis=0,bc_type="natural"),arc,model)
+    except PlanRejected:
+        return None
+    length=guide.length_grid[-1]
+    if abs(length/duration-speed)>speed*.05:
+        return None
+    source_times=guide.knots/length*duration
+    source_times[0],source_times[-1]=0.,duration
+    # Uniform breakpoints avoid the amplification of IK noise at nearby
+    # source times. Exact original source witnesses are separately sampled.
+    count=min(1000,max(41,int(round(duration/.0175))+1))
+    ts=np.linspace(0.,duration,count)
+    joints=guide(ts/duration*length)
+    derivatives=guide(ts/duration*length,1)*length/duration
+    samples=[]
+    for row,rate in zip(joints,derivatives):
+        stop()
+        p,r,jp,ja=model.fk(row)
+        samples.append((p,r,jp@rate,ja@rate))
+    return ts,source_times,joints,samples
+
+
+def differential_hole_spline(ts,q,guide_samples,model,velocity,stop):
+    """C2 quintic proposal with exact guide TCP/axis derivatives at knots.
+
+    Correct the natural cubic's velocities in the five spray-relevant
+    coordinates, retaining its acceleration knots. No limit is relaxed;
+    the independent conservative derivative hull and dense geometry/speed
+    checks must accept this polynomial.
+    """
+    cubic=CubicSpline(ts,q,axis=0,bc_type="natural")
+    rate=cubic(ts,1)
+    for i,(row,(_,_,tcp_rate,axis_rate)) in enumerate(zip(q,guide_samples)):
+        stop()
+        _,_,jp,ja=model.fk(row)
+        J=np.vstack([jp,ja])
+        desired=np.r_[tcp_rate+velocity,axis_rate]
+        rate[i]+=np.linalg.pinv(J,rcond=1e-5)@(desired-J@rate[i])
+    return BPoly.from_derivatives(ts,np.stack([q,rate,cubic(ts,2)],axis=1))
+
+
+def moving_axial_seeds(model,targets,stationary,ts,limits,stop,log,reverse,*,diverse=False):
+    """Trace complete spray-axis branches; never admit a numerical seed."""
+    indices=list(range(len(ts)-1,-1,-1) if reverse else range(len(ts)))
+    first=indices[0]
+    p,r=targets[first]
+    seen=[]
+    initial=[stationary[first]]
+    if diverse and callable(getattr(model,"seeds",None)):
+        initial.extend(model.seeds(stationary[first],80))
+    solutions=[]
+    for seed in initial:
+        stop()
+        sol=model.solve(p,r,seed)
+        if sol is None or any(np.max(np.abs(sol[0]-a))<.05 for a in seen):
+            continue
+        seen.append(sol[0].copy())
+        solutions.append(sol[0])
+    solutions.sort(key=lambda x:np.linalg.norm(x-stationary[first]))
+    for start in solutions[:8]:
+        q=np.empty_like(stationary); q[first]=start; previous=start
+        for i in (indices if diverse else indices[1:]):
+            stop()
+            p,r=targets[i]
+            sol=model.solve(p,r,previous)
+            if sol is None:
+                break
+            previous=q[i]=sol[0]
+        else:
+            ratio=float(np.max(np.abs(np.diff(q,axis=0))/(np.diff(ts)[:,None]*limits[0])))
+            log(f"[AT4 AXIAL] complete {'reverse' if reverse else 'forward'} seed; peak knot velocity ratio {ratio:.3f}")
+            yield q
+    if not solutions:
+        log("[AT4 AXIAL] no feasible endpoint on searched axial branches")
+
+
 def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik, log=lambda _:None, *, candidate_validator=None, progress=None):
     progress=progress if progress is not None else NullProgress()
     # AT2 solved joints and the original retimed C2 stroke are the reference.
@@ -410,31 +518,69 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             return None
         source_times=ref.get("_at4_ordered_source_times")
         if source_times is None: return None
-        q=np.empty_like(stationary)
-        previous=None
-        for i in (range(len(ts)-1,-1,-1) if reverse else range(len(ts))):
-            stop()
-            p,r=targets[i]
-            sol=model.solve(p,r,stationary[i] if previous is None else previous)
-            if sol is None:
-                log("[AT4 AXIAL] continuous axial seed unavailable")
-                return None
-            previous=q[i]=sol[0]
+        manual_hole=getattr(check,"at4_manual_hole",False)
         log("[AT4 AXIAL] whole-stroke nozzle roll recovery; original TCP, spray axis and timing retained")
-        for spline in optimize_fixed_time_spline(ts,targets,q,model,limits,stop,log,
-                time.monotonic()+100.,source_times=source_times,axial=True):
+        def validate_axial(spline):
             revised,roll=axial_recovery_reference(poses,source_times,spline,model)
             try:
                 plan=certify(spline,source_times,revised)
             except PlanRejected as exc:
                 errors.append(str(exc))
                 log(f"[AT4 AXIAL] candidate rejected: {exc}")
-                continue
+                return None
             plan["_at4_revised_poses"]=revised
             log(f"[AT4 AXIAL] approved by unchanged dense checks; maximum axial roll adjustment {roll:.2f} deg")
             return plan
+        deadline=time.monotonic()+120.
+        for index,q in enumerate(moving_axial_seeds(model,targets,stationary,ts,limits,stop,log,reverse,
+                                                  diverse=manual_hole)):
+            if time.monotonic()>=deadline: break
+            if manual_hole:
+                for spline in (BPoly.from_power_basis(CubicSpline(ts,q,axis=0,bc_type="natural")),
+                               _bounded_joint_path(ts,q)):
+                    plan=validate_axial(spline)
+                    if plan is not None: return plan
+                from AT4_Constrained_Recovery import constrained_spline_candidates
+                for spline in constrained_spline_candidates(ts,targets,q,model,limits,velocity,offset,
+                        ref["cruise_speed"],stop,log,min(deadline,time.monotonic()+45.),
+                        source_times=source_times,axial=True):
+                    plan=validate_axial(spline)
+                    if plan is not None: return plan
+            if index==0 or not manual_hole:
+                for spline in optimize_fixed_time_spline(ts,targets,q,model,limits,stop,log,
+                        min(deadline,time.monotonic()+60.),source_times=source_times,axial=True):
+                    plan=validate_axial(spline)
+                    if plan is not None: return plan
         return None
 
+    axial_attempted=set()
+    if (getattr(check,"at4_manual_hole",False) and ik is full_pose_ik
+            and hasattr(model,"solve") and "_at4_hole_source_joints" in ref):
+        guide=hole_arc_guide(ref["_at4_hole_source_joints"],poses,model,
+                             ref["duration"],ref["cruise_speed"],stop)
+        if guide is not None:
+            gt,source_times,gq,guide_samples=guide
+            moving=[(p+offset+velocity*t,r) for (p,r,_,_),t in zip(guide_samples,gt)]
+            log("[AT4 HOLE] smooth AT2 TCP arc guide; immutable ATX duration and speed")
+            for reverse in (True,False):
+                for q in moving_axial_seeds(model,moving,gq,gt,limits,stop,log,reverse,diverse=True):
+                    for spline in (BPoly.from_power_basis(CubicSpline(gt,q,axis=0,bc_type="natural")),
+                                   differential_hole_spline(gt,q,guide_samples,model,velocity,stop)):
+                        revised,roll=axial_recovery_reference(poses,source_times,spline,model)
+                        try:
+                            plan=certify(spline,source_times,revised)
+                        except PlanRejected as exc:
+                            errors.append(str(exc))
+                            log(f"[AT4 HOLE] smooth guide candidate rejected: {exc}")
+                            continue
+                        plan["_at4_revised_poses"]=revised
+                        log(f"[AT4 HOLE] approved by unchanged dense checks; maximum axial roll adjustment {roll:.2f} deg")
+                        return plan
+    if getattr(check,"at4_manual_hole",False):
+        for reverse in (True,False):
+            axial_attempted.add(reverse)
+            recovered=axial_recovery(reverse)
+            if recovered is not None: return recovered
     for reverse in (False,True):
         optimization_deadline=None
         previous=None; old=None; q=np.empty_like(stationary)
@@ -464,8 +610,9 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     f"joint {joint+1}, edge {edge+1}, dt={dt[edge]*1000:.3f}ms")
                 result=certify_joints(q)
                 if result is not None: return result
-                recovered=axial_recovery(reverse)
-                if recovered is not None: return recovered
+                if reverse not in axial_attempted:
+                    recovered=axial_recovery(reverse)
+                    if recovered is not None: return recovered
                 # A first-feasible local IK may switch branches, and densely
                 # interpolating it creates velocity spikes. Fit a bounded
                 # whole-stroke curve before retrying individual projections.
@@ -501,8 +648,9 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         except PlanRejected as exc:
             errors.append(str(exc))
             if ref.get("_at4_pose_proposal") and str(exc).startswith("Moving pose IK failed"):
-                recovered=axial_recovery(reverse)
-                if recovered is not None: return recovered
+                if reverse not in axial_attempted:
+                    recovered=axial_recovery(reverse)
+                    if recovered is not None: return recovered
                 recovered=constrained_recovery(stationary)
                 if recovered is not None: return recovered
                 if optimization_deadline is None: optimization_deadline=time.monotonic()+60.
@@ -756,6 +904,8 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                     duration,timing["speed"],stop,surface_distance_m=bore_surface_distance(section))
             except PlanRejected as exc:
                 raise PlanRejected(f"Group {g['group_id']} stroke {section['section']}: {exc}") from exc
+            if getattr(check,"at4_manual_hole",False):
+                ref["_at4_hole_source_joints"]=section["segments"][-1]["positions"]
             ref["paint_surface_distance_m"]=bore_surface_distance(section)
             ref["maximum_speed"]=timing["speed"]*1.05 if section["internal_bore"] else None
             prepared.append(dict(group=g["group_id"],stroke=section["section"],x=x,

@@ -91,7 +91,7 @@ def warp_clock(times, fraction):
 
 def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
                                   offset, speed, stop, log, deadline, *,
-                                  source_times=None, surface=None):
+                                  source_times=None, surface=None, axial=False):
     """Optimize all joints against paint pose, original aim and relative speed.
 
     The source clock is immutable. Evaluate every source knot, intermediate
@@ -161,13 +161,15 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
             p,r,jp,jr=optimizer_fk_batch(model,q,backend,stop,full_orientation=True)
             vp=np.einsum("nij,nj->ni",jp,qd)-velocity
             norm=np.linalg.norm(vp,axis=1)
+            orientation=(r[:,:,2]-target_r[:,:,2]) if axial else (r-target_r).reshape(-1,9)
+            orientation_jac=jr[:,[2,5,8],:] if axial else jr
             residues=[((p-target_p)/pos_scale).ravel(),
-                      ((r-target_r).reshape(-1,9)/rot_scale).ravel(),
+                      (orientation/rot_scale).ravel(),
                       (norm-speed)/(.04*speed)]
             jacobians=[]
             if with_jac:
                 jacobians.extend([_block_jacobian(B,jp/pos_scale[:,:,None]),
-                    _block_jacobian(B,jr/rot_scale[:,:,None])])
+                    _block_jacobian(B,orientation_jac/rot_scale[:,:,None])])
                 # For translational FK, the directional derivative of J
                 # along qdot equals d(J qdot)/dq (symmetric Hessians).
                 h=1e-5/max(1.,float(np.max(np.abs(qd))))
