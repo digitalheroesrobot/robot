@@ -1279,7 +1279,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                 'no remaining motion is required.'
             )
             self._write_control_phase(
-                'APPROACH_EXECUTING' if label == 'Initial approach' else 'PAINT_EXECUTING'
+                'APPROACH_EXECUTING' if label.startswith('Initial approach') else 'PAINT_EXECUTING'
             )
             return True
 
