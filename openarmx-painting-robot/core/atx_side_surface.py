@@ -192,6 +192,7 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
                     if evaluations>600000:
                         return proposals,True
                     if any((si,k) in edges for k in range(a,b)):continue
+                    if any(set(poses[k]["pose_id"] for k in ids)&set(p["pose_ids"]) for p in parts if si<0 or p["standard_stroke_index"]<0):continue
                     rev=(dz>0)!=ascending
                     if (speed,rev) not in choices:continue
                     mn,mx,dx=choices[(speed,rev)]
@@ -228,15 +229,26 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
     return proposals,False
 
 
+def side_part_points(part, guides, by_id):
+    """Return ordered local nozzle samples and original anchor indexes."""
+    if "connected_points" in part:
+        points=part["connected_points"]
+        return [p["nozzle_mm"] for p in points],[i for i,p in enumerate(points) if p.get("atx_pose_ids")]
+    points=guides[part["standard_stroke_index"]]["points"]
+    a,b=sorted((by_id[part["pose_ids"][0]]["standard_point_index"],
+                by_id[part["pose_ids"][-1]]["standard_point_index"]))
+    local=[p["nozzle"] for p in points[a:b+1]]
+    if part["reverse"]:local.reverse()
+    indices=[(b-by_id[k]["standard_point_index"] if part["reverse"] else
+              by_id[k]["standard_point_index"]-a) for k in part["pose_ids"]]
+    return local,indices
+
+
 def _baseline_metrics(parts, guides, by_id, product, conveyor):
     """Attach exact planned compensated X envelope for the displayed strokes."""
     extrema=[]
     for part in parts:
-        points=guides[part["standard_stroke_index"]]["points"]
-        a,b=sorted((by_id[part["pose_ids"][0]]["standard_point_index"],
-                    by_id[part["pose_ids"][-1]]["standard_point_index"]))
-        local=[p["nozzle"] for p in points[a:b+1]]
-        if part["reverse"]:local.reverse()
+        local,_=side_part_points(part,guides,by_id)
         world=compensated_guide_points(local,product,part["start_x_m"],conveyor,part["speed_mm_s"])
         low,high=float(world[:,0].min()/1000.),float(world[:,0].max()/1000.)
         part["compensated_world_x_m"]=[low,high]
@@ -248,7 +260,7 @@ def _baseline_metrics(parts, guides, by_id, product, conveyor):
                 conveyor_mm_s=conveyor*1000.)
 
 
-def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=lambda:None):
+def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=lambda:None, connection_context=None):
     """Coverage-first scheduling of nonoverlapping, vertical CAD-guide fragments.
 
     Greedy chronological scheduling, not a global optimality claim. A one-grid
@@ -368,6 +380,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                                 end=min(float(grid[last]),cursor+conveyor*length/speed)
                             if speed>maximum+1e-7:continue
                             ids=[k for k,_ in items[a:b+1]]
+                            if any(set(poses[k]["pose_id"] for k in ids)&set(p["pose_ids"]) for p in partials if si<0 or p["standard_stroke_index"]<0):continue
                             score=((len(ids),-end,length,-si,-a) if mode=="grid"
                                    else (length,len(ids),-grid[last],-end,-si,-a))
                             if best is None or score>best[0]:
@@ -396,6 +409,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 cursor=next_cursor
             return partials,used_edges
         total_edges=sum(max(0,len(items)-1) for _,items,_,_ in tracks)
+        synthetic={}
         by_id={p["pose_id"]:p for p in source}
         def admissible(parts,metrics):
             if not parts or not metrics:return False
@@ -417,6 +431,15 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         partials,used_edges,baseline=[],set(),None
         def consider(parts,edges):
             nonlocal partials,used_edges,baseline
+            # Synthetic track fragments use their own local anchor indices;
+            # never overwrite the original catalogue or CAD guide IDs.
+            for p in parts:
+                si=p["standard_stroke_index"]
+                if si in synthetic:
+                    points,indexes=synthetic[si]
+                    a,b=sorted(indexes[k] for k in (p["pose_ids"][0],p["pose_ids"][-1]))
+                    p["connected_points"]=list(points[a:b+1])
+                    if p["reverse"]:p["connected_points"].reverse()
             metrics=_baseline_metrics(parts,geometry["strokes"],by_id,product,conveyor)
             if admissible(parts,metrics) and (baseline is None or quality(parts,edges,metrics)>quality(partials,used_edges,baseline)):
                 partials,used_edges,baseline=parts,edges,metrics
@@ -437,6 +460,41 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     rotation,poses,stop,corridor_mm=broad,fixed_first=fixed_first)
                 limited=limited or more
                 for candidate,edges in proposals:consider(candidate,edges)
+        # Recover previously unscheduled anchors across any selected CAD
+        # face in this group, including anchors on different original guides.
+        # Keep the old candidate unless unique anchor coverage improves.
+        cross_stats=None
+        if connection_context is not None and len({k for p in partials for k in p["pose_ids"]})<len(reachable):
+            from core.atx_group_connection import ConnectionSearch
+            from core.atx_side_connections import connected_tracks,make_connected_stroke
+            vertices,faces,labels,allowed,profile,spacing,tilt=connection_context
+            search=ConnectionSearch(vertices,faces,labels,allowed,set(patches),profile,spacing,tilt,stop)
+            paths,links,cross_limited=connected_tracks(poses,reachable,passed,lo,hi,rotation,search,stop)
+            limited=limited or cross_limited
+            cross_stats=dict(checked_connections=len(links),candidate_chains=len(paths))
+            for n,path in enumerate(paths):
+                stop()
+                points,indices=make_connected_stroke(path,links)
+                si=-1-n
+                items=[(i,dict(poses[i],standard_point_index=j)) for i,j in zip(path,indices)]
+                xyz=np.asarray([p["nozzle_mm"] for p in points],float)
+                arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
+                synthetic[si]=(points,{poses[i]["pose_id"]:j for i,j in zip(path,indices)})
+                tracks.append((si,items,xyz,arc))
+                prefixes[si]=vertical_segment_prefix(xyz@rotation.T)
+            if paths:
+                before=(partials,used_edges,baseline)
+                old_count=len({k for p in partials for k in p["pose_ids"]})
+                for mode in ("compact","compact_fast","calculated","grid"):
+                    consider(*schedule(mode))
+                # Greedy compact candidates are cheap; bounded baseline
+                # search adds a second ordering without changing other modes.
+                proposals,more=_baseline_search(tracks,grid,passed,occupied,lo,hi,conveyor,calculated,maximum,
+                    rotation,poses,stop,corridor_mm=max(corridor_mm, min(500.,(grid[hi]-grid[lo])*1000.)),fixed_first=fixed_first)
+                limited=limited or more
+                for candidate,edges in proposals:consider(candidate,edges)
+                if len({k for p in partials for k in p["pose_ids"]})<=old_count:
+                    partials,used_edges,baseline=before
         # Fill the actual available checked slot of each selected strip,
         # keeping the chosen starts and reserving the spray-off gap before
         # the next strip. No coating-speed floor or default cruise override.
@@ -479,8 +537,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         chosen={p["pose_id"] for p in selected}
         reachable={poses[idx]["pose_id"] for i in range(lo,hi+1) for idx in passed.get(i,())
                    if poses[idx]["group_id"]==gid}
-        dense_count=sum(abs(by_id[p["pose_ids"][-1]]["standard_point_index"]-
-                            by_id[p["pose_ids"][0]]["standard_point_index"])+1 for p in partials)
+        dense_count=sum(len(side_part_points(p,geometry["strokes"],by_id)[0]) for p in partials)
         ready.append(dict(group=gid,start_x_m=float(grid[lo]),end_x_m=float(grid[hi]),
             explicit_window=fixed_first,
             reachable_in_window_count=len(reachable),
@@ -492,7 +549,11 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 original_span_mm=original_baseline["span_mm"] if original_baseline else None),
             poses=selected,source_poses=source,total=len(source),covered_pose_ids=sorted(chosen),
             surface_methods={str(p):"side_surface" for p in patches},side_partials=partials,
-            uncovered_guide_edges=total_edges-len(used_edges),
+            cross_face_search=cross_stats,
+            # Original guide edge identity is no longer a coverage contract
+            # when the selected path has been rebuilt across faces.
+            uncovered_guide_edges=(0 if any("connected_points" in p for p in partials)
+                                   else max(0,total_edges-sum(si>=0 for si,_ in used_edges))),
             uncovered_pose_ids=[p["pose_id"] for p in source if p["pose_id"] not in chosen],
             uncovered_surface_ids=sorted(set(patches)-{p["surface_id"] for p in selected}),
             surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p and a["pose_id"] in chosen for a in source),

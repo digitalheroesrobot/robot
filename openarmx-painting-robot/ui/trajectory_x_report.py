@@ -14,7 +14,7 @@ from core.atx_group_availability import catalogue_filename,surfaces_without_spar
 
 
 class ATXPoseReport(QDialog):
-    def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None,availability=None, optimize_side=True, selected_windows=None, excluded_groups=()):
+    def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None,availability=None, optimize_side=True, selected_windows=None, excluded_groups=(), side_context=None):
         super().__init__(parent)
         self.result=result
         self.provisional=result.get("status")=="ATX_HOLE_IK_PROVISIONAL"
@@ -26,6 +26,7 @@ class ATXPoseReport(QDialog):
         from core.atx_side_surface import side_group_ids
         self._side_groups=side_group_ids(result)
         self._optimize_side=optimize_side
+        self._side_context=side_context
         self._excluded_groups=set(excluded_groups)
         self._selected_windows=read_selected_windows(result,selected_windows)
         self.routes=[r for r in self.routes if r["group"] not in self._excluded_groups]
@@ -281,7 +282,7 @@ class ATXPoseReport(QDialog):
     def _select_windows(self,windows):
         from core.atx_route_draft import select_sampled_groups
         selection=select_sampled_groups(self.result,availability=self._availability,
-            selected_windows=windows,optimize_side=self._optimize_side)
+            selected_windows=windows,optimize_side=self._optimize_side,side_context=self._side_context)
         return {key:[r for r in rows if r["group"] not in self._excluded_groups]
                 for key,rows in selection.items()}
 
@@ -357,6 +358,10 @@ class ATXPoseReport(QDialog):
                     f"{p['length_mm']:.1f} mm · {p['speed_mm_s']:.1f} mm/s · t={p.get('start_time_s',0.):.3f}–{p.get('end_time_s',0.):.3f}s"
                     for i,p in enumerate(route["side_partials"][:12]))+
                 ("\nAdditional strokes are shown in the color preview." if len(route["side_partials"])>12 else ""))
+        if route.get("cross_face_search") is not None:
+            stats=route["cross_face_search"]
+            self.route_info.setText(self.route_info.text()+f"\nCross-guide search: {stats['checked_connections']} valid CAD links; {stats['candidate_chains']} candidate vertical chains. "
+                "Remaining anchors lack a selected compatible connection/slot in this bounded search.")
         if baseline:
             original_span=baseline.get("original_span_mm")
             comparison=(f"(previous schedule {original_span:.1f} mm). "
@@ -397,23 +402,17 @@ class ATXPoseReport(QDialog):
         pts=preview_world_points([p["nozzle_mm"] for p in route["poses"]],matrix) if route["poses"] else np.empty((0,3))
         if route.get("side_partials"):
             colors=["#39b981","#ffca58","#63a9ff","#e994dc","#ff896b","#7dd3fc"]
-            from core.atx_side_surface import compensated_guide_points,virtual_aligned_points
+            from core.atx_side_surface import compensated_guide_points,virtual_aligned_points,side_part_points
             by_id={p["pose_id"]:p for p in route["poses"]}
             lines=[]
             for i,part in enumerate(route["side_partials"]):
                 color=colors[i%len(colors)]
-                guide=route["_standard_strokes"][part["standard_stroke_index"]]["points"]
-                a,b=sorted((by_id[part["pose_ids"][0]]["standard_point_index"],
-                            by_id[part["pose_ids"][-1]]["standard_point_index"]))
-                local=[p["nozzle"] for p in guide[a:b+1]]
-                if part["reverse"]:local.reverse()
+                local,anchor_indices=side_part_points(part,route["_standard_strokes"],by_id)
                 line=(compensated_guide_points(local,self.product,part["start_x_m"],
                        baseline["conveyor_mm_s"]/1000.,part["speed_mm_s"]) if compensated
                       else preview_world_points(local,matrix))
                 if virtual:
                     line=virtual_aligned_points(preview_world_points(local,matrix),baseline["world_x_m"])
-                anchor_indices=[(b-by_id[k]["standard_point_index"] if part["reverse"]
-                                 else by_id[k]["standard_point_index"]) for k in part["pose_ids"]]
                 self.route_plot.add_points(line[anchor_indices],color=color,point_size=8,render_points_as_spheres=True,render=False)
                 # Draw the actual dense guide in the chosen frame. No fake
                 # spray-on links or unvalidated transfers between strokes.

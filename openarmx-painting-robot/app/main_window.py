@@ -7023,8 +7023,16 @@ class MainWindow(QMainWindow):
             self._conveyor_native_progress.setWindowTitle("Optimize side surface — Robot 1")
             self._conveyor_native_progress.stage.setText("Connecting vertical strokes from existing ATX samples (no IK)…")
             self._conveyor_native_progress.show()
+            vertices,faces,_=handoff["preview"]
+            labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
+            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+            profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(profile,float(profile["standoff_mm"]))["included_angle_deg"])
+            side_context=(vertices.copy(),faces.copy(),labels,allowed,profile,
+                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
+            handoff["side_context"]=side_context
             worker=OperationWorker(prepare_side_optimization,handoff["catalogue"],handoff["availability"],
-                dict(handoff["selected_windows"]),self._conveyor_native_stop,
+                dict(handoff["selected_windows"]),self._conveyor_native_stop,side_context=side_context,
                 progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._conveyor_native_progress.update_progress)
             worker.succeeded.connect(self._side_optimization_completed)
@@ -7056,7 +7064,7 @@ class MainWindow(QMainWindow):
             excluded=set(map(int,catalogue["surface_groups"].values()))-side
             dialog=ATXPoseReport(vertices,faces,handoff["product"],camera,catalogue,self,
                 prepared=selection,availability=handoff["availability"],optimize_side=True,
-                selected_windows=handoff["selected_windows"],excluded_groups=excluded)
+                selected_windows=handoff["selected_windows"],excluded_groups=excluded,side_context=handoff.get("side_context"))
             dialog.setWindowTitle("Robot 1 — Optimize side surface (provisional)")
             dialog.exec()
             if dialog._window_dirty:

@@ -237,10 +237,11 @@ def retime_group_records(rows,speed,bounds):
     return out
 
 
-def select_sampled_groups(catalogue, *, availability=None, selected_windows=None, optimize_side=True, stop=lambda:None):
+def select_sampled_groups(catalogue, *, availability=None, selected_windows=None, optimize_side=True, stop=lambda:None, side_context=None):
     """Select the greatest common set of passed controls over adjacent X samples.
 
-    Pure catalogue arithmetic: no new IK, CAD generation or interpolation.
+    Regular modes use catalogue arithmetic only. The optional side context
+    enables CAD-checked cross-guide connections; no new IK is performed.
     UI scans defer side scheduling until the explicit optimization action.
     An isolated terminal station may retain controls for stationary AT2.
     It does not establish a moving availability window. Explicit selected
@@ -347,7 +348,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
                                         total=sum(a["surface_id"]==p for a in all_poses)) for p in patches]))
     if side_ids and optimize_side:
         side_ready,side_failed=select_side_groups(catalogue,side_ids,selected_windows,
-            reserved=[(r["start_x_m"],r["end_x_m"]) for r in ready],stop=stop)
+            reserved=[(r["start_x_m"],r["end_x_m"]) for r in ready],stop=stop,connection_context=side_context)
         ready.extend(side_ready);failed.extend(side_failed)
     geometry=catalogue.get("_standard_geometry")
     for route in ready:
@@ -655,8 +656,32 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             # disconnected spray-on path. Recover each exact checked guide.
             if not all(v=="side_surface" for v in route["surface_methods"].values()):
                 raise ValueError("Invalid side-surface route provenance.")
-            strokes=[]
+            strokes=[]; cross_search=None
             for part in side_parts:
+                if "connected_points" in part:
+                    if cross_search is None:
+                        cross_search=ConnectionSearch(vertices,faces,labels,allowed,
+                            {int(p) for p in route["surface_methods"]},profile,spacing,tilt,lambda:None)
+                    points=part["connected_points"]
+                    by_id={p["pose_id"]:p for p in route["source_poses"]}
+                    seen=[]
+                    for p in points:
+                        ids=p.get("atx_pose_ids",[])
+                        for i in ids:
+                            original=by_id.get(i)
+                            if (original is None or p["face"]!=original["face"] or p["surface_id"]!=original["surface_id"]
+                                    or exact_anchor(original,cross_search) is None or any(
+                                    not np.allclose(p[k],original[k],rtol=0,atol=1e-6)
+                                    for k in ("nozzle_mm","surface_mm","quat_xyzw"))):
+                                raise ValueError(f"Group {gid}: cross-face anchor changed.")
+                        seen.extend(ids)
+                        witness=cross_search.witness(p["nozzle_mm"],p["quat_xyzw"])
+                        if witness is None or np.linalg.norm(np.asarray(witness["surface_mm"])-p["surface_mm"])>1e-4:
+                            raise ValueError(f"Group {gid}: cross-face spray geometry no longer valid.")
+                    if seen!=part["pose_ids"] or any(cross_search.segment(a,b) is None for a,b in zip(points,points[1:])):
+                        raise ValueError(f"Group {gid}: cross-face connection changed or blocked.")
+                    strokes.append(dict(points=points,surface=points[0]["surface_id"],internal=False))
+                    continue
                 partial=dict(route,covered_pose_ids=part["pose_ids"])
                 recovered,_=standard_strokes_for_route(partial,vertices,faces,labels,allowed,profile,spacing,tilt)
                 if len(recovered)!=1 or recovered[0].get("internal"):
