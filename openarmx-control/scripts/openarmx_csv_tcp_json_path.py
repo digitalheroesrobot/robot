@@ -544,8 +544,9 @@ class OpenArmXCSVTcpJsonPath(Node):
                 )
             rclpy.spin_once(self, timeout_sec=0.05)
 
+        batch_started_at = time.monotonic()
         self.fk_request_pub.publish(request)
-        response_deadline = time.monotonic() + 30.0
+        response_deadline = batch_started_at + 30.0
         while rclpy.ok() and request_id not in self._fk_responses:
             if time.monotonic() >= response_deadline:
                 raise RuntimeError(
@@ -590,8 +591,10 @@ class OpenArmXCSVTcpJsonPath(Node):
             ) = map(float, row[3:])
             poses.append(pose)
 
+        elapsed_ms = (time.monotonic() - batch_started_at) * 1000.0
         self.get_logger().info(
-            f'{label}: KDL FK calculated {len(poses)} waypoints in one batch.'
+            f'{label}: KDL FK calculated {len(poses)} waypoints in one batch '
+            f'in {elapsed_ms:.2f} ms ({elapsed_ms / len(poses):.3f} ms/waypoint).'
         )
         return poses
 
