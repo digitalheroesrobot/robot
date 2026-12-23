@@ -121,7 +121,7 @@ class PaintingOrchestrator(QObject):
             return False
         self._pause_started_at = time.monotonic()
         self._pause_wait_started_at = self._pause_started_at
-        self._set_state("PAUSING", "PAUSE requested. Waiting for every active robot to confirm its stopped position.")
+        self._set_state("PAUSING", "PAUSE requested. Waiting for every active robot's MoveIt execution action to reach a terminal state.")
         for robot, current in self._current.items():
             if current is None:
                 continue
@@ -140,7 +140,7 @@ class PaintingOrchestrator(QObject):
         if self._pause_started_at is None:
             self._pause_started_at = time.monotonic()
         self._pause_wait_started_at = time.monotonic()
-        self._set_state("PAUSING", "Retrying PAUSE for robots without a confirmed standstill.")
+        self._set_state("PAUSING", "Retrying PAUSE for robots without a confirmed MoveIt terminal state.")
         for robot, current in self._current.items():
             if current is None or current["process"].poll() is not None:
                 continue
@@ -212,7 +212,7 @@ class PaintingOrchestrator(QObject):
             self._timer.stop()
             return
         if not pending:
-            self._set_state("PAUSED", "All active robots confirmed PAUSE. Queued tasks and integrated trajectories are preserved; RESUME continues from the nearest saved trajectory waypoint.")
+            self._set_state("PAUSED", "All active robots' MoveIt execution actions reached terminal states. Controller processes and queued tasks remain preserved; RESUME continues from the nearest saved trajectory waypoint.")
             self._timer.stop()
         elif (
             self._pause_wait_started_at is not None
@@ -221,7 +221,7 @@ class PaintingOrchestrator(QObject):
             self._set_state(
                 "PAUSE_FAILED",
                 f"PAUSE was not confirmed by robot(s) {tuple(pending)} within "
-                f"{self.PAUSE_TIMEOUT_SECONDS:.1f}s. Do not RESUME; verify physical robot standstill.",
+                f"{self.PAUSE_TIMEOUT_SECONDS:.1f}s. Do not RESUME; verify the MoveIt stop request and physical robot state.",
             )
             self._timer.stop()
 
