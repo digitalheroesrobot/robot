@@ -25,6 +25,9 @@ class PaintingOrchestrator(QObject):
     """Schedule painting tasks and coordinate PAUSE/RESUME and HOME RESET."""
 
     state_changed = Signal(str, str)
+    metrics_changed = Signal(object)
+    painting_activity_changed = Signal(int, bool)
+    REQUIRED_PAINT_ROBOTS = (1, 2, 3)
     WORKSPACE = Path.home() / "openarmx_ws"
     SCRIPTS_DIR = WORKSPACE / "openarmx-control" / "scripts"
     SETUP_FILE = WORKSPACE / "install" / "setup.bash"
@@ -40,6 +43,9 @@ class PaintingOrchestrator(QObject):
         self._sequence = 0
         self._seen_objects = set()
         self._objects = {}
+        self._entry_crossing_count = 0
+        self._fully_painted_count = 0
+        self._fully_painted_objects = set()
         self._queues = {robot: deque() for robot in ACTIVE_ROBOTS}
         self._current = {robot: None for robot in ACTIVE_ROBOTS}
         self._reset_processes = {}
@@ -95,7 +101,11 @@ class PaintingOrchestrator(QObject):
         self._armed = True
         self._seen_objects.clear()
         self._objects.clear()
+        self._entry_crossing_count = 0
+        self._fully_painted_count = 0
+        self._fully_painted_objects.clear()
         self._sequence = 0
+        self._emit_metrics(None)
         self._stop_unverified_robots.clear()
         self._timer.start()
         self._set_state(
@@ -125,6 +135,9 @@ class PaintingOrchestrator(QObject):
         for robot, current in self._current.items():
             if current is None:
                 continue
+            if current.get("speed_active"):
+                current["speed_active"] = False
+                self.painting_activity_changed.emit(robot, False)
             try:
                 current["pause_file"].write_text("PAUSE\n", encoding="utf-8")
                 self._write_log("ROBOT_PAUSE_REQUESTED", f"robot={robot} pid={current['process'].pid}")
@@ -200,6 +213,7 @@ class PaintingOrchestrator(QObject):
                     if not current.get("log_closed"):
                         current["log"].close()
                         current["log_closed"] = True
+                    self._record_task_completion(current["task"], robot)
                     self._cleanup_task_files(current)
                     self._current[robot] = None
                 else:
@@ -355,6 +369,13 @@ class PaintingOrchestrator(QObject):
         if object_id in self._seen_objects:
             return
         self._seen_objects.add(object_id)
+        self._entry_crossing_count += 1
+        speed_mm_s = (
+            math.sqrt(sum(value * value for value in velocity)) * 1000.0
+            if velocity_valid and all(math.isfinite(value) for value in velocity)
+            else None
+        )
+        self._emit_metrics(speed_mm_s)
         if (
             not velocity_valid or not all(math.isfinite(value) for value in velocity)
             or not math.isfinite(entry_x) or not math.isfinite(entry_time)
@@ -376,6 +397,7 @@ class PaintingOrchestrator(QObject):
             "velocity": velocity,
             "entry_x": entry_x,
             "entry_timestamp": entry_time,
+            "completed_robots": set(),
         }
         self._objects[object_id] = captured
         self._write_log(
@@ -407,6 +429,40 @@ class PaintingOrchestrator(QObject):
                 f"arrival_in={arrival_time-entry_time:.3f}s",
             )
             self._start_next(robot)
+
+    def _emit_metrics(self, object_speed_mm_s=None):
+        self.metrics_changed.emit({
+            "object_speed_mm_s": object_speed_mm_s,
+            "entry_count": self._entry_crossing_count,
+            "fully_painted_count": self._fully_painted_count,
+        })
+
+    def _record_task_completion(self, task, robot):
+        object_id = task["object_id"]
+        captured = self._objects.get(object_id)
+        if captured is None:
+            self._write_log(
+                "COMPLETION_WITHOUT_OBJECT_RECORD",
+                f"object_id={object_id} robot={robot}; object was not eligible for completion count",
+            )
+            return
+        completed = captured.setdefault("completed_robots", set())
+        completed.add(int(robot))
+        self._write_log(
+            "OBJECT_ROBOT_PAINT_COMPLETED",
+            f"object_id={object_id} robot={robot} completed={tuple(sorted(completed))}",
+        )
+        if (
+            object_id not in self._fully_painted_objects
+            and set(self.REQUIRED_PAINT_ROBOTS).issubset(completed)
+        ):
+            self._fully_painted_objects.add(object_id)
+            self._fully_painted_count += 1
+            self._write_log(
+                "OBJECT_FULLY_PAINTED",
+                f"object_id={object_id} completed_robots={tuple(sorted(completed))}",
+            )
+            self._emit_metrics(None)
 
     def _start_next(self, robot):
         if self._state != "RUNNING" or self._current[robot] is not None or not self._queues[robot]:
@@ -476,6 +532,7 @@ class PaintingOrchestrator(QObject):
 
         self._current[robot] = {
             "task": task, "process": process, "log": log,
+            "speed_active": False,
             "ready_file": ready_file, "trigger_file": trigger_file,
             "stop_ack_file": stop_ack_file, "stop_failed_file": stop_failed_file,
             "stop_retry_file": stop_retry_file,
@@ -628,6 +685,10 @@ class PaintingOrchestrator(QObject):
             self._armed = False
             self._product = None
             self._sequence = 0
+            self._entry_crossing_count = 0
+            self._fully_painted_count = 0
+            self._fully_painted_objects.clear()
+            self._emit_metrics(None)
             self._pause_started_at = None
             self._pause_wait_started_at = None
             self._current = {robot: None for robot in ACTIVE_ROBOTS}
@@ -662,8 +723,16 @@ class PaintingOrchestrator(QObject):
                 self._start_next(robot)
                 continue
             process = current["process"]
+            phase = self._read_marker(current["phase_file"])
+            painting_active = phase in ("PAINT_EXECUTING", "RESUME_EXECUTING")
+            if current.get("speed_active") != painting_active:
+                current["speed_active"] = painting_active
+                self.painting_activity_changed.emit(robot, painting_active)
             return_code = process.poll()
             if return_code is not None:
+                if current.get("speed_active"):
+                    current["speed_active"] = False
+                    self.painting_activity_changed.emit(robot, False)
                 phase = self._read_marker(current["phase_file"])
                 if return_code != 0 and phase in (
                     "PAUSE_FAILED", "RESUME_FAILED", "RESUME_EXECUTING", "PAUSED"
@@ -684,6 +753,8 @@ class PaintingOrchestrator(QObject):
                     current["log_closed"] = True
                 task = current["task"]
                 event = "ROBOT_TASK_COMPLETED" if return_code == 0 else "ROBOT_TASK_FAILED"
+                if return_code == 0:
+                    self._record_task_completion(task, robot)
                 self._write_log(
                     event, f"object_id={task['object_id']} robot={robot} "
                     f"return_code={return_code} log={current['log_path']}",
