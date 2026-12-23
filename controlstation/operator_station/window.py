@@ -216,9 +216,22 @@ class OperatorHMI(QMainWindow):
             "ADMIN": '<path d="M48 9 76 20v22c0 19-12 31-28 40C32 73 20 61 20 42V20L48 9Z"/><path d="m35 47 9 9 19-21"/><path d="M48 9v12" opacity=".65"/>',
             "GUIDE": '<path d="M48 23c-10-9-22-10-34-7v55c13-3 25-2 34 7 9-9 21-10 34-7V16c-12-3-24-2-34 7Z"/><path d="M48 23v55M24 32c7-1 13 0 18 4M24 45c7-1 13 0 18 4M72 32c-7-1-13 0-18 4M72 45c-7-1-13 0-18 4"/>',
         }
-        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
-               '<g fill="none" stroke="#8EAAC2" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">'
-               + icons.get(name, icons["GUIDE"]) + '</g></svg>')
+        icon_colors = {
+            "REAL": "#55E6D2",
+            "SIMULATION": "#42C7F5",
+            "ANALYSIS": "#A58BFF",
+            "ADMIN": "#F0B45B",
+            "GUIDE": "#83B9D2",
+        }
+        color = icon_colors.get(name, "#55E6D2")
+        artwork = icons.get(name, icons["GUIDE"])
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
+            f'<g fill="none" stroke="{color}" stroke-width="9" stroke-linecap="round" '
+            f'stroke-linejoin="round" opacity="0.22">{artwork}</g>'
+            f'<g fill="none" stroke="{color}" stroke-width="3.5" stroke-linecap="round" '
+            f'stroke-linejoin="round">{artwork}</g></svg>'
+        )
         pixmap = QPixmap(96, 96)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
@@ -377,7 +390,7 @@ class OperatorHMI(QMainWindow):
         data_rows.setContentsMargins(0, 5, 4, 5)
         data_rows.setSpacing(8)
         self.metric_labels = {}
-        time_tile, time_digits = self._create_numeric_metric_tile("OPERATING TIME", 8, "000:00:00")
+        time_tile, time_digits = self._create_numeric_metric_tile("OPERATING TIME", 9, "000:00:00")
         self.metric_labels["time"] = time_digits
         data_rows.addWidget(time_tile)
 
@@ -519,6 +532,11 @@ class OperatorHMI(QMainWindow):
         separator = QLabel("/")
         separator.setObjectName("MetricSeparator")
         separator.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        separator.setFixedWidth(28)
+        separator.setStyleSheet(
+            "color:#83E9F4;font-size:23px;font-weight:800;"
+            "background:transparent;padding-bottom:3px;"
+        )
         values.addWidget(entry, 1)
         values.addWidget(separator, 0)
         values.addWidget(painted, 1)
