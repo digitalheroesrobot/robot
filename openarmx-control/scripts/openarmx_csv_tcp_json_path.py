@@ -154,6 +154,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         self._planned_group_waypoints = OrderedDict()
         self._planned_group_trajectories = OrderedDict()
         self._planned_transitions = []
+        self._remaining_point_metadata = []
         self.verify_position_tolerance = float(verify_position_tolerance_mm) / 1000.0
         self.verify_orientation_tolerance = math.radians(float(verify_orientation_tolerance_degrees))
         self._joint_velocity_limits = None
@@ -897,26 +898,33 @@ class OpenArmXCSVTcpJsonPath(Node):
     def _combine_remaining_trajectory(self,group_trajectories,transitions):
         combined=RobotTrajectory()
         combined.joint_trajectory.joint_names=list(self.expected_joint_names)
+        self._remaining_point_metadata = []
         elapsed=0.0
         group_items=list(group_trajectories.items())
         for index,(group_id,group_trajectory) in enumerate(group_items):
             points=group_trajectory.joint_trajectory.points
             if not points: raise RuntimeError(f'Group {group_id}: empty JSON trajectory.')
             if index==0:
-                for source in points:
+                for local_index,source in enumerate(points):
                     point=copy.deepcopy(source)
                     local=point.time_from_start.sec+point.time_from_start.nanosec*1e-9
                     self._set_point_time(point,elapsed+local)
                     combined.joint_trajectory.points.append(point)
+                    self._remaining_point_metadata.append({
+                        'kind':'group','group_id':group_id,'local_index':local_index,
+                    })
             else:
                 current=combined.joint_trajectory.points[-1].positions
                 if max(abs(float(current[j])-float(points[0].positions[j])) for j in range(7))>0.005:
                     raise RuntimeError(f'Group {group_id}: start joints do not match previous transition endpoint.')
-                for source in points[1:]:
+                for local_index,source in enumerate(points[1:],start=1):
                     point=copy.deepcopy(source)
                     local=point.time_from_start.sec+point.time_from_start.nanosec*1e-9
                     self._set_point_time(point,elapsed+local)
                     combined.joint_trajectory.points.append(point)
+                    self._remaining_point_metadata.append({
+                        'kind':'group','group_id':group_id,'local_index':local_index,
+                    })
             elapsed+=self._trajectory_duration(group_trajectory)
             if index<len(group_items)-1:
                 transition=transitions[index]['trajectory']
@@ -924,11 +932,15 @@ class OpenArmXCSVTcpJsonPath(Node):
                 current=combined.joint_trajectory.points[-1].positions
                 if max(abs(float(current[j])-float(tpoints[0].positions[j])) for j in range(7))>0.005:
                     raise RuntimeError(f'Transition {group_id}: start joints do not match JSON group endpoint.')
-                for source in tpoints[1:]:
+                for local_index,source in enumerate(tpoints[1:],start=1):
                     point=copy.deepcopy(source)
                     local=point.time_from_start.sec+point.time_from_start.nanosec*1e-9
                     self._set_point_time(point,elapsed+local)
                     combined.joint_trajectory.points.append(point)
+                    self._remaining_point_metadata.append({
+                        'kind':'transition','from_group':group_id,
+                        'to_group':transitions[index]['to_group'],'local_index':local_index,
+                    })
                 elapsed+=self._trajectory_duration(transition)
         if len(combined.joint_trajectory.points)<2:
             raise RuntimeError('Remaining trajectory has fewer than two points.')
@@ -1230,6 +1242,94 @@ class OpenArmXCSVTcpJsonPath(Node):
             time.sleep(0.05)
         return False
 
+    def _get_measured_joint_velocities(self):
+        message = self._joint_state
+        received_at = self._joint_state_received_at
+        if message is None or received_at is None or time.monotonic() - received_at > 0.5:
+            return None
+        if len(message.velocity) != len(message.name):
+            return None
+        velocities = dict(zip(message.name, message.velocity))
+        if any(name not in velocities for name in self.expected_joint_names):
+            return None
+        values = [float(velocities[name]) for name in self.expected_joint_names]
+        if not all(math.isfinite(value) for value in values):
+            return None
+        return values
+
+    @staticmethod
+    def _quintic_boundary_state(p0, v0, a0, p1, v1, a1, duration, elapsed):
+        c0, c1, c2 = p0, v0, 0.5 * a0
+        t = duration
+        dp = p1 - (c0 + c1*t + c2*t*t)
+        dv = v1 - (c1 + 2.0*c2*t)
+        da = a1 - 2.0*c2
+        c3 = 10.0*dp/(t**3) - 4.0*dv/(t**2) + 0.5*da/t
+        c4 = -15.0*dp/(t**4) + 7.0*dv/(t**3) - da/(t**2)
+        c5 = 6.0*dp/(t**5) - 3.0*dv/(t**4) + 0.5*da/(t**3)
+        x = elapsed
+        return (
+            c0+c1*x+c2*x*x+c3*x**3+c4*x**4+c5*x**5,
+            c1+2*c2*x+3*c3*x*x+4*c4*x**3+5*c5*x**4,
+            2*c2+6*c3*x+12*c4*x*x+20*c5*x**3,
+        )
+
+    def _build_resume_connection(self, actual, actual_velocity, target, label, group_info):
+        self._load_joint_velocity_limits()
+        target_positions = [float(value) for value in target.positions]
+        target_velocities = list(map(float, target.velocities)) if len(target.velocities) == 7 else [0.0]*7
+        target_accelerations = list(map(float, target.accelerations)) if len(target.accelerations) == 7 else [0.0]*7
+        start_accelerations = [0.0]*7
+        velocity_limits = [self._joint_velocity_limits[n]*self.velocity_scale for n in self.expected_joint_names]
+        acceleration_limits = [self.joint_acceleration_limits[n]*self.acceleration_scale for n in self.expected_joint_names]
+        duration = max(0.10, max(
+            abs(target_positions[j]-actual[j])/max(velocity_limits[j]*0.20,1e-4)
+            for j in range(7)
+        ))
+        for _attempt in range(80):
+            valid = True
+            for sample in range(41):
+                elapsed = duration*sample/40.0
+                for j in range(7):
+                    _p,v,a = self._quintic_boundary_state(
+                        actual[j],actual_velocity[j],start_accelerations[j],
+                        target_positions[j],target_velocities[j],target_accelerations[j],
+                        duration,elapsed
+                    )
+                    if abs(v)>velocity_limits[j]*0.98 or abs(a)>acceleration_limits[j]*0.98:
+                        valid=False
+                        break
+                if not valid:
+                    break
+            if valid:
+                break
+            duration *= 1.20
+        else:
+            raise RuntimeError(f'{label}: no smooth resume connection satisfies joint limits.')
+
+        connection=[]
+        sample_count=20
+        for sample in range(sample_count+1):
+            elapsed=duration*sample/sample_count
+            states=[
+                self._quintic_boundary_state(
+                    actual[j],actual_velocity[j],start_accelerations[j],
+                    target_positions[j],target_velocities[j],target_accelerations[j],
+                    duration,elapsed
+                ) for j in range(7)
+            ]
+            point=JointTrajectoryPoint()
+            point.positions=[state[0] for state in states]
+            point.velocities=[state[1] for state in states]
+            point.accelerations=[state[2] for state in states]
+            self._set_point_time(point,elapsed)
+            connection.append(point)
+        self.get_logger().info(
+            f'RESUME_CONNECTION_READY: {group_info}; duration={duration:.4f}s; '
+            'selected waypoint velocity/acceleration preserved.'
+        )
+        return connection,duration
+
     def _resume_remaining_trajectory(self, trajectory, label):
         if not self._wait_for_resume(label):
             return False
@@ -1261,14 +1361,28 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
         nearest = points[nearest_index]
         absolute_waypoint_index = self._resume_waypoint_offset + nearest_index
+        metadata = self._remaining_point_metadata[nearest_index] if nearest_index < len(self._remaining_point_metadata) else {}
+        if metadata.get('kind') == 'group':
+            group_id = metadata.get('group_id', 'unknown')
+            group_data = self._planned_group_waypoints.get(group_id, {})
+            group_info = (
+                f'JSON group {group_id}, local waypoint {metadata.get("local_index")}, '
+                f'requested TCP speed={group_data.get("velocity", 0.0):.5f} m/s'
+            )
+        elif metadata.get('kind') == 'transition':
+            group_info = f'group transition {metadata.get("from_group")} -> {metadata.get("to_group")}'
+        else:
+            group_info = 'trajectory segment metadata unavailable'
+        self.get_logger().info(
+            f'RESUME_TARGET_SEGMENT: integrated waypoint={absolute_waypoint_index}; {group_info}.'
+        )
         for joint_index, joint_name in enumerate(self.expected_joint_names):
             trajectory_position = float(nearest.positions[joint_index])
             error = abs(actual[joint_index] - trajectory_position)
             if error > 0.01:
                 self.get_logger().warning(
                     f'RESUME waypoint deviation at waypoint {absolute_waypoint_index}: {joint_name}: '
-                    f'actual={actual[joint_index]:.6f}, '
-                    f'trajectory={trajectory_position:.6f}, '
+                    f'actual={actual[joint_index]:.6f}, trajectory={trajectory_position:.6f}, '
                     f'error={error:.6f} rad, limit=0.010000 rad. '
                     'Continuing from the nearest trajectory waypoint.'
                 )
@@ -1283,21 +1397,26 @@ class OpenArmXCSVTcpJsonPath(Node):
             )
             return True
 
+        actual_velocity = self._get_measured_joint_velocities()
+        if actual_velocity is None:
+            actual_velocity = [0.0] * 7
+            self.get_logger().warning(
+                'RESUME: fresh /joint_states velocity data unavailable; using zero start velocity.'
+            )
+        connection_points, connection_duration = self._build_resume_connection(
+            actual, actual_velocity, nearest, label, group_info
+        )
+
         remaining = RobotTrajectory()
         remaining.joint_trajectory.joint_names = list(names)
-        remaining.joint_trajectory.header = copy.deepcopy(
-            trajectory.joint_trajectory.header
-        )
-        remaining.joint_trajectory.points = copy.deepcopy(points[nearest_index:])
-        first_time = (
-            remaining.joint_trajectory.points[0].time_from_start.sec
-            + remaining.joint_trajectory.points[0].time_from_start.nanosec * 1e-9
-        )
-        for point in remaining.joint_trajectory.points:
-            point_time = (
-                point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
-            )
-            self._set_point_time(point, max(0.0, point_time - first_time))
+        remaining.joint_trajectory.header = copy.deepcopy(trajectory.joint_trajectory.header)
+        remaining.joint_trajectory.points = copy.deepcopy(connection_points)
+        nearest_time = nearest.time_from_start.sec + nearest.time_from_start.nanosec * 1e-9
+        for source in points[nearest_index + 1:]:
+            point = copy.deepcopy(source)
+            source_time = source.time_from_start.sec + source.time_from_start.nanosec * 1e-9
+            self._set_point_time(point, connection_duration + source_time - nearest_time)
+            remaining.joint_trajectory.points.append(point)
 
         self.get_logger().info(
             f'RESUME continues integrated trajectory from waypoint '
