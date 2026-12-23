@@ -141,6 +141,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             if not os.path.isfile(self.product_collision_mesh):
                 raise FileNotFoundError(f'Product collision mesh not found: {self.product_collision_mesh}')
         self._product_collision_mesh_message = None
+        self._product_collision_registered = False
         # Legacy GUI constructor arguments remain accepted for call compatibility.
         if not collision_checking:
             raise ValueError(
@@ -926,6 +927,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         collision_object.id = 'pump_collision'
         collision_object.operation = CollisionObject.REMOVE
         self._call_scene_update(collision_object)
+        self._product_collision_registered = False
 
     def _load_dynamic_product_collision_mesh(self):
         if self._product_collision_mesh_message is not None:
@@ -985,7 +987,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         collision_object.header.frame_id = 'world'
         collision_object.header.stamp = self.get_clock().now().to_msg()
         collision_object.id = 'pump_collision'
-        collision_object.meshes.append(copy.deepcopy(mesh_message))
         pose = Pose()
         pose.position.x, pose.position.y, pose.position.z = position
         (
@@ -993,8 +994,13 @@ class OpenArmXCSVTcpJsonPath(Node):
             pose.orientation.z, pose.orientation.w,
         ) = quaternion
         collision_object.mesh_poses.append(pose)
-        collision_object.operation = CollisionObject.ADD
+        if self._product_collision_registered:
+            collision_object.operation = CollisionObject.MOVE
+        else:
+            collision_object.meshes.append(copy.deepcopy(mesh_message))
+            collision_object.operation = CollisionObject.ADD
         self._call_scene_update(collision_object)
+        self._product_collision_registered = True
         return position
 
     @staticmethod
