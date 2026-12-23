@@ -47,6 +47,7 @@ class PaintingOrchestrator(QObject):
         self._stop_unverified_robots = []
         self._stop_started_at = None
         self._pause_started_at = None
+        self._pause_wait_started_at = None
         self._timer = QTimer(self)
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._poll)
@@ -119,6 +120,7 @@ class PaintingOrchestrator(QObject):
             self.state_changed.emit("FAILED", f"PAUSE is unavailable while state is {self._state}.")
             return False
         self._pause_started_at = time.monotonic()
+        self._pause_wait_started_at = self._pause_started_at
         self._set_state("PAUSING", "PAUSE requested. Waiting for every active robot to confirm its stopped position.")
         for robot, current in self._current.items():
             if current is None:
@@ -135,7 +137,9 @@ class PaintingOrchestrator(QObject):
     def retry_pause(self):
         if self._state != "PAUSE_FAILED":
             return False
-        self._pause_started_at = time.monotonic()
+        if self._pause_started_at is None:
+            self._pause_started_at = time.monotonic()
+        self._pause_wait_started_at = time.monotonic()
         self._set_state("PAUSING", "Retrying PAUSE for robots without a confirmed standstill.")
         for robot, current in self._current.items():
             if current is None or current["process"].poll() is not None:
@@ -170,6 +174,7 @@ class PaintingOrchestrator(QObject):
             for task in queue:
                 task["arrival_time"] += paused_for
         self._pause_started_at = None
+        self._pause_wait_started_at = None
         self._armed = True
         self._set_state("RUNNING", f"RESUME requested. Continuing saved trajectory positions; paused for {paused_for:.2f}s.")
         self._timer.start()
@@ -208,8 +213,8 @@ class PaintingOrchestrator(QObject):
             self._set_state("PAUSED", "All active robots confirmed PAUSE. Queued tasks and integrated trajectories are preserved; RESUME continues from the nearest saved trajectory waypoint.")
             self._timer.stop()
         elif (
-            self._pause_started_at is not None
-            and time.monotonic() - self._pause_started_at >= self.PAUSE_TIMEOUT_SECONDS
+            self._pause_wait_started_at is not None
+            and time.monotonic() - self._pause_wait_started_at >= self.PAUSE_TIMEOUT_SECONDS
         ):
             self._set_state(
                 "PAUSE_FAILED",
@@ -618,6 +623,7 @@ class PaintingOrchestrator(QObject):
             self._product = None
             self._sequence = 0
             self._pause_started_at = None
+            self._pause_wait_started_at = None
             self._current = {robot: None for robot in ACTIVE_ROBOTS}
             self._seen_objects.clear()
             self._objects.clear()
