@@ -2235,7 +2235,7 @@ class MainWindow(QMainWindow):
         self.finish_spray_path_button = QPushButton("FINISH SPRAY PATH")
         self.finish_spray_path_button.setObjectName("PrimaryButton")
         self.finish_spray_path_button.setToolTip(
-            "Stop recording the current spray strokes and generate the finalized spray route."
+            "Finalize the spray route after loading or analysing ATX."
         )
         self.finish_spray_path_button.clicked.connect(
             self._finish_interactive_spray_path
@@ -3209,6 +3209,7 @@ class MainWindow(QMainWindow):
 
     def _reset_downstream_results(self):
         self._manual_atx_mesh=None
+        self._atx_handoff=None
         self._clear_conveyor_overlay()
         self._conveyor_export_requested = False
         self._conveyor_export_state = None
@@ -3883,18 +3884,11 @@ class MainWindow(QMainWindow):
             if isinstance(item, dict) and not item.get("_stroke_break", False)
         ]
         has_uncommitted_group = bool(current_control_points)
-        route_has_unfinished_samples = any(
-            values is not None and len(values) > 0
-            for values in (
-                getattr(self.viewer, "_interactive_spray_records", None),
-                getattr(self.viewer, "_interactive_pending_spray_strokes", None),
-            )
-        )
         atx_pending=bool(self._pending_atx_routes())
         can_generate_route = (
-            route_page
-            and recording and route_has_unfinished_samples and not atx_pending
+            route_page and self._atx_finish_available()
             and not has_uncommitted_group
+            and not getattr(self,"_finishing_spray_route",False)
         )
         self.save_spray_group_button.setVisible(route_page and (recording or atx_pending))
         pending_groups = len(
@@ -6780,12 +6774,19 @@ class MainWindow(QMainWindow):
                 dialog=ATXPoseReport(vertices,faces,product,camera,result,self,prepared=selection,
                                      availability=availability)
                 dialog.exec()
+                # Closing an unchecked X edit cannot silently restore the
+                # previous recommended range through the main Finish button.
+                if dialog._window_dirty:
+                    self._atx_handoff=None
+                    self._refresh_workflow_ui()
+                    self.status_bar.showMessage("ATX X area was not confirmed. Run or load ATX again.",15000)
+                    return
                 # Both live analysis and loaded JSON use the same selected
                 # interval and common-pose subset, not the original ranking.
                 self._atx_handoff["routes"]=list(dialog.routes)
                 self._atx_handoff["failures"]=list(dialog.failed_groups)
                 if dialog.selected_routes:
-                    self._commit_atx_handoff(dialog.selected_routes,finish=True,confirmed=True)
+                    self._commit_atx_handoff(dialog.selected_routes,confirmed=True)
                 self._refresh_workflow_ui()
                 return
             from ui.conveyor_native_dialog import ConveyorNativeReport
@@ -6863,6 +6864,19 @@ class MainWindow(QMainWindow):
             return []
         return handoff["routes"]
 
+    def _atx_applied_for_finish(self):
+        handoff=getattr(self,"_atx_handoff",None)
+        return bool(handoff and handoff["mesh"] is self.current_mesh
+                    and self.selected_robot=="robot1" and self.active_stage==STAGE_SPRAY_TRAJECTORY
+                    and handoff.get("applied") and self.viewer._interactive_spray_active
+                    and any("_atx_target_speed_mm_s" in row
+                            for row in getattr(self.viewer,"_interactive_spray_records",[])))
+
+    def _atx_finish_available(self):
+        # A selected, not-yet-applied catalogue or an already applied ATX
+        # group can finish. Ordinary raw controls alone cannot.
+        return bool(self._pending_atx_routes() or self._atx_applied_for_finish())
+
     def _commit_atx_handoff(self,routes=None,*,finish=False,confirmed=False):
         """The report and normal main-window group buttons share one handoff."""
         pending=self._pending_atx_routes()
@@ -6896,12 +6910,9 @@ class MainWindow(QMainWindow):
             self._save_atx_groups(routes,handoff["product"],signature)
             saved={r["group"] for r in routes}
             handoff["routes"]=[r for r in pending if r["group"] not in saved]
+            handoff["applied"]=True
+            # Leave the route editable until the explicit Finish action.
             self._refresh_workflow_ui()
-            # ATX already materialized and CAD-checked its selected groups.
-            # Finalize the viewer immediately only if no unrelated raw manual
-            # group remains queued; never silently consume another drawing.
-            if not getattr(self.viewer,"_interactive_pending_spray_strokes",[]):
-                self._finish_interactive_spray_path(from_atx=True)
             return True
         except Exception as exc:
             QMessageBox.warning(self,"Save ATX group",str(exc))
@@ -8167,13 +8178,10 @@ class MainWindow(QMainWindow):
                 preferred_speed=float(self.robot_settings["painting_speed_mm_s"]))
         return records,hole_checks
 
-    def _finish_interactive_spray_path(self, *,from_atx=False):
-        """Finalize explicitly saved manual groups or an applied ATX route."""
+    def _finish_interactive_spray_path(self):
+        """Finalize only after ATX is available for the current product."""
         if self._operation_running or getattr(self,"_finishing_spray_route",False):return
-        # A pending ATX result is applied through its dedicated handoff. The
-        # generic Finish button must never substitute recommended X areas.
-        if self._pending_atx_routes() and not from_atx:return
-        if not self.viewer._interactive_spray_active:return
+        if not self._atx_finish_available():return
         uncommitted = [
             item for item in (
                 getattr(self.viewer, "_interactive_spray_stroke_input_poses", []) or []
@@ -8186,6 +8194,17 @@ class MainWindow(QMainWindow):
                 "Unsaved Spray Group",
                 "Save the current control points with GROUP SAVE before finishing the route.",
             )
+            return
+
+        # On closing the report without Apply, consume the selected ATX
+        # routes. If the operator applied a subset, finish that subset only.
+        if not self._atx_applied_for_finish():
+            if not self._commit_atx_handoff(finish=True):
+                return
+        if not self.viewer._interactive_spray_active:return
+        if getattr(self.viewer,"_interactive_pending_spray_strokes",[]):
+            QMessageBox.warning(self,"ATX required",
+                "Some drawn groups have not been applied through ATX. Analyse and apply them before finishing.")
             return
 
         # Give Qt a chance to paint the loading state before route optimization.
@@ -8218,7 +8237,7 @@ class MainWindow(QMainWindow):
             self._finishing_spray_route=False
             self.route_generation_progress.hide()
             QApplication.restoreOverrideCursor()
-            self.finish_spray_path_button.setEnabled(bool(self.viewer._interactive_spray_active))
+            self._refresh_workflow_ui()
         if error is not None:
             self._refresh_workflow_ui()
             QMessageBox.critical(self,"Spray Route Generation Error",error)

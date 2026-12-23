@@ -91,13 +91,56 @@ class FinishPerformanceTests(unittest.TestCase):
             self.assertEqual(a["height"],b["height"])
             self.assertEqual(a["radius"],b["radius"])
 
-    def test_pending_atx_blocks_ordinary_finish(self):
+    def test_finish_requires_atx_and_rejects_stale_mesh(self):
+        main=VIEWER.parents[1]/"app/main_window.py"
+        stage=3
+        mesh=object()
+        viewer=SimpleNamespace(_interactive_spray_active=True,
+            _interactive_spray_records=[{"nozzle_point_product":[0,0,0]}])
+        window=SimpleNamespace(_operation_running=False,viewer=viewer,
+            current_mesh=mesh,selected_robot="robot1",active_stage=stage)
+        for name in ("_pending_atx_routes","_atx_applied_for_finish","_atx_finish_available"):
+            fn=method(name,path=main,STAGE_SPRAY_TRAJECTORY=stage)
+            setattr(window,name,fn.__get__(window))
+        finish=method("_finish_interactive_spray_path",path=main)
+        self.assertFalse(window._atx_finish_available())
+        self.assertIsNone(finish(window))  # No ATX: must not access widgets.
+        window._atx_handoff=dict(mesh=mesh,routes=[{"group":1}])
+        viewer._interactive_spray_active=False
+        self.assertTrue(window._atx_finish_available()) # Auto or loaded ATX
+        window.current_mesh=object()
+        self.assertFalse(window._atx_finish_available())
+        window.current_mesh=mesh
+        window._atx_handoff.update(routes=[],applied=True)
+        viewer._interactive_spray_active=True
+        self.assertFalse(window._atx_finish_available()) # No applied ATX records
+        viewer._interactive_spray_records=[{"_atx_target_speed_mm_s":50.}]
+        self.assertTrue(window._atx_finish_available())
+        viewer._interactive_spray_active=False
+        self.assertFalse(window._atx_finish_available()) # Already finalized
+
+    def test_finish_applies_pending_atx_and_never_falls_back_on_failure(self):
         main=VIEWER.parents[1]/"app/main_window.py"
         finish=method("_finish_interactive_spray_path",path=main)
-        viewer=SimpleNamespace(_interactive_spray_active=True)
+        calls=[]
+        window=SimpleNamespace(_operation_running=False,viewer=SimpleNamespace(),
+            _atx_finish_available=lambda:True,_atx_applied_for_finish=lambda:False,
+            _commit_atx_handoff=lambda **kw:calls.append(kw) or False)
+        self.assertIsNone(finish(window))
+        self.assertEqual(calls,[{"finish":True}])
+
+    def test_finish_refuses_unanalysed_pending_manual_group(self):
+        main=VIEWER.parents[1]/"app/main_window.py"
+        warnings=[]
+        finish=method("_finish_interactive_spray_path",path=main,
+            QMessageBox=SimpleNamespace(warning=lambda *args:warnings.append(args)))
+        viewer=SimpleNamespace(_interactive_spray_active=True,
+            _interactive_pending_spray_strokes=[[{"control":1}]])
         window=SimpleNamespace(_operation_running=False,viewer=viewer,
-                               _pending_atx_routes=lambda:[{"group":1}])
-        self.assertIsNone(finish(window))  # Must return before accessing any widgets.
+            _atx_finish_available=lambda:True,_atx_applied_for_finish=lambda:True)
+        self.assertIsNone(finish(window))
+        self.assertEqual(len(warnings),1)
+        self.assertEqual(warnings[0][1],"ATX required")
 
     def test_route_preview_uses_saved_cruise(self):
         metrics=method("_build_interactive_route_metrics")
