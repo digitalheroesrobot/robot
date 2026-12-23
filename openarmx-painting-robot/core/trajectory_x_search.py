@@ -213,7 +213,10 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             start_x=confirmed_x(rows,current)
             group_kwargs=dict(kwargs)
             atx_bounds=None
-            if confirmed_only:
+            # A manually confirmed area (or strict side slot) is a fixed
+            # conveyor contract, also during AT3 reanalysis.
+            fixed_area=any("_atx_selected_start_x_m" in r or "_atx_side_corridor_mm" in r for r in rows)
+            if confirmed_only or fixed_area:
                 from core.atx_route_draft import group_speed_bounds
                 from core.trajectory_reachability import _unit_scale_to_meters
                 atx_bounds=group_speed_bounds(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",30.) or 30.,
@@ -233,7 +236,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                             log(f"[AT2] ATX exact cruise {low:.6f} mm/s.")
                     else:
                         log(f"[AT2] ATX preferred {high:.3f} mm/s; permitted window-compatible cruise {low:.3f}–{high:.3f} mm/s. Full preflight required.")
-            if confirmed_only:
+            if confirmed_only or fixed_area:
                 candidates,note=[start_x],"Confirmed X only; no alternative search."
             else:
                 candidates,note=archive_positions(key,rows,**context)

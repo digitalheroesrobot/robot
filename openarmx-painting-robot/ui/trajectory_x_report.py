@@ -106,8 +106,8 @@ class ATXPoseReport(QDialog):
         if prepared is not None:
             summary=QLabel(f"{len(self.routes)} available group(s) · {len(self.failed_groups)} unavailable. "
                 "Apply ATX groups to materialize and CAD-check their routes automatically. "
-                "The selected X area is retained. The configured cruise is preferred, increased only if needed to fit; "
-                "AT2 and AT4 must still pass the proposed speed.")
+                "Explicitly selected X areas use the calculated length / available time (clamped to the approved minimum). "
+                "Recommended areas retain the configured speed policy; AT2 and AT4 must still pass the proposed speed.")
             if self._side_groups and not self._optimize_side:
                 summary.setText(summary.text()+"\nSide surfaces: choose an X area, close this report, "
                     "then click OPTIMIZE SIDE SURFACE to build connected vertical strokes.")
@@ -115,7 +115,7 @@ class ATXPoseReport(QDialog):
                 summary.setText(summary.text()+"\n"+"\n".join(
                     f"Group {r['group']}: {r['reason']}" for r in self.failed_groups))
             summary.setWordWrap(True); layout.addWidget(summary)
-        if self.routes or (self._side_groups and self._optimize_side):
+        if prepared is not None:
             route_view=QWidget(self); route_layout=QVBoxLayout(route_view)
             self.route_choice=QComboBox()
             for route in self.routes:
@@ -132,7 +132,7 @@ class ATXPoseReport(QDialog):
             self.route_choice.currentIndexChanged.connect(self.draw_route)
             self.route_choice.currentIndexChanged.connect(self._route_group_changed)
         controls=QHBoxLayout()
-        if self.routes or (self._side_groups and self._optimize_side):
+        if prepared is not None:
             self.save_button=QPushButton("Apply selected ATX group")
             self.save_button.clicked.connect(self.save_group); controls.addWidget(self.save_button)
             self.finish_button=QPushButton("Apply all ATX groups")
@@ -165,8 +165,8 @@ class ATXPoseReport(QDialog):
         self.window_start.setEnabled(not excluded);self.window_end.setEnabled(not excluded)
         self.window_start.blockSignals(True);self.window_end.blockSignals(True)
         try:
-            self.window_start.setCurrentIndex(grid.index(route["start_x_m"]) if route else chosen[0])
-            self.window_end.setCurrentIndex(grid.index(route["end_x_m"]) if route else chosen[1])
+            self.window_start.setCurrentIndex(chosen[0] if gid in self._selected_windows or not route else grid.index(route["start_x_m"]))
+            self.window_end.setCurrentIndex(chosen[1] if gid in self._selected_windows or not route else grid.index(route["end_x_m"]))
         finally:
             self.window_start.blockSignals(False);self.window_end.blockSignals(False)
         self._window_dirty=False
@@ -188,8 +188,13 @@ class ATXPoseReport(QDialog):
             self.window_info.setText("This group is not part of side-surface optimization; its area is unchanged.")
             self.graph.plot.set_window(grid[chosen[0]],grid[chosen[1]])
         else:
-            self.window_info.setText("No available area for this group.")
-            self.graph.plot.set_window(None,None)
+            reason=next((r["reason"] for r in self.failed_groups if r["group"]==gid),"No available route for this group.")
+            if gid in self._selected_windows:
+                self.window_info.setText(f"Selected area: {grid[chosen[0]]:.6f}–{grid[chosen[1]]:.6f} m · NOT AVAILABLE: "+reason)
+                self.graph.plot.set_window(grid[chosen[0]],grid[chosen[1]])
+            else:
+                self.window_info.setText(reason)
+                self.graph.plot.set_window(None,None)
         if hasattr(self,"save_button"):self.save_button.setEnabled(bool(route))
         if hasattr(self,"finish_button"):self.finish_button.setEnabled(bool(self.routes))
 
@@ -226,20 +231,24 @@ class ATXPoseReport(QDialog):
             self._selected_windows=windows
             self.sync_window()
             return
+        lo,hi=windows[gid]
+        if lo>=hi:
+            QMessageBox.warning(self,"ATX X area","Select two increasing sampled X stations.")
+            return
         selection=self._select_windows(windows)
-        if not any(r["group"]==gid for r in selection["groups"]):
-            reason=next((r["reason"] for r in selection["failed_groups"] if r["group"]==gid),
-                        "Selected X area unavailable.")
-            QMessageBox.warning(self,"ATX X area",reason)
-            return
-        # Do not silently invalidate a previously available group.
         lost={r["group"] for r in self.routes}-{r["group"] for r in selection["groups"]}
-        if lost:
-            QMessageBox.warning(self,"ATX X area","Selected area conflicts with group(s) "+", ".join(map(str,sorted(lost))))
-            return
+        # Keep even an unavailable confirmed interval for catalogue export;
+        # do not silently return to the recommended route. Unavailable groups
+        # are removed from the applicable routes and explicitly reported.
         self._selected_windows=windows
         self.routes=selection["groups"];self.failed_groups=selection["failed_groups"]
         self._refresh_route_choices()
+        if not any(r["group"]==gid for r in self.routes):
+            reason=next((r["reason"] for r in self.failed_groups if r["group"]==gid),
+                        "Selected X area unavailable.")
+            QMessageBox.warning(self,"ATX X area",reason+" The selected area is retained for catalogue export, not motion.")
+        elif lost:
+            QMessageBox.warning(self,"ATX X area","Selected area retained; unavailable group(s): "+", ".join(map(str,sorted(lost))))
 
     def reset_window(self):
         gid=self.graph.groups.currentData()
@@ -325,7 +334,8 @@ class ATXPoseReport(QDialog):
                 f"{len(route['covered_pose_ids'])}/{route.get('reachable_in_window_count',route['total'])} reachable anchors retained in selected area. "
                 f"Available conveyor time {route.get('available_time_s',0):.2f} s. "+
                 f"Scheduled paint length {sum(p['length_mm'] for p in route['side_partials']):.1f} mm; "+
-                f"paint time {sum(p['painting_time_s'] for p in route['side_partials']):.2f} s. "
+                f"paint time {sum(p['painting_time_s'] for p in route['side_partials']):.2f} s. "+
+                f"Area-average required speed {sum(p['length_mm'] for p in route['side_partials'])/route['available_time_s']:.3f} mm/s (before gaps); "
                 "Each stroke has an independent X slot within checked brackets; spray-off transfers remain unplanned. "+
                 f"Unscheduled guide segments: {route.get('uncovered_guide_edges',0)}.\n"+
                 "\n".join(f"Stroke {i+1}: X {p['start_x_m']:.4f}–{p['end_x_m']:.4f} m · "

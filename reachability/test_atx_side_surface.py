@@ -319,6 +319,18 @@ class SideTests(unittest.TestCase):
         c["stations"]=[s for s in c["stations"] if s["index"]%2==0]
         self.assertFalse(select_sampled_groups(c)["groups"])
 
+    def test_selected_area_first_spray_is_exact_or_unavailable(self):
+        c=copy.deepcopy(self.cat)
+        route=select_sampled_groups(c,selected_windows={1:(6,11)})["groups"][0]
+        self.assertTrue(route["explicit_window"])
+        self.assertAlmostEqual(route["side_partials"][0]["start_x_m"],c["world_x_m"][6])
+        # No checked stroke at the chosen initial station: do not silently
+        # move the first stroke to a later optimized X.
+        c["stations"][6]["solutions"]=[]
+        result=select_sampled_groups(c,selected_windows={1:(6,11)})
+        self.assertFalse(result["groups"])
+        self.assertIn("First stroke must start",result["failed_groups"][0]["reason"])
+
     def test_existing_automatic_and_contour_not_changed(self):
         for method in ("auto","contour","circular","internal_circular"):
             c=copy.deepcopy(self.cat);c["surface_methods"]={"1":method}

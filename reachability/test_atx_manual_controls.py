@@ -47,6 +47,30 @@ class ManualTests(unittest.TestCase):
         self.assertGreater(len(out),len(poses))
         for p in poses:
             self.assertTrue(any(np.allclose(r["nozzle_point_product"],p["nozzle_mm"]) for r in out))
+    def test_explicit_external_window_uses_dense_length_and_not_default(self):
+        from core.atx_route_draft import group_speed_bounds
+        from core.confirmed_world_x import FIELD
+        c=dict(self.catalogue,manual_controls=True,poses=self.controls(self.rows),
+               selected_x_windows={"1":[1,2]})
+        chosen=select_sampled_groups(c)["groups"][0]
+        self.assertTrue(chosen["explicit_window"])
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        sparse=sparse_group_records(chosen,1.,np.eye(4),150.,sig)
+        dense=finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
+        length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in dense],axis=0),axis=1).sum()
+        window=(.5-.45)/.03
+        expected=max(30.,length/window)
+        self.assertLess(expected,150.)
+        for r in dense:
+            self.assertAlmostEqual(r[FIELD],.45)
+            self.assertAlmostEqual(r["_atx_end_x_m"],.5)
+            self.assertAlmostEqual(r["_atx_target_speed_mm_s"],expected)
+        np.testing.assert_allclose(group_speed_bounds(dense,30.,300.,start_x=.45,conveyor_mm_s=30.,source_mm_factor=1.),[expected,expected])
+        with self.assertRaises(ValueError):
+            group_speed_bounds(dense,30.,300.,start_x=.405,conveyor_mm_s=30.,source_mm_factor=1.)
+        recommended=select_sampled_groups(c,selected_windows={})["groups"][0]
+        self.assertFalse(recommended["explicit_window"])
+
     def test_reject_nonpaintable_or_modified_control(self):
         for changes in (dict(face_index=-1),dict(surface_point_product=[999.,0.,0.])):
             rows=copy.deepcopy(self.rows);rows[0].update(changes)

@@ -53,6 +53,22 @@ class SpeedFallbackTests(unittest.TestCase):
             retime_group_records(r,50.,bounds)
         with self.assertRaisesRegex(ValueError,"conveyor"):
             group_speed_bounds(r,30.,300.,start_x=.5,conveyor_mm_s=31.)
+    def test_user_example_explicit_selected_speed_and_start(self):
+        start,end,length=.885,1.055,347.1
+        window=(end-start)/.03
+        speed=length/window
+        r=rows(window=window,length=length)
+        for row in r:
+            row.update({FIELD:start,"_atx_selected_start_x_m":start,
+                "_atx_end_x_m":end,"_atx_target_speed_mm_s":speed,"_atx_painting_time_s":window})
+        self.assertAlmostEqual(speed,61.25294117647059)
+        np.testing.assert_allclose(group_speed_bounds(r,30.,300.,start_x=start,conveyor_mm_s=30.,source_mm_factor=1.),[speed,speed])
+        for row in r:
+            row["_atx_target_speed_mm_s"]=150.
+            row["_atx_painting_time_s"]=length/150.
+        with self.assertRaisesRegex(ValueError,"speed changed"):
+            group_speed_bounds(r,30.,300.,start_x=start,conveyor_mm_s=30.,source_mm_factor=1.)
+
     def test_hole_exact_window_cruise_never_uses_normal_default(self):
         for saved_speed in (150.,60.39):
             length=201.3

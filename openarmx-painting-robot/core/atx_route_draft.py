@@ -6,6 +6,7 @@ from scipy.spatial.transform import Rotation
 SPEED_FIELD="_atx_target_speed_mm_s"
 TIMING_FIELDS=("_atx_end_x_m","_atx_window_s","_atx_painting_time_s")
 SINGLE_STATION_FIELD="_atx_single_station"
+SELECTED_START_FIELD="_atx_selected_start_x_m"
 
 
 def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,progress=lambda _:None):
@@ -114,6 +115,8 @@ def draft_records(result,factor,actor,spacing):
         metadata={SPEED_FIELD:result["speed_mm_s"]}
         if result.get("single_station"):
             metadata[SINGLE_STATION_FIELD]=True
+        if result.get("explicit_window") and not result.get("side_partials"):
+            metadata[SELECTED_START_FIELD]=float(result["start_x_m"])
         if not result.get("stationary_only"):
             metadata.update(zip(TIMING_FIELDS,(result["end_x_m"],result["window_s"],result["painting_time_s"])))
         row.update(metadata)
@@ -131,7 +134,7 @@ def group_speed(rows,minimum,maximum):
 
 
 def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_factor=None):
-    """Hole uses the exact window-calculated cruise, never the normal default."""
+    """Explicit selected-area and Hole cruises are fixed; legacy defaults retain fallback."""
     preferred=group_speed(rows,minimum,maximum)
     if preferred is None:return None
     hole=bool(rows) and all(r.get("_hole_route") or
@@ -155,6 +158,25 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
         return preferred,preferred
     if any("_atx_side_corridor_mm" in r for r in rows):
         return preferred,preferred
+    explicit=any(SELECTED_START_FIELD in r for r in rows)
+    if explicit:
+        if not all(SELECTED_START_FIELD in r and math.isclose(float(r[SELECTED_START_FIELD]),start_x,abs_tol=1e-9,rel_tol=0) for r in rows):
+            raise ValueError("ATX selected start X changed; reapply the selected area.")
+        exact=max(float(minimum),preferred*nominal/window)
+        if not math.isclose(preferred,exact,abs_tol=1e-7,rel_tol=0):
+            raise ValueError("ATX selected-area speed changed; reapply the selected area.")
+        # Use the same geometry metric as materialization: bore-wall impact
+        # length for internal bores, nozzle arc length for all other modes.
+        if not hole:
+            if source_mm_factor is not None:
+                key="surface_point_product" if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows) else "nozzle_point_product"
+                points=np.asarray([r[key] for r in rows],float)
+                strokes=[(r.get("group_id"),r.get("stroke_id")) for r in rows]
+                same=np.asarray([a==b for a,b in zip(strokes,strokes[1:])],bool)
+                arc_mm=float(np.linalg.norm(np.diff(points,axis=0),axis=1)[same].sum())*source_mm_factor
+                if not math.isclose(arc_mm,preferred*nominal,rel_tol=1e-6,abs_tol=1e-5):
+                    raise ValueError("ATX selected-area trajectory length changed; reapply the selected area.")
+            return exact,exact
     required=preferred*nominal/window
     floor=max(float(minimum),required)
     if floor>preferred+1e-7:
@@ -231,7 +253,10 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         return runs
     stations={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
     ready=[]; failed=[]; ranked=[]
-    selected_windows=selected_windows or {}
+    from core.atx_group_availability import selected_windows as read_selected_windows
+    # A loaded catalogue carries the exact confirmed indices. An explicit
+    # empty mapping still means reset to recommendations.
+    selected_windows=read_selected_windows(catalogue) if selected_windows is None else selected_windows
     from core.atx_side_surface import side_group_ids,select_side_groups
     side_ids=side_group_ids(catalogue) if "side_surface" in catalogue.get("surface_methods",{}).values() else set()
     for gid,info in (group_availability(catalogue) if availability is None else availability).items():
@@ -291,6 +316,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         patches=sorted(int(p) for p,g in catalogue["surface_groups"].items() if int(g)==gid)
         chosen={p["pose_id"] for p in selected}
         ready.append(dict(group=gid,start_x_m=grid[lo],end_x_m=grid[hi],
+            explicit_window=gid in selected_windows,
             **(dict(single_station=True,forward_x_limit_m=float(grid[-1])) if single else {}),
             total=info["total"],covered_pose_ids=sorted(chosen),poses=selected,
             source_poses=all_poses,surface_methods={str(p):catalogue["surface_methods"][str(p)] for p in patches},
@@ -602,6 +628,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # endpoint passes, not a new geometric reachability claim.
         side_parts=route.get("side_partials")
         if side_parts:
+            if route.get("explicit_window") and not math.isclose(side_parts[0]["start_x_m"],route["start_x_m"],abs_tol=1e-9,rel_tol=0):
+                raise ValueError("First side stroke must start at the selected X; reoptimize.")
             # Separate vertical strokes are already scheduled, not one
             # disconnected spray-on path. Recover each exact checked guide.
             if not all(v=="side_surface" for v in route["surface_methods"].values()):
@@ -729,7 +757,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 # Hole begins with the approved minimum; other methods keep
                 # the normal configured preference. The selected X interval
                 # can require a higher speed. AT2/AT4 still certify it.
-                initial=minimum if stroke.get("hole_route") else (preferred_speed or minimum)
+                initial=minimum if (route.get("explicit_window") or stroke.get("hole_route")) else (preferred_speed or minimum)
                 speed=min(maximum,max(required,initial))
                 timing=dict(window_s=seconds,painting_time_s=length/speed)
             dense=draft_records(dict(route,group=group_id,strokes=[stroke],speed_mm_s=speed,**timing),

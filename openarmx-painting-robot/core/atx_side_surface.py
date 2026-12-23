@@ -86,7 +86,7 @@ def corridor_width(config):
 
 
 def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred, maximum,
-                     rotation, poses, stop, *, corridor_mm, candidate_limit=20000):
+                     rotation, poses, stop, *, corridor_mm, fixed_first=False, candidate_limit=20000):
     """Bounded deterministic search over checked vertical guide fragments.
 
     Each candidate has a contiguous bracket of passed anchor stations.
@@ -147,7 +147,7 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
     # Candidate baseline hypotheses: centers of feasible arrival ranges for
     # long fragments, including extremes, median and quantiles. A small fixed
     # set bounds runtime without claiming a global optimum.
-    anchors=[]
+    anchors=[]; first_anchors=[]
     for si,a,b,ids,length,dz,intervals,choices in candidates:
         for mn,mx,dx in choices.values():
             mid=(mn+mx)/2
@@ -155,8 +155,12 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
                 if r-l>=dx-1e-10:
                     anchors.extend((l+mid,(l+r-dx)/2+mid,r-dx+mid,
                                     l+mx-half,r-dx+mn+half))
+                    if fixed_first and abs(l-grid[lo])<1e-9:
+                        first_anchors.extend((l+mid,l+mx-half,l+mn+half))
     if not anchors:return [],False
     baselines=sorted(set(float(x) for x in np.quantile(anchors,np.linspace(0,1,13))))
+    if first_anchors:
+        baselines=sorted(set(baselines+list(map(float,np.quantile(first_anchors,np.linspace(0,1,13))))))
     tolerance=max(float(np.median(np.diff(grid))),1e-6)
     proposals=[]
     evaluations=0
@@ -180,7 +184,11 @@ def _baseline_search(tracks, grid, passed, occupied, lo, hi, conveyor, preferred
                     for l,r in intervals:
                         earliest=max(l,cursor,baseline-half-mn);latest=min(r-dx,baseline+half-mx)
                         if earliest>latest+1e-10:continue
-                        start=min(max(ideal,earliest),max(earliest,latest))
+                        if fixed_first and not parts:
+                            start=float(grid[lo])
+                            if not earliest-1e-10<=start<=latest+1e-10:continue
+                        else:
+                            start=min(max(ideal,earliest),max(earliest,latest))
                         end=min(r,start+dx)
                         error=max(abs(start+mn-baseline),abs(start+mx-baseline))
                         # Prefer an earlier complete stroke among similarly
@@ -258,6 +266,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         if any(catalogue["surface_methods"][str(p)]!="side_surface" for p in patches):
             failed.append(dict(group=gid,reason="Assign side surfaces their own source group, separate from Circle, Edge and Hole."))
             continue
+        fixed_first=gid in selected_windows
         lo,hi=selected_windows.get(gid,(0,len(grid)-1))
         if not (isinstance(lo,int) and isinstance(hi,int) and 0<=lo<hi<len(grid)):
             failed.append(dict(group=gid,reason="Select two increasing sampled X stations."));continue
@@ -366,6 +375,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         original_baseline=_baseline_metrics(partials,geometry["strokes"],by_id,product,conveyor)
         def strict(parts,metrics):
             if not metrics or metrics["span_mm"]>2*corridor_mm+1e-6:return False
+            if fixed_first and abs(parts[0]["start_x_m"]-grid[lo])>1e-9:return False
             for part in parts:
                 points=geometry["strokes"][part["standard_stroke_index"]]["points"]
                 a,b=sorted((by_id[part["pose_ids"][0]]["standard_point_index"],
@@ -378,7 +388,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         if not strict(partials,original_baseline):
             partials,used_edges=[],set()
         proposals,limited=_baseline_search(tracks,grid,passed,occupied,lo,hi,conveyor,preferred,maximum,
-                                           product[:3,:3],poses,stop,corridor_mm=corridor_mm)
+                                           product[:3,:3],poses,stop,corridor_mm=corridor_mm,fixed_first=fixed_first)
         baseline=original_baseline if partials else None
         for candidate,edges in proposals:
             candidate_baseline=_baseline_metrics(candidate,geometry["strokes"],by_id,product,conveyor)
@@ -391,11 +401,24 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     and (baseline is None or candidate_baseline["span_mm"]<baseline["span_mm"]-1e-6)
                     and max(p["speed_mm_s"] for p in candidate)<=max(p["speed_mm_s"] for p in partials)+1e-7)):
                 partials,used_edges,baseline=candidate,edges,candidate_baseline
+        # A single stroke may consume the full explicitly chosen interval,
+        # but only if the whole interval passed and the moving geometry is
+        # still vertical and inside the strict corridor at the slower cruise.
+        if fixed_first and len(partials)==1:
+            part=partials[0]
+            speed=max(config["minimum"],part["length_mm"]/((grid[hi]-grid[lo])/conveyor))
+            end=float(grid[lo]+conveyor*part["length_mm"]/speed)
+            if speed<=maximum and end<=part["checked_bracket_x_m"][1]+1e-9 and not occupied[lo:hi].any():
+                trial=[dict(part,start_x_m=float(grid[lo]),end_x_m=end,speed_mm_s=speed,
+                    window_s=(end-grid[lo])/conveyor,painting_time_s=part["length_mm"]/speed,
+                    reserved_until_x_m=min(float(grid[-1]),end+float(grid[lo+1]-grid[lo])))]
+                metrics=_baseline_metrics(trial,geometry["strokes"],by_id,product,conveyor)
+                if strict(trial,metrics):partials,baseline=trial,metrics
         for part in partials:
             occupied |= ((grid[:-1]<part["reserved_until_x_m"]-1e-10)
                          &(grid[1:]>part["start_x_m"]+1e-10))
         if not partials:
-            failed.append(dict(group=gid,reason=f"No strictly vertical stroke fits the ±{corridor_mm:g} mm baseline corridor and selected X window at approved speeds." + (" Search budget reached." if limited else "")))
+            failed.append(dict(group=gid,reason=f"No strictly vertical stroke fits the ±{corridor_mm:g} mm baseline corridor and selected X window at approved speeds." + (" First stroke must start at the selected X." if fixed_first else "") + (" Search budget reached." if limited else "")))
             continue
         selected=[by_id[k] for part in partials for k in part["pose_ids"]]
         chosen={p["pose_id"] for p in selected}
@@ -404,6 +427,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         dense_count=sum(abs(by_id[p["pose_ids"][-1]]["standard_point_index"]-
                             by_id[p["pose_ids"][0]]["standard_point_index"])+1 for p in partials)
         ready.append(dict(group=gid,start_x_m=float(grid[lo]),end_x_m=float(grid[hi]),
+            explicit_window=fixed_first,
             reachable_in_window_count=len(reachable),
             uncovered_reachable_pose_ids=sorted(reachable-chosen),dense_waypoint_count=dense_count,
             available_time_s=float((grid[hi]-grid[lo])/conveyor),

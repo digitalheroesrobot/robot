@@ -662,7 +662,9 @@ class MainWindow(QMainWindow):
         return (route_signature(records) if route_digest is None else route_digest,
             tuple((r.get(FIELD),r.get(BATCH),r.get("_standard_world_x_candidate_archive_id"),
                    r.get("surface_group_id"),r.get("_atx_target_speed_mm_s"),
-                   r.get("_atx_end_x_m"),r.get("_atx_window_s"),r.get("_atx_painting_time_s")) for r in records),
+                   r.get("_atx_end_x_m"),r.get("_atx_window_s"),r.get("_atx_painting_time_s"),
+                   r.get("_atx_selected_start_x_m"),r.get("_atx_side_area_start_x_m"),r.get("_atx_side_area_end_x_m"),
+                   r.get("_atx_side_baseline_world_x_m"),r.get("_atx_side_corridor_mm")) for r in records),
             (str(self.coordinate_unit),float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["waypoint_spacing_mm"]),float(self.robot_settings["at2_min_paint_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),fixed_x_tilt_limit(self.robot_settings),
             json.dumps(self.sprayer_profile,sort_keys=True,allow_nan=False),
             float(motion.value("painting_motion/velocity_scale",1.)),
@@ -5868,6 +5870,9 @@ class MainWindow(QMainWindow):
                 source_rows=source_groups.get(key,[])
                 source=source_rows[0].get("_atx_side_source_group") if source_rows else None
                 label=(f"Side surface group {source} / stroke {g['group_id']}" if source is not None else f"Group {g['group_id']}")
+                if source is not None:
+                    lines.append(f"  Selected side area: {source_rows[0].get('_atx_side_area_start_x_m',g['confirmed_x_m']):.6f}–"
+                        f"{source_rows[0].get('_atx_side_area_end_x_m',g['confirmed_x_m']):.6f} m; independent stroke slot follows.")
                 lines.append(f"{label}: confirmed X={g['confirmed_x_m']:.6f} m; "
                     +(f"FULL PREFLIGHT PASSED at {chosen:.6f} m" if chosen is not None else
                       "NOT FULLY VALIDATED — retained for AT3/reanalysis"))
@@ -7143,7 +7148,7 @@ class MainWindow(QMainWindow):
                 or getattr(self.viewer,"_interactive_spray_recording",False)):
             raise ValueError("Finish any pending manual groups first.")
         target=product.copy()
-        target[0,3]=min(r["side_partials"][0]["start_x_m"] if r.get("side_partials") else r["start_x_m"] for r in results)
+        target[0,3]=min(r["side_partials"][0]["start_x_m"] if r.get("side_partials") and not r.get("explicit_window") else r["start_x_m"] for r in results)
         factor=float(MM_PER_UNIT[self.coordinate_unit])
         actor=self.viewer.get_product_transform().copy()
         drafts=[sparse_group_records(r,factor,actor,float(self.robot_settings[
@@ -7154,8 +7159,18 @@ class MainWindow(QMainWindow):
         merged=list(self.viewer._interactive_spray_records)
         existing={int(r.get("_atx_side_source_group",r["surface_group_id"])) for r in merged
                   if ("_atx_target_speed_mm_s" in r or "_atx_sparse_control_id" in r) and "surface_group_id" in r}
-        if existing.intersection(r["group"] for r in results):
-            raise ValueError("An ATX source group is already saved. Remove it before saving a replacement.")
+        replacements=existing.intersection(r["group"] for r in results)
+        if replacements:
+            if not all(r.get("explicit_window") for r in results if r["group"] in replacements):
+                raise ValueError("An ATX source group is already saved. Remove it before saving a replacement.")
+            if QMessageBox.question(self,"Replace saved ATX area",
+                    "Replace saved ATX source group(s) "+", ".join(map(str,sorted(replacements)))+
+                    " with the newly confirmed X area? Existing validation will be invalidated.",
+                    QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                raise ValueError("Replacement cancelled; existing route retained.")
+            # Work on a copy only; commit after the replacement passes CAD checks.
+            merged=[r for r in merged if not (("_atx_target_speed_mm_s" in r or "_atx_sparse_control_id" in r)
+                and int(r.get("_atx_side_source_group",r.get("surface_group_id",-1))) in replacements)]
         manual_groups=self._manual_atx_groups() if manual else {}
         base=max([int(r["group_id"]) for r in merged]+list(existing),default=0)+1
         consumed=set()
