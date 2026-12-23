@@ -91,7 +91,6 @@ class TrajectoryVisualizationManager(QObject):
             from rclpy.context import Context
             from rclpy.executors import SingleThreadedExecutor
             from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-            from rclpy.time import Time
             from tf2_ros import Buffer, TransformListener
             from geometry_msgs.msg import Point, TransformStamped
             from tf2_ros import TransformBroadcaster
