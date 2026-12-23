@@ -18,15 +18,13 @@ from ament_index_python.packages import get_package_share_directory
 import rclpy
 import tf2_ros
 
-from geometry_msgs.msg import Point, Pose
+from geometry_msgs.msg import Pose
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import (
     BoundingVolume,
-    CollisionObject,
     Constraints,
     OrientationConstraint,
     JointConstraint,
-    PlanningScene,
     PositionConstraint,
     RobotState,
     RobotTrajectory,
@@ -37,10 +35,9 @@ from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
-from moveit_msgs.srv import ApplyPlanningScene, GetStateValidity
 from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
-from shape_msgs.msg import Mesh, MeshTriangle, SolidPrimitive
+from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
 
 
@@ -64,12 +61,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         pause_ack_file=None,
         collision_checking=True,
         require_complete_preflight=False,
-        product_collision_mesh=None,
-        product_entry_position=None,
-        product_entry_rpy=None,
-        product_velocity_x=None,
-        product_entry_time=None,
-        paint_start_time=None,
     ):
         super().__init__('openarmx_csv_json_group_painting')
 
@@ -99,49 +90,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         self.pause_file = os.path.expanduser(pause_file) if pause_file else None
         self.resume_file = os.path.expanduser(resume_file) if resume_file else None
         self.pause_ack_file = os.path.expanduser(pause_ack_file) if pause_ack_file else None
-        self.product_collision_mesh = (
-            os.path.expanduser(product_collision_mesh) if product_collision_mesh else None
-        )
-        self.product_entry_position = (
-            tuple(float(value) for value in product_entry_position)
-            if product_entry_position is not None else None
-        )
-        self.product_entry_rpy = (
-            tuple(float(value) for value in product_entry_rpy)
-            if product_entry_rpy is not None else None
-        )
-        self.product_velocity_x = (
-            float(product_velocity_x) if product_velocity_x is not None else None
-        )
-        self.product_entry_time = (
-            float(product_entry_time) if product_entry_time is not None else None
-        )
-        self.paint_start_time = (
-            float(paint_start_time) if paint_start_time is not None else None
-        )
-        dynamic_values = (
-            self.product_collision_mesh, self.product_entry_position,
-            self.product_entry_rpy, self.product_velocity_x,
-            self.product_entry_time, self.paint_start_time,
-        )
-        self.product_motion_enabled = all(value is not None for value in dynamic_values)
-        if any(value is not None for value in dynamic_values) and not self.product_motion_enabled:
-            raise ValueError('Dynamic product collision requires mesh, entry pose, X velocity, entry time, and paint start time.')
-        if self.product_motion_enabled:
-            if len(self.product_entry_position) != 3 or len(self.product_entry_rpy) != 3:
-                raise ValueError('Product entry position and RPY must each contain three values.')
-            numeric_values = (
-                *self.product_entry_position, *self.product_entry_rpy,
-                self.product_velocity_x, self.product_entry_time, self.paint_start_time,
-            )
-            if not all(math.isfinite(value) for value in numeric_values):
-                raise ValueError('Dynamic product motion values must be finite.')
-            if self.product_velocity_x <= 0.0 or self.paint_start_time < self.product_entry_time:
-                raise ValueError('Dynamic product X velocity must be positive and paint start cannot precede entry.')
-            if not os.path.isfile(self.product_collision_mesh):
-                raise FileNotFoundError(f'Product collision mesh not found: {self.product_collision_mesh}')
-        self._product_collision_mesh_message = None
-        self._product_collision_registered = False
         # Legacy GUI constructor arguments remain accepted for call compatibility.
         if not collision_checking:
             raise ValueError(
@@ -176,8 +124,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
         self.move_group_client = ActionClient(self, MoveGroup, '/move_action')
-        self.apply_scene_client = self.create_client(ApplyPlanningScene, '/apply_planning_scene')
-        self.state_validity_client = self.create_client(GetStateValidity, '/check_state_validity')
         self.fk_request_pub = self.create_publisher(
             String, '/openarmx_fk_solver/robot1/request', 10
         )
@@ -893,237 +839,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             start_at_rest=start_at_rest,end_at_rest=end_at_rest
         )
 
-
-    def _ensure_dynamic_collision_services(self):
-        if not self.product_motion_enabled:
-            return
-        if not self.apply_scene_client.wait_for_service(timeout_sec=10.0):
-            raise RuntimeError('Dynamic product collision: /apply_planning_scene is unavailable.')
-        if not self.state_validity_client.wait_for_service(timeout_sec=10.0):
-            raise RuntimeError('Dynamic product collision: /check_state_validity is unavailable.')
-
-    def _call_scene_update(self, collision_object):
-        self._ensure_dynamic_collision_services()
-        scene = PlanningScene()
-        scene.is_diff = True
-        scene.robot_state.is_diff = True
-        scene.world.collision_objects.append(collision_object)
-        request = ApplyPlanningScene.Request()
-        request.scene = scene
-        future = self.apply_scene_client.call_async(request)
-        rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
-        if not future.done():
-            raise RuntimeError('Timed out while updating the dynamic product collision object.')
-        response = future.result()
-        if response is None or not response.success:
-            raise RuntimeError(
-                'MoveIt rejected dynamic product collision scene update: '
-                f'id={collision_object.id!r}, operation={collision_object.operation}, '
-                f'frame={collision_object.header.frame_id!r}.'
-            )
-
-    def _remove_dynamic_product_collision(self):
-        if not self.product_motion_enabled or not self._product_collision_registered:
-            return
-        collision_object = CollisionObject()
-        collision_object.header.frame_id = 'world'
-        collision_object.header.stamp = self.get_clock().now().to_msg()
-        collision_object.id = 'pump_collision'
-        collision_object.operation = CollisionObject.REMOVE
-        self._call_scene_update(collision_object)
-        self._product_collision_registered = False
-
-    def _load_dynamic_product_collision_mesh(self):
-        if self._product_collision_mesh_message is not None:
-            return self._product_collision_mesh_message
-        try:
-            import trimesh
-            mesh = trimesh.load(
-                self.product_collision_mesh, force='mesh', process=True
-            )
-        except Exception as error:
-            raise RuntimeError(f'Could not load product collision STL: {error}')
-        if not isinstance(mesh, trimesh.Trimesh) or len(mesh.vertices) == 0 or len(mesh.faces) == 0:
-            raise RuntimeError('Product collision STL contains no usable triangle mesh.')
-        mesh_message = Mesh()
-        for vertex in mesh.vertices:
-            point = Point()
-            point.x = float(vertex[0]) * 0.001
-            point.y = float(vertex[1]) * 0.001
-            point.z = float(vertex[2]) * 0.001
-            mesh_message.vertices.append(point)
-        for face in mesh.faces:
-            triangle = MeshTriangle()
-            triangle.vertex_indices = [int(face[0]), int(face[1]), int(face[2])]
-            mesh_message.triangles.append(triangle)
-        self._product_collision_mesh_message = mesh_message
-        self.get_logger().info(
-            f'Dynamic product collision mesh loaded: {self.product_collision_mesh}; '
-            f'{len(mesh.faces)} triangles, STL scale=0.001.'
-        )
-        return mesh_message
-
-    def _product_quaternion(self):
-        roll, pitch, yaw = (math.radians(value) for value in self.product_entry_rpy)
-        cr, sr = math.cos(roll * 0.5), math.sin(roll * 0.5)
-        cp, sp = math.cos(pitch * 0.5), math.sin(pitch * 0.5)
-        cy, sy = math.cos(yaw * 0.5), math.sin(yaw * 0.5)
-        return (
-            sr * cp * cy - cr * sp * sy,
-            cr * sp * cy + sr * cp * sy,
-            cr * cp * sy - sr * sp * cy,
-            cr * cp * cy + sr * sp * sy,
-        )
-
-    def _product_position_at(self, monotonic_time):
-        elapsed = max(0.0, float(monotonic_time) - self.product_entry_time)
-        return (
-            self.product_entry_position[0] + self.product_velocity_x * elapsed,
-            self.product_entry_position[1],
-            self.product_entry_position[2],
-        )
-
-    def _apply_dynamic_product_collision(self, monotonic_time):
-        mesh_message = self._load_dynamic_product_collision_mesh()
-        position = self._product_position_at(monotonic_time)
-        quaternion = self._product_quaternion()
-        collision_object = CollisionObject()
-        collision_object.header.frame_id = 'world'
-        collision_object.header.stamp = self.get_clock().now().to_msg()
-        collision_object.id = 'pump_collision'
-        pose = Pose()
-        pose.position.x, pose.position.y, pose.position.z = position
-        (
-            pose.orientation.x, pose.orientation.y,
-            pose.orientation.z, pose.orientation.w,
-        ) = quaternion
-        if self._product_collision_registered:
-            collision_object.pose = copy.deepcopy(pose)
-            collision_object.operation = CollisionObject.MOVE
-        else:
-            collision_object.meshes.append(copy.deepcopy(mesh_message))
-            collision_object.mesh_poses.append(copy.deepcopy(pose))
-            collision_object.operation = CollisionObject.ADD
-        self._call_scene_update(collision_object)
-        self._product_collision_registered = True
-        return position
-
-    @staticmethod
-    def _trajectory_sample_positions(points, sample_time):
-        def point_time(point):
-            return point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
-
-        if sample_time <= point_time(points[0]):
-            return list(points[0].positions)
-        if sample_time >= point_time(points[-1]):
-            return list(points[-1].positions)
-        for index in range(len(points) - 1):
-            first, second = points[index], points[index + 1]
-            t0, t1 = point_time(first), point_time(second)
-            if t0 <= sample_time <= t1:
-                duration = t1 - t0
-                u = (sample_time - t0) / duration
-                if (
-                    len(first.velocities) == 7 and len(second.velocities) == 7
-                    and len(first.accelerations) == 7
-                    and len(second.accelerations) == 7
-                ):
-                    return [
-                        OpenArmXCSVTcpJsonPath._quintic_boundary_state(
-                            first.positions[j], first.velocities[j],
-                            first.accelerations[j], second.positions[j],
-                            second.velocities[j], second.accelerations[j],
-                            duration, sample_time - t0,
-                        )[0]
-                        for j in range(7)
-                    ]
-                if len(first.velocities) == 7 and len(second.velocities) == 7:
-                    u2, u3 = u * u, u * u * u
-                    h00 = 2.0 * u3 - 3.0 * u2 + 1.0
-                    h10 = u3 - 2.0 * u2 + u
-                    h01 = -2.0 * u3 + 3.0 * u2
-                    h11 = u3 - u2
-                    return [
-                        h00 * first.positions[j]
-                        + h10 * duration * first.velocities[j]
-                        + h01 * second.positions[j]
-                        + h11 * duration * second.velocities[j]
-                        for j in range(7)
-                    ]
-                return [
-                    float(first.positions[j])
-                    + u * (float(second.positions[j]) - float(first.positions[j]))
-                    for j in range(7)
-                ]
-        return list(points[-1].positions)
-
-    def _validate_transition_against_moving_product(
-        self, trajectory, label, transition_start_offset
-    ):
-        if not self.product_motion_enabled:
-            return True
-        self._ensure_dynamic_collision_services()
-        points = trajectory.joint_trajectory.points
-        duration = self._trajectory_duration(trajectory)
-        if not points or duration <= 0.0:
-            raise RuntimeError(f'{label}: cannot dynamically validate an empty transition.')
-        step = 0.05
-        sample_times = {0.0, duration}
-        sample_count = int(math.ceil(duration / step))
-        sample_times.update(
-            min(duration, index * step) for index in range(1, sample_count)
-        )
-        sample_times.update(
-            point.time_from_start.sec + point.time_from_start.nanosec * 1e-9
-            for point in points
-        )
-        try:
-            for sample_time in sorted(sample_times):
-                absolute_time = (
-                    self.paint_start_time + float(transition_start_offset) + sample_time
-                )
-                product_position = self._apply_dynamic_product_collision(absolute_time)
-                state_request = GetStateValidity.Request()
-                state_request.robot_state.joint_state.name = list(self.expected_joint_names)
-                state_request.robot_state.joint_state.position = (
-                    self._trajectory_sample_positions(points, sample_time)
-                )
-                state_request.robot_state.is_diff = True
-                state_request.group_name = self.group_name
-                state_future = self.state_validity_client.call_async(state_request)
-                rclpy.spin_until_future_complete(self, state_future, timeout_sec=5.0)
-                if not state_future.done():
-                    raise RuntimeError(
-                        f'{label}: /check_state_validity timed out at t={sample_time:.3f}s.'
-                    )
-                state_response = state_future.result()
-                if state_response is None:
-                    raise RuntimeError(f'{label}: /check_state_validity returned no response.')
-                if not state_response.valid:
-                    contacts = [
-                        f'{item.contact_body_1}/{item.contact_body_2}'
-                        for item in list(state_response.contacts)[:3]
-                    ]
-                    self.get_logger().warning(
-                        f'{label}: dynamic product collision at transition t={sample_time:.3f}s; '
-                        f'predicted product xyz=({product_position[0]:.4f}, '
-                        f'{product_position[1]:.4f}, {product_position[2]:.4f}) m; '
-                        f'contacts={contacts or "not reported"}.'
-                    )
-                    return False
-        finally:
-            self._remove_dynamic_product_collision()
-        self.get_logger().info(
-            f'{label}: dynamic product collision check passed; '
-            f'{len(sample_times)} time samples at <= {step:.3f}s spacing, '
-            f'conveyor vx={self.product_velocity_x:.5f} m/s.'
-        )
-        return True
-
-    def compute_joint_goal_plan(
-        self,target_positions,label,start_state,max_duration=None,
-        product_time_offset=None,start_velocities=None,end_velocities=None,
-    ):
+    def compute_joint_goal_plan(self,target_positions,label,start_state,max_duration=None):
         if not self.move_group_client.wait_for_server(timeout_sec=10.0):
             self._emit_status('PLAN_FAIL',f'{label}: /move_action unavailable.')
             return None
@@ -1134,12 +850,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         last_reason='no_plan_returned'
         candidates=[]
         for attempt,(planner,attempts,allowed,velocity_factor,acceleration_factor) in enumerate(profiles,1):
-            if product_time_offset is not None:
-                if max_duration is None:
-                    raise RuntimeError(
-                        f'{label}: dynamic product validation requires a fixed transition duration.'
-                    )
-                self._remove_dynamic_product_collision()
             goal=MoveGroup.Goal()
             request=goal.request
             request.group_name=self.group_name
@@ -1207,59 +917,41 @@ class OpenArmXCSVTcpJsonPath(Node):
                 trajectory.joint_trajectory.points[0].velocities=[0.0]*7
                 trajectory.joint_trajectory.points[-1].velocities=[0.0]*7
                 return trajectory
-
-            candidate=copy.deepcopy(trajectory)
-            if duration>max_duration+1e-6:
-                self._compress_trajectory_to_duration(candidate,max_duration,label)
-            elif duration<max_duration-1e-6:
-                self._stretch_trajectory_to_duration(candidate,max_duration,label)
-            candidate.joint_trajectory.points[-1].positions=list(map(float,target_positions))
-            candidate.joint_trajectory.points[0].velocities=(
-                list(map(float,start_velocities))
-                if start_velocities is not None else [0.0]*7
-            )
-            candidate.joint_trajectory.points[-1].velocities=(
-                list(map(float,end_velocities))
-                if end_velocities is not None else [0.0]*7
-            )
-            candidate.joint_trajectory.points[0].accelerations=[0.0]*7
-            candidate.joint_trajectory.points[-1].accelerations=[0.0]*7
-            if (
-                product_time_offset is not None
-                and not self._validate_transition_against_moving_product(
-                    candidate,label,product_time_offset
-                )
-            ):
-                last_reason='dynamic_product_collision'
-                continue
-            candidates.append((duration,attempt,candidate))
+            candidates.append((duration,attempt,trajectory))
             self.get_logger().info(
-                f'{label}: profile {attempt} candidate duration={duration:.4f}s; '
-                f'dynamic_product_check={"passed" if product_time_offset is not None else "not requested"}.'
+                f'{label}: profile {attempt} candidate duration={duration:.4f}s.'
             )
 
         if max_duration is not None and candidates:
             duration,attempt,trajectory=min(candidates,key=lambda item:item[0])
             if duration>max_duration+1e-6:
+                self._compress_trajectory_to_duration(
+                    trajectory,max_duration,label
+                )
                 self.get_logger().warning(
-                    f'{label}: selected shortest dynamically valid profile {attempt} '
-                    f'({duration:.4f}s) compressed to CSV interval {max_duration:.4f}s; '
-                    'joint velocity/acceleration excess, if any, remains warning-only.'
+                    f'{label}: selected shortest profile {attempt} '
+                    f'({duration:.4f}s) compressed to CSV interval '
+                    f'{max_duration:.4f}s; joint velocity/acceleration excess, '
+                    'if any, will be reported as warnings only.'
                 )
             elif duration<max_duration-1e-6:
+                self._stretch_trajectory_to_duration(
+                    trajectory,max_duration,label
+                )
                 self.get_logger().info(
-                    f'{label}: selected shortest dynamically valid profile {attempt} '
+                    f'{label}: selected shortest profile {attempt} '
                     f'({duration:.4f}s) stretched to CSV interval {max_duration:.4f}s.'
                 )
             else:
                 self.get_logger().info(
-                    f'{label}: selected shortest dynamically valid profile {attempt}; '
-                    f'duration {duration:.4f}s matches CSV interval.'
+                    f'{label}: selected shortest profile {attempt}; duration '
+                    f'{duration:.4f}s matches CSV interval.'
                 )
+            trajectory.joint_trajectory.points[-1].positions=list(map(float,target_positions))
+            trajectory.joint_trajectory.points[0].velocities=[0.0]*7
+            trajectory.joint_trajectory.points[-1].velocities=[0.0]*7
             return trajectory
 
-        if product_time_offset is not None:
-            self._remove_dynamic_product_collision()
         self._emit_status('PLAN_FAIL',f'{label}: all MoveGroup joint-goal profiles failed; last_reason={last_reason}.')
         return None
 
@@ -2299,8 +1991,6 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
     def plan_trajectories(self):
-        if self.product_motion_enabled:
-            self._remove_dynamic_product_collision()
         csv_groups, metadata = self.load_csv_groups(self.csv_file)
         json_groups, json_path = self.load_json_joint_groups()
         csv_items = list(csv_groups.items())
@@ -2369,7 +2059,6 @@ class OpenArmXCSVTcpJsonPath(Node):
                 raise RuntimeError('Initial approach to first JSON joint row could not be planned.')
 
         transitions=[]
-        transition_elapsed=0.0
         for index,(group_id,_waypoints) in enumerate(csv_items[:-1]):
             next_id,_=csv_items[index+1]
             from_q=self._planned_group_waypoints[group_id]['joint_waypoints'][-1]
@@ -2384,12 +2073,6 @@ class OpenArmXCSVTcpJsonPath(Node):
             start_state.joint_state.position=list(map(float,from_q))
             start_state.is_diff=True
             label=f'MoveGroup transition {group_id} -> {next_id}'
-            transition_start_offset=(
-                transition_elapsed
-                + self._trajectory_duration(self._planned_group_trajectories[group_id])
-            )
-            previous_group=self._planned_group_trajectories[group_id]
-            next_group=self._planned_group_trajectories[next_id]
             if max(abs(from_q[i]-to_q[i]) for i in range(7))<=1e-6:
                 transition=self._make_hold_transition(from_q,interval)
                 self.get_logger().info(
@@ -2398,29 +2081,15 @@ class OpenArmXCSVTcpJsonPath(Node):
                 )
             else:
                 transition=self.compute_joint_goal_plan(
-                    to_q,label,start_state,max_duration=interval,
-                    product_time_offset=(
-                        transition_start_offset if self.product_motion_enabled else None
-                    ),
-                    start_velocities=previous_group.joint_trajectory.points[-1].velocities,
-                    end_velocities=next_group.joint_trajectory.points[0].velocities,
+                    to_q,label,start_state,max_duration=interval
                 )
                 if transition is None:
                     raise RuntimeError(
                         f'{label}: no MoveGroup joint-goal plan fits the required '
                         f'{interval:.4f}s CSV interval. The time constraint will not be ignored.'
                     )
-            if (
-                self.product_motion_enabled
-                and max(abs(from_q[i]-to_q[i]) for i in range(7))<=1e-6
-                and not self._validate_transition_against_moving_product(
-                    transition,label,transition_start_offset
-                )
-            ):
-                raise RuntimeError(
-                    f'{label}: stationary hold collides with the moving product.'
-                )
-            transition_elapsed=transition_start_offset+interval
+            previous_group=self._planned_group_trajectories[group_id]
+            next_group=self._planned_group_trajectories[next_id]
             transition_points=transition.joint_trajectory.points
             transition_points[0].velocities=list(
                 previous_group.joint_trajectory.points[-1].velocities
@@ -2594,12 +2263,6 @@ def main(args=None):
     parser.add_argument('--pause-file', default=None)
     parser.add_argument('--resume-file', default=None)
     parser.add_argument('--pause-ack-file', default=None)
-    parser.add_argument('--product-collision-mesh', default=None)
-    parser.add_argument('--product-entry-position', nargs=3, type=float, default=None)
-    parser.add_argument('--product-entry-rpy', nargs=3, type=float, default=None)
-    parser.add_argument('--product-velocity-x', type=float, default=None)
-    parser.add_argument('--product-entry-time', type=float, default=None)
-    parser.add_argument('--paint-start-time', type=float, default=None)
     options, ros_args = parser.parse_known_args(args)
 
     if not 0.0 < options.velocity_scale <= 1.0:
@@ -2627,12 +2290,6 @@ def main(args=None):
             resume_file=options.resume_file,
             pause_ack_file=options.pause_ack_file,
             collision_checking=True,
-            product_collision_mesh=options.product_collision_mesh,
-            product_entry_position=options.product_entry_position,
-            product_entry_rpy=options.product_entry_rpy,
-            product_velocity_x=options.product_velocity_x,
-            product_entry_time=options.product_entry_time,
-            paint_start_time=options.paint_start_time,
         )
         return 0 if node.run() else 1
     except KeyboardInterrupt:

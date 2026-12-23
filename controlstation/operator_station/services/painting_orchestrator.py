@@ -493,35 +493,6 @@ class PaintingOrchestrator(QObject):
 
         script = self.SCRIPTS_DIR / ROBOT_CONTROL_SCRIPTS[robot]
         csv_file = Path(task["csv_file"]).expanduser()
-        product_mesh = Path(self._product["mesh"]).expanduser().resolve()
-        if not product_mesh.is_file():
-            self._write_log(
-                "CONTROLLER_LAUNCH_FAILED",
-                f"object_id={task['object_id']} robot={robot}: product STL not found: {product_mesh}",
-            )
-            self._start_next(robot)
-            return
-        collision_mesh = product_mesh.with_name(
-            f"{product_mesh.stem}_collision{product_mesh.suffix}"
-        )
-        if not collision_mesh.is_file():
-            prefixed_collision_mesh = product_mesh.with_name(
-                f"_{product_mesh.stem}_collision{product_mesh.suffix}"
-            )
-            collision_mesh = (
-                prefixed_collision_mesh
-                if prefixed_collision_mesh.is_file() else product_mesh
-            )
-        entry_pose = task["pose"]
-        entry_position = tuple(
-            float(entry_pose[key]) for key in ("x", "y", "z")
-        )
-        entry_rpy = tuple(
-            float(entry_pose[key]) for key in ("roll", "pitch", "yaw")
-        )
-        velocity_x = float(task["velocity"][0])
-        entry_time = float(task["entry_timestamp"])
-        paint_start_time = float(task["arrival_time"])
         log_path = Path(ROBOT_LOG_FILES[robot])
         command = (
             "set -eo pipefail; source /opt/ros/humble/setup.bash; "
@@ -529,12 +500,6 @@ class PaintingOrchestrator(QObject):
             f"cd {shlex.quote(str(script.parent))}; "
             f"exec python3 {shlex.quote(str(script))} "
             f"--csv {shlex.quote(str(csv_file))} "
-            f"--product-collision-mesh {shlex.quote(str(collision_mesh))} "
-            f"--product-entry-position {' '.join(format(value, '.17g') for value in entry_position)} "
-            f"--product-entry-rpy {' '.join(format(value, '.17g') for value in entry_rpy)} "
-            f"--product-velocity-x {velocity_x:.17g} "
-            f"--product-entry-time {entry_time:.17g} "
-            f"--paint-start-time {paint_start_time:.17g} "
             f"--ready-file {shlex.quote(str(ready_file))} "
             f"--trigger-file {shlex.quote(str(trigger_file))} "
             f"--stop-ack-file {shlex.quote(str(stop_ack_file))} "
@@ -577,13 +542,6 @@ class PaintingOrchestrator(QObject):
         self._write_log(
             "CONTROLLER_STARTED",
             f"object_id={task['object_id']} robot={robot} pid={process.pid}",
-        )
-        self._write_log(
-            "DYNAMIC_PRODUCT_COLLISION_CONFIG",
-            f"object_id={task['object_id']} robot={robot} "
-            f"collision_mesh={collision_mesh} entry_position={entry_position!r} "
-            f"entry_rpy={entry_rpy!r} velocity_x={velocity_x:.6f} m/s "
-            f"entry_time={entry_time:.6f} paint_start_time={paint_start_time:.6f}",
         )
 
     @staticmethod
