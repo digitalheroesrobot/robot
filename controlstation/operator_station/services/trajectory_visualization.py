@@ -74,6 +74,7 @@ class TrajectoryVisualizationManager(QObject):
         self._clear_pending = {robot: False for robot in ACTIVE_ROBOTS}
         self._selected_product_name = None
         self._last_megapose_sample_by_object = {}
+        self._seen_entry_objects = set()
         self._conveyor_motion_active = False
         self._conveyor_motion_x = None
         self._conveyor_motion_y = None
@@ -190,6 +191,7 @@ class TrajectoryVisualizationManager(QObject):
                     self._quaternion_from_rpy(*INITIAL_PRODUCT_RPY),
                 )
                 self._last_megapose_sample_by_object.clear()
+                self._seen_entry_objects.clear()
                 self._conveyor_motion_active = False
                 self._conveyor_motion_x = None
                 self._conveyor_motion_last_time = None
@@ -326,6 +328,9 @@ class TrajectoryVisualizationManager(QObject):
             previous_x = previous_sample["x"]
             if not (previous_x < MEGAPOSE_ENTRY_X <= x):
                 return True
+            if object_id in self._seen_entry_objects:
+                return True
+            self._seen_entry_objects.add(object_id)
 
             crossing_fraction = (
                 (MEGAPOSE_ENTRY_X - previous_x) / (x - previous_x)
@@ -372,6 +377,7 @@ class TrajectoryVisualizationManager(QObject):
             self._start_armed = True
             self._visualization_paused = False
             self._last_megapose_sample_by_object.clear()
+            self._seen_entry_objects.clear()
             self._conveyor_motion_active = False
             self._conveyor_motion_last_time = None
         self.status_changed.emit(
@@ -440,6 +446,7 @@ class TrajectoryVisualizationManager(QObject):
             self._visualization_paused = False
             self._start_armed = False
             self._last_megapose_sample_by_object.clear()
+            self._seen_entry_objects.clear()
         self._publish_product_transform()
         self.status_changed.emit("Product visualization returned to its configured INITIAL pose.")
         return True
@@ -452,6 +459,7 @@ class TrajectoryVisualizationManager(QObject):
             self._trajectory_markers = {robot: [] for robot in ACTIVE_ROBOTS}
             self._selected_product_name = None
             self._last_megapose_sample_by_object.clear()
+            self._seen_entry_objects.clear()
             self._conveyor_motion_active = False
             self._conveyor_motion_last_time = None
             self._conveyor_velocity_x = None
