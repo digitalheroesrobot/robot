@@ -27,7 +27,6 @@ class PaintingOrchestrator(QObject):
     state_changed = Signal(str, str)
     metrics_changed = Signal(object)
     painting_activity_changed = Signal(int, bool)
-    REQUIRED_PAINT_ROBOTS = (1, 2, 3)
     WORKSPACE = Path.home() / "openarmx_ws"
     SCRIPTS_DIR = WORKSPACE / "openarmx-control" / "scripts"
     SETUP_FILE = WORKSPACE / "install" / "setup.bash"
@@ -452,7 +451,8 @@ class PaintingOrchestrator(QObject):
         )
         if (
             object_id not in self._fully_painted_objects
-            and set(self.REQUIRED_PAINT_ROBOTS).issubset(completed)
+            and bool(ACTIVE_ROBOTS)
+            and set(ACTIVE_ROBOTS).issubset(completed)
         ):
             self._fully_painted_objects.add(object_id)
             self._fully_painted_count += 1
