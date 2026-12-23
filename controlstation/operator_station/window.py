@@ -314,11 +314,6 @@ class OperatorHMI(QMainWindow):
         self.megapose_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.megapose_view.setFixedHeight(270)
         mp.addWidget(self.megapose_view, 1)
-        self.megapose_status = QLabel("FAKE MEGAPOSE INPUT")
-        self.megapose_status.setObjectName("MetricUnit")
-        self.megapose_status.setFixedHeight(22)
-        self.megapose_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        mp.addWidget(self.megapose_status, 0)
         rail.addWidget(self.megapose_frame, 0)
 
         self.robot_frame = QFrame()
@@ -715,9 +710,6 @@ class OperatorHMI(QMainWindow):
         self.megapose_layout.insertWidget(0, widget, 1)
         widget.setFixedHeight(248)
         widget.show()
-
-    def set_megapose_status(self, message):
-        self.megapose_status.setText(str(message))
 
     def set_environment_widget(self, widget):
         self._environment_widget = widget
