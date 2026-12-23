@@ -235,11 +235,11 @@ class OperatorHMI(QMainWindow):
 
         self.camera_pane = ViewPane("REAL CAMERA", "LIVE CAMERA FEED")
         self.trajectory_pane = ViewPane("REAL PAINTING TRAJECTORY", "SELECT REAL OR SIMULATION TO START THE ROBOT ENVIRONMENT.")
-        self.camera_pane.expand_button.setIcon(self._draw_action_icon("expand", "#8EAAC2"))
-        self.trajectory_pane.expand_button.setIcon(self._draw_action_icon("expand", "#8EAAC2"))
+        self.camera_pane.expand_button.setIcon(self._draw_action_icon("expand", "#55E6D2"))
+        self.trajectory_pane.expand_button.setIcon(self._draw_action_icon("expand", "#55E6D2"))
         self.camera_pane.expand_button.setIconSize(QSize(18, 18))
         self.trajectory_pane.expand_button.setIconSize(QSize(18, 18))
-        self.trajectory_pane.retry_button.setIcon(self._draw_action_icon("retry", "#4A9BEE"))
+        self.trajectory_pane.retry_button.setIcon(self._draw_action_icon("retry", "#55E6D2"))
         self.trajectory_pane.retry_button.setIconSize(QSize(30, 30))
         self.trajectory_pane.retry_button.clicked.connect(self.retry_environment.emit)
         self.camera_pane.expand_button.clicked.connect(lambda: self._toggle_expand("camera"))
@@ -276,7 +276,7 @@ class OperatorHMI(QMainWindow):
         controls.addStretch(1)
         reset_button = QPushButton("RESET")
         reset_button.setObjectName("ResetButton")
-        reset_button.setIcon(self._draw_action_icon("reset", "#4A9BEE"))
+        reset_button.setIcon(self._draw_action_icon("reset", "#42C7F5"))
         reset_button.setIconSize(QSize(30, 30))
         reset_button.setMinimumSize(230, 68)
         reset_button.setEnabled(False)
@@ -857,7 +857,7 @@ class OperatorHMI(QMainWindow):
             dialog.setFixedWidth(520)
             layout = QVBoxLayout(dialog)
             title = QLabel("SHUTTING DOWN ROBOT SYSTEM")
-            title.setStyleSheet("color:#398AF3; font-size:20px; font-weight:800;")
+            title.setStyleSheet("color:#55E6D2; font-size:20px; font-weight:800;")
             layout.addWidget(title)
             self._shutdown_status = QLabel(message)
             self._shutdown_status.setWordWrap(True)
@@ -867,7 +867,12 @@ class OperatorHMI(QMainWindow):
             self._shutdown_progress.setRange(0, 0)
             self._shutdown_progress.setTextVisible(False)
             layout.addWidget(self._shutdown_progress)
-            dialog.setStyleSheet("QDialog { background:#081B2D; border:1px solid #31516D; }")
+            dialog.setStyleSheet("""
+                QDialog { background:#0B1118; border:1px solid #286071; }
+                QProgressBar { background:#07121A; border:1px solid #24404C;
+                    border-radius:4px; min-height:14px; }
+                QProgressBar::chunk { background:#39CFC3; border-radius:3px; }
+            """)
             self._shutdown_dialog = dialog
         self._shutdown_status.setText(message)
         self._shutdown_dialog.show()
