@@ -1237,6 +1237,7 @@ class OpenArmXCSVTcpJsonPath(Node):
                             f'controller will remain available for retry: {error}'
                         )
                         last_ack_error_log = now
+                    time.sleep(0.10)
 
             if retry_file and os.path.isfile(retry_file):
                 try:
