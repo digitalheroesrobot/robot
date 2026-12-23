@@ -261,8 +261,8 @@ class OperatorHMI(QMainWindow):
         controls.addStretch(1)
         self.control_buttons = []
         for label, name, icon_name, icon_color in (
-            ("START", "StartButton", "start", "#31C6A5"),
-            ("STOP", "StopButton", "stop", "#F05D68"),
+            ("START", "StartButton", "start", "#55E6D2"),
+            ("STOP", "StopButton", "stop", "#F07A82"),
         ):
             button = QPushButton(label)
             button.setObjectName(name)
