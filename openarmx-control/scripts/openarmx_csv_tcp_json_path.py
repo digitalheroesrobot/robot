@@ -2,7 +2,6 @@
 
 import argparse
 import copy
-import copy
 import csv
 import json
 import math
