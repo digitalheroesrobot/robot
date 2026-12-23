@@ -100,13 +100,8 @@ class PaintingOrchestrator(QObject):
         self.IPC_DIR.mkdir(parents=True, exist_ok=True)
         self._product = dict(selected_product)
         self._armed = True
-        self._seen_objects.clear()
         self._objects.clear()
-        self._entry_crossing_count = 0
-        self._fully_painted_count = 0
-        self._fully_painted_objects.clear()
         self._last_object_speed_mm_s = None
-        self._sequence = 0
         self._emit_metrics(None)
         self._stop_unverified_robots.clear()
         self._timer.start()
@@ -687,17 +682,12 @@ class PaintingOrchestrator(QObject):
         else:
             self._armed = False
             self._product = None
-            self._sequence = 0
-            self._entry_crossing_count = 0
-            self._fully_painted_count = 0
-            self._fully_painted_objects.clear()
+            self._objects.clear()
             self._last_object_speed_mm_s = None
             self._emit_metrics(None)
             self._pause_started_at = None
             self._pause_wait_started_at = None
             self._current = {robot: None for robot in ACTIVE_ROBOTS}
-            self._seen_objects.clear()
-            self._objects.clear()
             for queue in self._queues.values():
                 queue.clear()
             self._set_state(
