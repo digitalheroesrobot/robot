@@ -5605,8 +5605,7 @@ class MainWindow(QMainWindow):
                     profile=profile,spacing=float(self.robot_settings["waypoint_spacing_mm"]),
                     tilt=configured_tilt,motion=conveyor_settings)
                 analysis_function=search
-                search_kwargs.update(confirmed_only=not search_x,retain_jobs=grouped_x,
-                    atx_preferred_speed_mm_s=float(self.robot_settings["painting_speed_mm_s"]))
+                search_kwargs.update(confirmed_only=not search_x,retain_jobs=grouped_x)
             except Exception as exc:
                 QMessageBox.warning(self,"Analyse Trajectory 3",str(exc))
                 return

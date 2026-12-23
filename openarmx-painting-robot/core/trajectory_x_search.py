@@ -168,7 +168,7 @@ def _rank_alternatives(scene, rows, source_unit, base, remaining, current, axis,
 def search(records, product_transform, source_unit, reachability_dir, *,
            robot_product_transform, product_world_x_m, world_x_robot_direction,
            search_context, progress_callback=None, stop_event=None, scene_factory=None,
-           analyse=None, confirmed_only=False, retain_jobs=False, atx_preferred_speed_mm_s=None, **kwargs):
+           analyse=None, confirmed_only=False, retain_jobs=False, **kwargs):
     """Validate confirmed groups sequentially; AT3 may search saved Xs with isolated workers.
 
     Independent group diagnostics only. No edits, no execution sidecar, and no
@@ -215,14 +215,24 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             atx_bounds=None
             if confirmed_only:
                 from core.atx_route_draft import group_speed_bounds
+                from core.trajectory_reachability import _unit_scale_to_meters
                 atx_bounds=group_speed_bounds(rows,kwargs.get("fixed_x_min_paint_speed_mm_s",30.) or 30.,
                     kwargs.get("fixed_x_paint_speed_mm_s",300.) or 300.,start_x=start_x,
                     conveyor_mm_s=float(context.get("motion",{}).get("workspace_conveyor_speed_mm_s",0.)),
-                    preferred_cap=atx_preferred_speed_mm_s)
+                    source_mm_factor=_unit_scale_to_meters(source_unit)*1000.)
                 if atx_bounds is not None:
                     low,high=atx_bounds
                     group_kwargs.update(fixed_x_min_paint_speed_mm_s=low,fixed_x_paint_speed_mm_s=high)
-                    log(f"[AT2] ATX preferred {high:.3f} mm/s; permitted window-compatible cruise {low:.3f}–{high:.3f} mm/s. Full preflight required.")
+                    if np.isclose(low,high,atol=1e-9,rtol=0):
+                        if all("_atx_window_s" in r for r in rows):
+                            first=rows[0]; window=float(first["_atx_window_s"])
+                            length=float(first["_atx_target_speed_mm_s"])*float(first["_atx_painting_time_s"])
+                            log(f"[AT2 TIMING] ATX X={start_x:.6f}..{first['_atx_end_x_m']:.6f} m; "
+                                f"window={window:.6f}s; length={length:.6f} mm; exact cruise={low:.6f} mm/s.")
+                        else:
+                            log(f"[AT2] ATX exact cruise {low:.6f} mm/s.")
+                    else:
+                        log(f"[AT2] ATX preferred {high:.3f} mm/s; permitted window-compatible cruise {low:.3f}–{high:.3f} mm/s. Full preflight required.")
             if confirmed_only:
                 candidates,note=[start_x],"Confirmed X only; no alternative search."
             else:

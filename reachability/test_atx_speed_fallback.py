@@ -53,21 +53,40 @@ class SpeedFallbackTests(unittest.TestCase):
             retime_group_records(r,50.,bounds)
         with self.assertRaisesRegex(ValueError,"conveyor"):
             group_speed_bounds(r,30.,300.,start_x=.5,conveyor_mm_s=31.)
-    def test_hole_starts_at_minimum_but_can_certify_faster(self):
-        r=rows()
-        for row in r:
-            row["_hole_route"]=True
-            row["_atx_target_speed_mm_s"]=30.
-            row["_atx_painting_time_s"]=6.
-        bounds=group_speed_bounds(r,30.,300.,start_x=.5,conveyor_mm_s=30.,preferred_cap=150.)
-        self.assertEqual(bounds,(30.,150.))
-        faster=retime_group_records(r,90.,bounds)
-        self.assertEqual(faster[0]["_atx_painting_time_s"],2.)
-        # Previously saved 150 mm/s hole paths also have a slower legal range.
-        previous=rows()
-        for row in previous:row["_hole_route"]=True
-        self.assertEqual(group_speed_bounds(previous,30.,300.,start_x=.5,conveyor_mm_s=30.,
-                                           preferred_cap=150.),(30.,150.))
+    def test_hole_exact_window_cruise_never_uses_normal_default(self):
+        for saved_speed in (150.,60.39):
+            length=201.3
+            window=(.735-.635)/.03
+            r=rows(window=window,length=length)
+            for row in r:
+                row[FIELD]=.635
+                row["_hole_route"]=True
+                row["_atx_end_x_m"]=.735
+                row["_atx_target_speed_mm_s"]=saved_speed
+                row["_atx_painting_time_s"]=length/saved_speed
+            bounds=group_speed_bounds(r,30.,300.,start_x=.635,conveyor_mm_s=30.,
+                                      source_mm_factor=1.)
+            np.testing.assert_allclose(bounds,[60.39,60.39])
+            exact=retime_group_records(r,bounds[0],bounds)
+            self.assertAlmostEqual(exact[0]["_atx_painting_time_s"],window)
+            with self.assertRaisesRegex(ValueError,"outside"):
+                retime_group_records(r,150.,bounds)
+            r[-1]["nozzle_point_product"][0]+=1.
+            with self.assertRaisesRegex(ValueError,"length changed"):
+                group_speed_bounds(r,30.,300.,start_x=.635,conveyor_mm_s=30.,source_mm_factor=1.)
+
+    def test_hole_at2_uses_exact_calculated_speed_only(self):
+        r=rows(window=3.,length=180.)
+        for row in r:row["_hole_route"]=True
+        calls=[]
+        def analyse(source,*args,**kw):
+            low,high=kw["fixed_x_min_paint_speed_mm_s"],kw["fixed_x_paint_speed_mm_s"]
+            calls.append((low,high))
+            return result(source,low,high,[60.])
+        report=self.run_search(r,analyse)
+        np.testing.assert_allclose(calls,[(60.,60.)])
+        self.assertAlmostEqual(report["validated_job"]["source_records"][0]["_atx_painting_time_s"],3.)
+        self.assertEqual(report["validated_job"]["plan"]["atx_certified_speed_mm_s"],60.)
 
     def test_exact_when_no_slack_or_single_station(self):
         r=rows(window=1.2)

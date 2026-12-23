@@ -130,8 +130,8 @@ def group_speed(rows,minimum,maximum):
     return float(tagged[0])
 
 
-def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,preferred_cap=None):
-    """ATX target is a preferred ceiling; never slow below the saved X window."""
+def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_factor=None):
+    """Hole uses the exact window-calculated cruise, never the normal default."""
     preferred=group_speed(rows,minimum,maximum)
     if preferred is None:return None
     hole=bool(rows) and all(r.get("_hole_route") or
@@ -158,13 +158,19 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,preferred_ca
     if floor>preferred+1e-7:
         raise ValueError("ATX selected window cannot fit the preferred painting speed.")
     if hole:
-        # Start with the window-calculated minimum. AT2 may certify faster
-        # candidates up to the normal configured preference, never past the
-        # approved maximum; no fixed 150 mm/s requirement.
-        cap=preferred if preferred_cap is None else float(preferred_cap)
-        if not math.isfinite(cap) or cap<=0:
-            raise ValueError("Invalid configured painting speed.")
-        return min(preferred,floor),min(maximum,max(floor,cap))
+        # Audit the finalized nozzle arc in the original CAD units. The
+        # selected X interval, not the normal robot default, fixes cruise.
+        if source_mm_factor is not None:
+            if not math.isfinite(source_mm_factor) or source_mm_factor<=0:
+                raise ValueError("Invalid Hole trajectory source unit.")
+            points=np.asarray([r["nozzle_point_product"] for r in rows],float)
+            strokes=[(r.get("group_id"),r.get("stroke_id")) for r in rows]
+            same=np.asarray([a==b for a,b in zip(strokes,strokes[1:])],bool)
+            arc_mm=float(np.linalg.norm(np.diff(points,axis=0),axis=1)[same].sum())*source_mm_factor
+            if not math.isclose(arc_mm,preferred*nominal,rel_tol=1e-6,abs_tol=1e-5):
+                raise ValueError("Hole ATX trajectory length changed; regenerate ATX and Finish Spray Path.")
+        exact=min(preferred,floor)
+        return exact,exact
     return min(preferred,floor),preferred
 
 
