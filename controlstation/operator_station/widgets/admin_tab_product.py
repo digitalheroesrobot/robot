@@ -18,6 +18,7 @@ class AdminTabProduct(QWidget):
     def __init__(self, products_dir, megapose_widget=None, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet("background:#0B1118;")
         self.catalog = ProductCatalog(products_dir)
         self.megapose_widget = megapose_widget
         self.selected_names = set()
