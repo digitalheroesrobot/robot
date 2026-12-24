@@ -614,6 +614,13 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     if candidate is not None and (primary is None or coverage_rank(candidate)<coverage_rank(primary)):
                         primary=candidate
             if primary is None or not reachable<=set(primary["pose_ids"]):
+                from core.atx_side_baseline import coverage_graph_route
+                graph=coverage_graph_route(tracks,geometry["strokes"],by_id,pose_index,
+                    grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,
+                    reachable,profile,corridor_mm,len(set(primary["pose_ids"])) if primary else 0)
+                if graph is not None and (primary is None or coverage_rank(graph)<coverage_rank(primary)):
+                    primary=graph
+            if primary is None or not reachable<=set(primary["pose_ids"]):
                 from core.atx_side_baseline import recover_continuous_baseline
                 recovery=recover_continuous_baseline(all_sets,tracks,
                     geometry["strokes"],by_id,pose_index,grid,passed,occupied,lo,hi,

@@ -67,6 +67,34 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(len(result["failed_groups"]),1)
         return result["failed_groups"][0]["preview_route"]
 
+    def test_coverage_graph_finds_connected_component_not_only_one_guide(self):
+        from core.atx_side_baseline import coverage_graph_route
+        poses=self.cat["poses"]
+        guides=self.cat["_standard_geometry"]["strokes"]
+        tracks=[]
+        for si,guide in enumerate(guides):
+            items=[(i,p) for i,p in enumerate(poses) if p["standard_stroke_index"]==si]
+            xyz=np.asarray([p["nozzle"] for p in guide["points"]])
+            tracks.append((si,items,xyz,np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]))
+        by_id={p["pose_id"]:p for p in poses}
+        indices={p["pose_id"]:i for i,p in enumerate(poses)}
+        grid=np.asarray(self.cat["world_x_m"])
+        passed={i:set(range(len(poses))) for i in range(len(grid))}
+        for blocked,expected in ((False,set(range(1,10))),(True,set(range(4,10)))):
+            with self.subTest(blocked=blocked):
+                search=PlaneSearch(blocked=blocked)
+                route=coverage_graph_route(tracks,guides,by_id,indices,grid,passed,
+                    np.zeros(len(grid)-1,bool),0,len(grid)-1,np.eye(4),.03,350.,
+                    search,lambda:None,set(by_id),self.f.profile,20.,incumbent=3)
+                self.assertIsNotNone(route)
+                self.assertEqual(set(route["pose_ids"]),expected)
+                self.assertTrue(route["coverage_graph"])
+                self.assertAlmostEqual(route["speed_mm_s"],route["length_mm"]/6.)
+                self.assertEqual(route["start_x_m"],grid[0])
+                self.assertEqual(route["end_x_m"],grid[-1])
+                from core.atx_side_fixed_baseline import audit_fixed_baseline
+                audit_fixed_baseline(route,route["connected_points"],search,self.f.profile,np.eye(4),.03)
+
     def test_both_robots_keep_all_anchors_and_dense_points_and_use_exact_time(self):
         for name in ("robot1","robot2","robot3"):
             with self.subTest(robot=name):

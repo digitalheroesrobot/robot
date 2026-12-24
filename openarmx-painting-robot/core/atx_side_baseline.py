@@ -433,3 +433,158 @@ def recover_continuous_baseline(part_sets, tracks, guides, by_id, pose_index,
     best["adaptive_baseline"]=effective>corridor+1e-7
     best["requested_corridor_mm"]=float(corridor)
     return best
+
+
+def coverage_graph_route(tracks, guides, by_id, pose_index, grid, passed, occupied,
+                         lo, hi, product, conveyor, maximum, search, stop, reachable,
+                         profile, corridor, incumbent=0):
+    """Coverage-first, bounded endpoint graph on individually checked guide fragments.
+
+    Every reachable anchor is a candidate, regardless of the original guide's
+    local slope. A failed guide or edge does not invalidate other graph nodes.
+    The graph is a search heuristic, not a collision or coating certificate.
+    Final admission uses the same full-window fixed-baseline audit as before.
+    """
+    from core.atx_anchor_recovery import exact_anchor
+    from core.atx_side_fixed_baseline import fit_fixed_baseline
+    if hi<=lo or not reachable or np.any(occupied[lo:hi]):return None
+    start,end=float(grid[lo]),float(grid[hi])
+    duration=(end-start)/conveyor
+    budget=duration*maximum
+    travel=1000.*(end-start)
+    nodes=[];seen=set()
+    def add(si,ids):
+        stop()
+        key=tuple(ids)
+        if key in seen:return False
+        seen.add(key)
+        row=part_points(dict(standard_stroke_index=si,pose_ids=ids,reverse=False),guides,by_id)
+        if not row:return False
+        if len(row)==1:
+            if exact_anchor(dict(row[0],pose_id=ids[0]),search) is None:return False
+        elif not check_points(row,search,stop):return False
+        length=float(_arc(row)[-1])
+        if length>budget+1e-7:return False
+        nodes.append((row,frozenset(ids),length))
+        return True
+    # Split at unreachable anchors and at invalid original guide segments.
+    # Do not discard a whole guide because one of its CAD chords failed.
+    def fragments(si,ids):
+        if not ids or add(si,ids):return
+        if len(ids)>1:
+            mid=len(ids)//2
+            fragments(si,ids[:mid]);fragments(si,ids[mid:])
+    for si,items,_,_ in tracks:
+        if si<0:continue
+        ids=[]
+        for _,p in items:
+            if p["pose_id"] in reachable:ids.append(p["pose_id"])
+            else:fragments(si,ids);ids=[]
+        fragments(si,ids)
+    covered=set().union(*(n[1] for n in nodes))
+    for k in sorted(reachable-covered):
+        si=by_id[k].get("standard_stroke_index",-1)
+        if si>=0:add(si,[k])
+    if len(nodes)<2:return None
+    brackets={k:_brackets([pose_index[k]],grid,passed,lo,hi,single=True) for k in covered|set().union(*(n[1] for n in nodes))}
+    # Each node has two possible travel directions; rank edges by actual
+    # coverage and distance, with conveyor-direction preference as a tie-break.
+    orientations=[(i,rev) for i,(row,_,_) in enumerate(nodes)
+                  for rev in ((False,True) if len(row)>1 else (False,))]
+    rows={o:(nodes[o[0]][0][::-1] if o[1] else nodes[o[0]][0]) for o in orientations}
+    endpoints={o:np.asarray([rows[o][0]["nozzle_mm"],rows[o][-1]["nozzle_mm"]]) for o in orientations}
+    world={o:p@product[:3,:3].T for o,p in endpoints.items()}
+    edge_cache={}
+    max_edges=max(96,min(240,8*len(nodes)))
+    def edge(a,b):
+        key=(a,b)
+        if key not in edge_cache:
+            if len(edge_cache)>=max_edges:return None
+            left,right=rows[a],rows[b]
+            # Prefer tangent-matched turns. CAD-checked direct/geodesic
+            # alternatives can still be submitted for AT2 dynamic validation.
+            bridge=rounded_connector(left,right,search,stop) if min(len(left),len(right))>1 else None
+            if bridge is None:bridge=search.connect(left[-1],right[0])
+            edge_cache[key]=bridge
+        return edge_cache[key]
+    # State = oriented graph path, original IDs, checked points, length.
+    beam=[((o,),nodes[o[0]][1],rows[o],nodes[o[0]][2]) for o in orientations]
+    def score(s):
+        path,ids,chain,length=s
+        p=np.asarray([v["nozzle_mm"] for v in chain])@product[0,:3]
+        arc=_arc(chain)
+        span=float(np.ptp(p+travel*arc/arc[-1])) if arc[-1]>1e-8 else float("inf")
+        return (-len(ids),span,length,path)
+    # Retain diverse endpoints, not just variants of one longest guide.
+    finalists=[]
+    for depth in range(len(nodes)):
+        stop()
+        candidates=sorted(beam,key=score)
+        finalists.extend(s for s in candidates[:4] if len(s[1])>incumbent and s[3]>1e-8)
+        if not candidates or len(candidates[0][1])==len(reachable):break
+        children=[]
+        # All nodes can seed the first expansion. Subsequent layers retain
+        # endpoint diversity under a bounded, deterministic search budget.
+        for path,ids,chain,length in candidates:
+            stop()
+            last=path[-1]
+            options=[]
+            for o in orientations:
+                _,target,run_length=nodes[o[0]]
+                if ids&target:continue
+                gap=float(np.linalg.norm(endpoints[last][1]-endpoints[o][0]))
+                if length+gap+run_length>budget+1e-7:continue
+                backwards=max(0.,float(world[o][0,0]-world[last][1,0]))
+                options.append((gap+backwards*.5,-len(target),o))
+            accepted=0
+            for _,__,o in sorted(options):
+                bridge=edge(last,o)
+                if bridge is None:continue
+                joined,_=join_pair(chain,rows[o],bridge)
+                if joined is None or len(joined)>30000:continue
+                arc=_arc(joined)
+                if np.any(np.diff(arc)<=1e-8) or arc[-1]>budget+1e-7:continue
+                children.append((path+(o,),ids|nodes[o[0]][1],joined,float(arc[-1])))
+                accepted+=1
+                if accepted>=4:break
+        if not children:break
+        beam=[];keys=set();ends={}
+        for s in sorted(children,key=score):
+            key=(s[1],s[0][-1])
+            if key in keys or ends.get(s[0][-1],0)>=2:continue
+            keys.add(key);ends[s[0][-1]]=ends.get(s[0][-1],0)+1;beam.append(s)
+            if len(beam)>=16:break
+    # Check complete moving arrivals and every CAD witness. Try different
+    # orders and coverage levels; never publish an unvalidated graph chain.
+    best=None;tried=set()
+    ranked=sorted(finalists,key=score)
+    attempts=0
+    for path,ids,chain,length in ranked:
+        stop()
+        if best is not None and len(ids)<len(set(best["pose_ids"])):break
+        if path in tried:continue
+        tried.add(path)
+        arr=[k for p in chain for k in p.get("atx_pose_ids",[])]
+        if set(arr)!=ids or any(not brackets[k] for k in ids):continue
+        part=dict(pose_ids=arr,connected_points=chain,standard_stroke_index=-1,
+            reverse=False,start_x_m=start,end_x_m=end,checked_bracket_x_m=[start,end],
+            length_mm=length,speed_mm_s=length/duration,window_s=duration,
+            painting_time_s=duration,reserved_until_x_m=end,
+            stationary_start_checked={pose_index[k] for k in ids}<=passed.get(lo,set()),
+            connected_stroke_count=len({by_id[k].get("standard_stroke_index") for k in ids}),
+            baseline_first=True,endpoint_first=True,source_anchor_brackets={k:brackets[k] for k in ids})
+        fitted=fit_fixed_baseline(part,chain,search,profile,product,conveyor,maximum,500.,stop,
+                                 compression_values=(0.,))
+        attempts+=1
+        if fitted is not None:
+            rank=lambda p:(-len(set(p["pose_ids"])),p["fixed_baseline"]["max_deviation_mm"],p["length_mm"])
+            if best is None or rank(fitted)<rank(best):best=fitted
+        if attempts>=24:break
+    if best is None:return None
+    seed=dict(best,source_anchor_brackets={k:brackets[k] for k in best["pose_ids"]})
+    refined=fit_fixed_baseline(seed,best["fixed_baseline_source_points"],search,profile,
+        product,conveyor,maximum,500.,stop,compression_values=(1.,.8,.6,.4,.2,0.))
+    if refined is not None and refined["fixed_baseline"]["max_deviation_mm"]<best["fixed_baseline"]["max_deviation_mm"]:
+        best=refined
+    best["coverage_graph"]=True
+    return best
