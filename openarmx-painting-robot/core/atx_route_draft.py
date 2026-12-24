@@ -92,6 +92,19 @@ def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing
     return result
 
 
+def curvature_surface_route(route,strokes):
+    """Opt in only on locally verified general/manual exterior geometry."""
+    methods=route.get("surface_methods") or {}
+    # Manual controls have "auto" metadata. Never override explicit
+    # Circle, Edge, Hole, Side or bore provenance, even on mixed groups.
+    if (not strokes or route.get("side_partials") or
+            any(s.get("internal") or s.get("hole_route") for s in strokes) or
+            any(m!="auto" for m in methods.values())):
+        return False
+    return (route.get("manual_controls") is True or
+            bool(methods) and all(s.get("source_pattern")=="contour" for s in strokes))
+
+
 def draft_records(result,factor,actor,spacing):
     from core.standard_drafts import draft_route_records
     from core.confirmed_world_x import confirm_strokes
@@ -494,7 +507,7 @@ def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spaci
                     search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
                 if not check_partial_bore_endpoints(raw,converted,vertices,faces,labels,allowed,profile,spacing,search):
                     raise ValueError(f"Group {gid}: partial bore entry or withdrawal blocked at the selected arc endpoints.")
-            strokes.append(dict(points=converted,surface=int(raw["patch_id"]),internal=internal))
+            strokes.append(dict(points=converted,surface=int(raw["patch_id"]),internal=internal,source_pattern=raw.get("pattern")))
     if len(strokes)>1 and search is None:
         search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
     return strokes,search
@@ -853,6 +866,11 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                             path=[a]
                         else:path.extend([*bridge,a])
                     strokes.append(dict(points=path,surface=path[0]["surface_id"],internal=False))
+        # Opt in only on known general/manual exterior routes, never the
+        # explicit Circle, Contour/Edge, Hole, Side or bore methods.  For
+        # Automatic, require actual regenerated non-circular standard guides;
+        # old unclassified catalogues keep their original policy.
+        curvature_surface=curvature_surface_route(route,strokes)
         separate_bore_arcs=len(strokes)>1 and any(s.get("internal") for s in strokes)
         if len(strokes)>1 and not separate_bore_arcs and not side_parts:
             strokes=join_strokes(strokes,search,lambda:None)
@@ -941,6 +959,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                             guide["_atx_side_fixed_baseline"]=True
                 r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
             expanded=expand_standard_drafts(dense,factor,actor,spacing)
+            if curvature_surface:
+                for row in expanded:
+                    row["_atx_curvature_surface"]=True
             if side_parts:
                 from core.atx_side_surface import unscheduled_anchors
                 # Keep the full original unscheduled pose records as

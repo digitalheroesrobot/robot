@@ -126,6 +126,15 @@ def _exterior_surface_arc(model,node,rows):
                     i in getattr(node,"fixed_x_internal_rows",set()) for i in rows))
 
 
+def _curvature_surface_enabled(model,node,rows):
+    """Explicit general surface opt-in; never infer a method from geometry."""
+    constraints=getattr(node,"alternative_constraints",{})
+    return (_exterior_surface_arc(model,node,rows)
+            and all(i in getattr(node,"fixed_x_curvature_rows",set())
+                    and i not in getattr(node,"fixed_x_side_windows",{})
+                    and constraints[i].source=="PICKED_SURFACE" for i in rows))
+
+
 def _side_adaptive_window(node,rows):
     """Only complete, explicitly identified exterior ATX side slots opt in."""
     windows=getattr(node,"fixed_x_side_windows",{})
@@ -828,6 +837,12 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                     yield from surface_dynamics_candidates(model,targets,reference,seed,
                         constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
                         node.check_stop,budget=18.,log=log)
+                if _curvature_surface_enabled(model,node,rows):
+                    for i,seed in enumerate(branches):
+                        log(f"Curvature-aware surface branch {i+1}/{len(branches)}")
+                        yield from surface_dynamics_candidates(model,targets,reference,seed,
+                            constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+                            node.check_stop,budget=45.,curvature=True,log=log)
                 # An exact boundary knot may be necessary for a valid pose;
                 # don't make the interior heuristic a new acceptance gate.
                 for seed in branches:

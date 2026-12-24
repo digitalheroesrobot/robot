@@ -18,6 +18,7 @@ def save_failure(node, targets, section, limits, seeds, alternate_seed,
     holes=getattr(node,"fixed_x_hole_rows",set())
     constraints=getattr(node,"alternative_constraints",{})
     windows=getattr(node,"fixed_x_side_windows",{})
+    route_methods=getattr(node,"fixed_x_route_methods",{})
     def array(value):
         return None if value is None else np.asarray(value).tolist()
     def surface(i):
@@ -40,6 +41,7 @@ def save_failure(node, targets, section, limits, seeds, alternate_seed,
         "targets":[{"row":int(t.row_index),"group_id":str(getattr(t,"group_id","")),
                     "pose":[float(getattr(t,k)) for k in "x y z qx qy qz qw".split()],
                     "internal":t.row_index in internal,"hole":t.row_index in holes,
+                    "route_method":route_methods.get(t.row_index,""),
                     "surface_constraint":t.row_index in constraints,
                     "surface_constraint_detail":surface(t.row_index),
                     "side_window_s":float(windows[t.row_index]) if t.row_index in windows else None}

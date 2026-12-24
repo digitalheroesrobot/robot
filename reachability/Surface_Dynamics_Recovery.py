@@ -55,9 +55,71 @@ def chord_dynamics(q, xyz, jp, speed):
     return vel,acc,jv,ja
 
 
+def curvature_clock(points, *, gain=2.5):
+    """Allocate more TCP arc distance near sharp source turns.
+
+    This is a *proposal* clock in metres, not a timing override. The sum
+    remains the original length. The eventual FK path is retimed at the
+    unchanged cruise and must retain all original source witnesses.
+    """
+    xyz=np.asarray(points,float)
+    edge=np.diff(xyz,axis=0)
+    length=np.linalg.norm(edge,axis=1)
+    if len(length)<3 or not np.isfinite(length).all() or np.min(length)<1e-8:
+        raise PlanRejected("Degenerate surface curvature clock")
+    tangent=edge/length[:,None]
+    turn=np.arccos(np.clip(np.sum(tangent[:-1]*tangent[1:],axis=1),-1.,1.))
+    # Smooth support around each vertex: adjacent two edges get the
+    # greatest arc allowance; smoothly taper the redistribution.
+    score=np.zeros(len(length))
+    for offset,weight in ((0,1.),(1,.65),(2,.3),(3,.1)):
+        for shift in (-offset,offset+1):
+            idx=np.arange(len(turn))+shift
+            ok=(idx>=0)&(idx<len(length))
+            np.maximum.at(score,idx[ok],weight*np.sin(turn[ok]/2.)**2)
+    desired=length*(1.+gain*score)
+    return desired*(length.sum()/desired.sum()), turn
+
+
+def curvature_pose_seed(hits, rotations, distances, reference, desired, tilt_deg):
+    """Smooth the nozzle guide, not the spray-hit polyline.
+
+    Solve a regularized Cartesian guide in the nonuniform proposed arc
+    parameter, then project each point onto its original standoff sphere.
+    All source hits remain exact. The guide is only an IK initializer;
+    it is neither a collision check nor an accepted trajectory.
+    """
+    n=len(hits)
+    clock=np.r_[0.,np.cumsum(desired)]
+    scale=float(np.median(desired))
+    dt=np.diff(clock)/scale
+    # Curvature of a nonuniform piecewise-linear position guide.
+    a=2./((dt[:-1]+dt[1:])*dt[:-1])
+    c=2./((dt[:-1]+dt[1:])*dt[1:])
+    i=np.arange(n-2)
+    D=csr_matrix((np.r_[a,-a-c,c],(np.tile(i,3),np.r_[i,i+1,i+2])),shape=(n-2,n))
+    from scipy.sparse.linalg import spsolve
+    # Balance smoothing and proximity to the already selected positions.
+    # Project onto each original hit sphere and permitted tilt cone.
+    guide=spsolve(eye(n,format="csr")+8.*(D.T@D),reference[:,:3])
+    original_axis=rotations[:,:,2]
+    v=hits-guide; norm=np.linalg.norm(v,axis=1)
+    axis=np.divide(v,norm[:,None],out=original_axis.copy(),where=norm[:,None]>1e-12)
+    dot=np.clip(np.einsum("ni,ni->n",axis,original_axis),-1.,1.)
+    tangent=axis-dot[:,None]*original_axis
+    tangent_norm=np.linalg.norm(tangent,axis=1)
+    tangent=np.divide(tangent,tangent_norm[:,None],out=np.zeros_like(tangent),where=tangent_norm[:,None]>1e-12)
+    angle=np.minimum(np.arccos(dot),np.radians(max(0.,tilt_deg-.1)))
+    axis=np.cos(angle)[:,None]*original_axis+np.sin(angle)[:,None]*tangent
+    # Opposite/undefined direction: retain the selected original axis.
+    axis[tangent_norm<=1e-12]=original_axis[tangent_norm<=1e-12]
+    p=hits-distances[:,None]*axis
+    return p,axis
+
+
 def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocity,
                                 acceleration,speed,tilt_deg,roll_limit,stop=lambda:None,
-                                *,budget=18.,interior=True,log=lambda _:None):
+                                *,budget=18.,interior=True,curvature=False,log=lambda _:None):
     """Generate whole-stroke alternatives without the dense 80-row SLSQP cap.
 
     Optimize original hits at source knots and between knots, minimize
@@ -87,20 +149,35 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
         dist[i]=np.clip(dist[i],c.minimum_m,c.maximum_m)
     # Include source and interior linear-joint witnesses in the fit itself;
     # they are rechecked at full sampling density by the caller.
-    edges=np.r_[np.repeat(np.arange(n-1),4),n-2]
-    frac=np.r_[np.tile([0.,.25,.5,.75],n-1),1.]
+    # More interior witnesses near turns, where cubic interpolation can
+    # cut a corner even though both end poses are valid.
+    subdivisions=np.full(n-1,4,dtype=int)
+    if curvature:
+        try: _,source_turns=curvature_clock(hits)
+        except PlanRejected:return
+        if np.max(source_turns)<np.radians(20.):return
+        for i in np.flatnonzero(source_turns>=np.radians(20.)):
+            subdivisions[max(0,i-1):min(n-1,i+3)]=8
+    fractions=[np.arange(k,dtype=float)/k for k in subdivisions]
+    edges=np.r_[np.repeat(np.arange(n-1),subdivisions),n-2]
+    frac=np.r_[np.concatenate(fractions),1.]
     u=frac[:,None]; m=len(edges)
     B=csr_matrix((np.r_[1.-frac,frac],(np.tile(np.arange(m),2),
                           np.r_[edges,edges+1])),shape=(m,n))
     T=kron(B,eye(7),format='csr')
     h=hits[edges]*(1-u)+hits[edges+1]*u
     d=dist[edges]*(1-frac)+dist[edges+1]*frac
-    orig_axis=np.vstack([Slerp([0.,1.],rotation[i:i+2])([0.,.25,.5,.75]).as_matrix()[:,:,2]
+    orig_axis=np.vstack([Slerp([0.,1.],rotation[i:i+2])(fractions[i]).as_matrix()[:,:,2]
                          for i in range(n-1)]+[rotation[-1].as_matrix()[None,:,2]])
-    source_idx=np.r_[np.arange(0,m-1,4),m-1]
+    source_idx=np.r_[0,np.cumsum(subdivisions)]
     ref_axis=selected[:,:,2]
     ref_len=float(np.linalg.norm(np.diff(reference[:,:3],axis=0),axis=1).sum())
     if ref_len<=1e-8:return
+    if curvature:
+        desired,turns=curvature_clock(hits)
+        desired*=ref_len/desired.sum()
+        if np.max(turns)<np.radians(20.):return
+        log(f"Curvature-aware surface search: {np.count_nonzero(turns>=np.radians(20.))} sharp turns; fixed cruise {speed*1000:.3f} mm/s")
     lower=np.asarray(model.lower,float); upper=np.asarray(model.upper,float)
     # A knot exactly on a limit can be legal, but even very small cubic
     # excursions then fail. Move the *search* away from active limits,
@@ -114,6 +191,28 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     lo=np.tile(lower+padding,n); hi=np.tile(upper-padding,n)
     x=np.clip(seed.ravel(),lo,hi)
     deadline=time.monotonic()+budget
+    if curvature and callable(getattr(model,"solve",None)):
+        guide,axis=curvature_pose_seed(hits,rotation.as_matrix(),dist,reference,desired,tilt_deg)
+        # Align the original selected frame with the new proposed spray
+        # direction by the shortest rotation; leave roll to redundant IK.
+        base=selected[:,:,2]
+        cross=np.cross(base,axis); size=np.linalg.norm(cross,axis=1)
+        angle=np.arctan2(size,np.clip(np.sum(base*axis,axis=1),-1.,1.))
+        rv=np.divide(cross,size[:,None],out=np.zeros_like(cross),where=size[:,None]>1e-12)*angle[:,None]
+        guide_rotation=Rotation.from_rotvec(rv).as_matrix()@selected
+        fitted=x.reshape(n,7).copy()
+        until=min(deadline,time.monotonic()+min(8.,budget*.2))
+        count=0
+        for i in range(n):
+            stop()
+            if time.monotonic()>=until:break
+            result=model.solve(guide[i],guide_rotation[i],fitted[i])
+            if result is not None:
+                fitted[i]=result[0];count+=1
+        if count==n:
+            x=np.clip(fitted.ravel(),lo,hi)
+            log(f"Curvature-aware nozzle guide: {count}/{n} IK seeds; pending joint optimization")
+        else:log(f"Curvature-aware nozzle guide: {count}/{n} IK seeds; retaining original branch")
     backend=get_backend()
     reg=eye(n*7,format='csr')*.02
     seen=[]
@@ -125,7 +224,8 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
         until=time.monotonic()+remaining/(3-trial)
         cache={}
         cubic=None
-        if trial:
+        spline_acc=None
+        if trial or curvature:
             # Rebuild the proposal clock from the latest actual FK chords.
             # Collocate cubic samples as well as the straight joint-edge
             # witnesses. Keeping both avoids a source-only fit that passes
@@ -133,7 +233,10 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             p_ref,_,_,_=optimizer_fk_batch(model,x.reshape(n,7),backend,stop)
             lengths=np.linalg.norm(np.diff(p_ref,axis=0),axis=1)
             if np.min(lengths)>1e-8:
-                clock=np.r_[0.,np.cumsum(lengths)]
+                # First fit uses the curvature-informed target arc clock;
+                # subsequent fits rebuild it from the actual candidate TCP.
+                clock=np.r_[0.,np.cumsum(desired if curvature and trial==0 else lengths)]
+                lengths=np.diff(clock)
                 middle=np.flatnonzero((frac>0.)&(frac<1.))
                 eidx=edges[middle];f=frac[middle]
                 basis=CubicSpline(clock,np.eye(n),axis=0,bc_type='natural')(
@@ -142,6 +245,14 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                 # heuristic; no approximation reaches hard validation.
                 basis[np.abs(basis)<1e-7]=0.
                 cubic=(csr_matrix(basis),eidx)
+                if curvature:
+                    spline_basis=CubicSpline(clock,np.eye(n),axis=0,bc_type='natural')
+                    # Penalize actual natural-spline curvature at knots and
+                    # midpoints, rather than just a finite difference proxy.
+                    sample=np.sort(np.r_[clock,(clock[1:]+clock[:-1])*.5])
+                    acc_basis=spline_basis(sample,2)*speed**2
+                    acc_basis[np.abs(acc_basis)<1e-7]=0.
+                    spline_acc=kron(csr_matrix(acc_basis),eye(7),format='csr')
         def check():
             stop()
             if time.monotonic()>until:raise TimeoutError("Sparse surface trial budget")
@@ -192,6 +303,23 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             rr=np.r_[geom,penalty(vn,.15,20.).ravel(),penalty(an,.5,120.).ravel(),
                      orient.ravel(),length_err,.02*(flat-seed.ravel())]
             jac=vstack((geom_j,Jv,Ja,orient_j,csr_matrix(gl.ravel()[None,:]*100.),reg),format='csr')
+            if curvature:
+                # Redistribute geometric TCP arc length, not painting speed.
+                # Every original hit stays in the optimization and the sum
+                # is constrained separately to retain the original slot.
+                k=12000. if trial==0 else 6000.
+                edge_rows=np.repeat(np.arange(n-1),7)
+                col_l=np.arange((n-1)*7)
+                jl=-np.einsum('ni,nij->nj',direction,jp0[:-1])
+                jr=np.einsum('ni,nij->nj',direction,jp0[1:])
+                lj=csr_matrix((np.r_[jl.ravel(),jr.ravel()],
+                               (np.r_[edge_rows,edge_rows],np.r_[col_l,col_l+7])),shape=(n-1,n*7))
+                rr=np.r_[rr,k*(ln-desired),8000.*(ln.sum()-ref_len)]
+                jac=vstack((jac,lj*k,csr_matrix(gl.ravel()[None,:]*8000.)),format='csr')
+                if spline_acc is not None:
+                    ac=(spline_acc@flat).reshape(-1,7)/a
+                    rr=np.r_[rr,penalty(ac,.2,60.).ravel()]
+                    jac=vstack((jac,spline_acc.multiply(grad(ac,.2,60.,a))),format='csr')
             if cubic is not None:
                 basis,idx=cubic
                 cp,cr,cjp,cja=optimizer_fk_batch(model,basis@q,backend,check)
@@ -223,14 +351,14 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                    +block_diag(list(cb_j),format='csr')@kron(Lb,eye(7),format='csr'))
                 # Only this is a soft shaping target, not an acceptance
                 # tolerance. The existing 0.1 mm surface gate stays exact.
-                cgain=aim_gain*.7
+                cgain=aim_gain*(1.5 if curvature else .7)
                 rr=np.r_[rr,(er*cgain).ravel()]
                 jac=vstack((jac,cj*cgain),format='csr')
             cache.update(x=flat.copy(),r=rr,jac=jac)
             return rr,jac
         try:
             fit=least_squares(lambda z:evaluate(z)[0],x,jac=lambda z:evaluate(z)[1],
-                bounds=(lo,hi),max_nfev=60,ftol=1e-6,gtol=1e-6,xtol=1e-7,x_scale='jac')
+                bounds=(lo,hi),max_nfev=100 if curvature else 60,ftol=1e-6,gtol=1e-6,xtol=1e-7,x_scale='jac')
             x=fit.x
         except TimeoutError:
             x=cache.get('x',x)

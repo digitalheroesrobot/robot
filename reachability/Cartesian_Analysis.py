@@ -1005,6 +1005,9 @@ def main():
         # Preserve explicit route provenance separately from pose-only targets.
         node.fixed_x_hole_rows = {i for i,row in enumerate(rows,1)
                                   if row.get("route_method")=="HOLE"}
+        node.fixed_x_route_methods = {i:row.get("route_method","") for i,row in enumerate(rows,1)}
+        node.fixed_x_curvature_rows = {i for i,method in node.fixed_x_route_methods.items()
+                                       if method=="CURVATURE_SURFACE"}
         node.fixed_x_side_windows = {i:float(row["side_window_s"])
                                      for i,row in enumerate(rows,1)
                                      if row.get("route_method")=="SIDE_SURFACE" and row.get("side_window_s")}

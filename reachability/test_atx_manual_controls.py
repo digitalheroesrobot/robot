@@ -36,7 +36,8 @@ class ManualTests(unittest.TestCase):
         for actual,original in zip(poses,self.catalogue["poses"]):
             self.assertEqual(actual["nozzle_mm"],original["nozzle_mm"])
             self.assertEqual(actual["quat_xyzw"],original["quat_xyzw"])
-        c=dict(self.catalogue,manual_controls=True,poses=poses)
+        c=dict(self.catalogue,manual_controls=True,poses=poses,
+               surface_methods={str(p["surface_id"]):"auto" for p in poses})
         route=select_sampled_groups(c)["groups"][0]
         self.assertTrue(route["manual_controls"])
         sig=context_signature(*self.mesh,self.profile,5.,45.)
@@ -46,6 +47,8 @@ class ManualTests(unittest.TestCase):
         length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in out],axis=0),axis=1).sum()
         self.assertTrue(all(np.isclose(r["_atx_target_speed_mm_s"],length/r["_atx_window_s"]) for r in out))
         self.assertGreater(len(out),len(poses))
+        # Method provenance survives all guide expansion and all source rows.
+        self.assertTrue(all(r.get("_atx_curvature_surface") is True for r in out))
         for p in poses:
             self.assertTrue(any(np.allclose(r["nozzle_point_product"],p["nozzle_mm"]) for r in out))
     def test_explicit_external_window_uses_dense_length_and_not_default(self):
@@ -145,6 +148,7 @@ class ManualTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"collides"):
             finish(lambda p,q:abs(p[0]-2.)>.01)
         self.assertTrue(all(r["_atx_collision_deferred"] for r in dense))
+        self.assertFalse(any(r.get("_atx_curvature_surface") for r in dense))
         self.assertTrue(all(r["_hole_route"] and r["face_index"]==-1 and
             r["surface_point_source"]=="HOLE_INSERTION_PLANE" for r in dense))
     def test_hole_smooth_controls_and_independent_dense_checks(self):

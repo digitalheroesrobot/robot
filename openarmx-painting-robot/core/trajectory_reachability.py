@@ -376,7 +376,11 @@ def analyze_interactive_trajectory(
             side = (fixed_x_filter and not hole
                     and record.get("_atx_side_source_group") is not None
                     and record.get("surface_point_source")!="INTERNAL_BORE_SURFACE")
-            surface_metadata = {"route_method": "HOLE" if hole else ("SIDE_SURFACE" if side else "SURFACE")}
+            curvature = (fixed_x_filter and not hole and not side
+                         and record.get("_atx_curvature_surface") is True
+                         and record.get("surface_point_source")=="PICKED_SURFACE")
+            surface_metadata = {"route_method": "HOLE" if hole else ("SIDE_SURFACE" if side else
+                                "CURVATURE_SURFACE" if curvature else "SURFACE")}
             if side:
                 # Internal analysis metadata only; the controller export is unchanged.
                 window = record.get("_atx_window_s")

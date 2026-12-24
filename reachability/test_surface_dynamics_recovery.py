@@ -6,8 +6,8 @@ from dataclasses import make_dataclass
 import numpy as np
 from Painting_Timing import (PlanRejected,retime_paint,validate_bounds,
                              validate_paint_geometry,validation_samples)
-from Fixed_X_Dynamics import (_exterior_surface_arc,surface_sample_validator,_certify_at_speed)
-from Surface_Dynamics_Recovery import chord_dynamics,surface_dynamics_candidates
+from Fixed_X_Dynamics import (_exterior_surface_arc,surface_sample_validator,_certify_at_speed,_curvature_surface_enabled)
+from Surface_Dynamics_Recovery import chord_dynamics,surface_dynamics_candidates,curvature_clock,curvature_pose_seed
 from Waypoint_Alternatives import SurfaceConstraint
 
 
@@ -92,6 +92,94 @@ class SurfaceDynamicsTests(unittest.TestCase):
         q2,_,_=next(surface_dynamics_candidates(m,targets,poses,q,constraints,
             v,a,.0936,45.,180.,budget=6.,interior=False))
         np.testing.assert_allclose(q2[:,5],m.upper[5],atol=1e-6)
+
+    def test_curvature_clock_preserves_total_length_and_source_order(self):
+        pts=np.c_[np.r_[np.arange(12),np.full(12,11.)],
+                  np.r_[np.zeros(12),np.arange(1,13)],np.zeros(24)]*.005
+        lengths,turns=curvature_clock(pts)
+        self.assertAlmostEqual(lengths.sum(),np.linalg.norm(np.diff(pts,axis=0),axis=1).sum())
+        self.assertEqual(len(lengths),len(pts)-1)
+        self.assertTrue(np.all(lengths>0))
+        self.assertGreater(lengths[10],lengths[0]*1.5)
+        self.assertGreater(lengths[11],lengths[-1]*1.5)
+        straight=np.c_[np.arange(12)*.005,np.zeros((12,2))]
+        np.testing.assert_allclose(curvature_clock(straight)[0],.005)
+        # Seed smoothing modifies nozzle position only, not source hits,
+        # and cannot exceed the original approved tilt or standoff.
+        r=np.repeat(np.eye(3)[None],len(pts),axis=0)
+        d=np.full(len(pts),.05)
+        h=pts+d[:,None]*r[:,:,2]
+        ref=np.c_[pts,np.zeros((len(pts),3)),np.ones(len(pts))]
+        p,axis=curvature_pose_seed(h,r,d,ref,lengths,45.)
+        np.testing.assert_allclose(p+d[:,None]*axis,h,atol=1e-12)
+        np.testing.assert_allclose(np.linalg.norm(axis,axis=1),1.,atol=1e-12)
+        self.assertTrue(np.all(axis[:,2]>=np.cos(np.radians(45.))))
+        self.assertGreater(np.linalg.norm(p-pts),1e-5)
+
+    def test_curvature_candidate_passes_constant_speed_dense_surface_certificate(self):
+        from dataclasses import replace
+        targets,p,constraints,q=source(12)
+        xyz=np.r_[np.c_[np.arange(6)*.001,np.zeros((6,2))],
+            np.array([.005,0,0])+np.arange(1,7)[:,None]*.001*
+            np.array([np.cos(np.radians(30)),np.sin(np.radians(30)),0])]
+        p[:,:3]=xyz;q[:,:3]=xyz
+        targets=[replace(t,x=x,y=y,z=z) for t,(x,y,z) in zip(targets,xyz)]
+        m=Model();v=np.full(7,5.);a=np.full(7,10.);j=np.full(7,np.inf)
+        speed=.020
+        node=NS(args=NS(fixed_x_max_tilt_deg=45.,orientation_limit_deg=180.),check_stop=lambda:None)
+        candidates=surface_dynamics_candidates(m,targets,p,q,constraints,v,a,speed,
+                                              45.,180.,budget=8.,curvature=True)
+        q2,p2,d=next(candidates)
+        self.assertEqual(len(q2),len(targets))
+        def check(plan):
+            validate_paint_geometry(plan,m,p2,list(validation_samples(plan)),
+                sample_validator=surface_sample_validator(node,targets,constraints,m,d))
+        plan=retime_paint(q2,m,v,a,paint_speed=speed,jerk=j,
+                          actual_tcp_arc=True,geometry_check=check)
+        self.assertEqual(plan["cruise_speed"],speed)
+        check(plan)
+        validate_bounds(plan["spline"],m.lower,m.upper,v,a,j,subdivide_derivatives=True)
+
+    def test_curvature_is_explicitly_scoped_to_general_surface_for_all_robots(self):
+        from core.atx_route_draft import curvature_surface_route
+        self.assertTrue(curvature_surface_route(dict(manual_controls=True),[{}]))
+        self.assertTrue(curvature_surface_route(dict(surface_methods={"1":"auto"}),[dict(source_pattern="contour")]))
+        for mode in ("circular","contour","side_surface","internal_helical","internal_circular"):
+            self.assertFalse(curvature_surface_route(dict(surface_methods={"1":mode},manual_controls=True),[{}]))
+        self.assertFalse(curvature_surface_route(dict(surface_methods={"1":"auto"}),[dict(source_pattern="planar_circle")]))
+        self.assertFalse(curvature_surface_route(dict(manual_controls=True),[dict(hole_route=True)]))
+        self.assertFalse(curvature_surface_route(dict(surface_methods={"1":"auto"}),[{}]))
+        targets,_,constraints,_=source(6); rows=list(constraints)
+        node=NS(alternative_constraints=constraints,fixed_x_curvature_rows=set(rows))
+        m=Model()
+        for prefix in ("openarmx","openarmx_robot2","openarmx_robot3"):
+            m.names=[f"{prefix}_left_joint{i}" for i in range(1,8)]
+            self.assertTrue(_curvature_surface_enabled(m,node,rows))
+            node.fixed_x_hole_rows={rows[0]}
+            self.assertFalse(_curvature_surface_enabled(m,node,rows))
+            node.fixed_x_hole_rows=set()
+            node.fixed_x_side_windows={rows[0]:3.}
+            self.assertFalse(_curvature_surface_enabled(m,node,rows))
+            node.fixed_x_side_windows={}
+        node.fixed_x_curvature_rows=set(rows[1:])
+        self.assertFalse(_curvature_surface_enabled(m,node,rows))
+
+    def test_curvature_cache_does_not_leak_to_existing_modes(self):
+        from Fixed_X_Candidates import cache_key
+        targets,p,constraints,_=source(6)
+        targets=[NS(**vars(t),group_id="1",t=float(i)) for i,t in enumerate(targets)]
+        m=Model();m.chain=[]
+        node=NS(alternative_constraints=constraints,
+            _fixed_x_live_limits=(m,np.ones(7),np.ones(7),np.full(7,np.inf)),
+            world_x_context=NS(current_x=.15),args=NS(frame="base",
+                fixed_x_paint_speed_mm_s=93.6,fixed_x_max_tilt_deg=45.,
+                orientation_limit_deg=180.,fixed_x_velocity_scale=1.,fixed_x_acceleration_scale=1.))
+        old=cache_key(node,targets)
+        self.assertIsNotNone(old)
+        node.fixed_x_curvature_rows=set(constraints)
+        self.assertNotEqual(cache_key(node,targets),old)
+        node.fixed_x_curvature_rows=set()
+        self.assertEqual(cache_key(node,targets),old)
 
     def test_exterior_exact_arc_all_real_robot_joint_names(self):
         node=NS(alternative_constraints={1:object(),2:object()})

@@ -29,7 +29,7 @@ class AT2DiagnosticsTests(unittest.TestCase):
     def test_private_archive(self):
         node=N(args=N(orientation_limit_deg=180.,fixed_x_max_tilt_deg=45.),
                world_x_context=N(current_x=.725,direction=(0.,-1.,0.)),fixed_x_internal_rows={1},
-               fixed_x_side_windows={1:6.1666666667},
+               fixed_x_side_windows={1:6.1666666667},fixed_x_route_methods={1:"SIDE_SURFACE"},
                alternative_constraints={1:SurfaceConstraint((0.,0.,.08),.05,.08,"PICKED_SURFACE")})
         p=[.1,.2,.3,0.,0.,0.,1.]
         target=N(row_index=1,group_id="3",**dict(zip("x y z qx qy qz qw".split(),p)))

@@ -63,6 +63,10 @@ def cache_key(node,targets):
             "velocity":list(v),"acceleration":list(a),"jerk":jerk,
             "rows":[[t.group_id,t.row_index,t.t,t.x,t.y,t.z,t.qx,t.qy,t.qz,t.qw,
                      asdict(constraints[t.row_index])] for t in targets]}
+        # Separate the new recovery from existing circle/edge/hole caches.
+        # Preserve the legacy cache identity for all untagged routes.
+        if all(t.row_index in getattr(node,"fixed_x_curvature_rows",set()) for t in targets):
+            identity["surface_policy"]="CURVATURE_SURFACE_V1"
         return hashlib.sha256(json.dumps(identity,sort_keys=True,allow_nan=False).encode()).hexdigest()
     except (AttributeError,ValueError,TypeError,KeyError):
         return None
