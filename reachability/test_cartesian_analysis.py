@@ -79,6 +79,7 @@ class BackendTests(unittest.TestCase):
         legacy.LEFT_JOINTS = ["j1", "j2"]
         legacy.TCP_LINK = "tcp"
         legacy.GROUP_NAME = "left_arm"
+        legacy.SERVICE_NAMESPACE = ""
         legacy.load_targets = legacy.parse_args = lambda *a: None
         legacy.pose_for = lambda t, xyz, q, frame: types.SimpleNamespace(pose=(xyz,q))
         legacy.quaternion_multiply = lambda a,b:a

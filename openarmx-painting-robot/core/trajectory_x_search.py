@@ -41,7 +41,7 @@ def ordered_groups(records):
 
 
 def archive_positions(key, rows, *, world_product, world_robot, cad_sha256,
-                      profile, spacing, tilt, motion, directory=None):
+                      profile, spacing, tilt, motion, directory=None, robot_name="robot1"):
     """Only use archive Xs as hints. Never reuse geometric scores as validation.
 
     Older archives cannot fingerprint the final edited record representation.
@@ -63,7 +63,7 @@ def archive_positions(key, rows, *, world_product, world_robot, cad_sha256,
         r=np.asarray(a["world_robot_m"],float)
         expected=world_product.copy(); expected[0,3]=p[0,3]
         if (a["schema_version"]!=1 or a["status"]!="GEOMETRIC_CANDIDATES_ONLY"
-                or a["robot"]!="robot1" or a["archive_id"]!=archive_id
+                or a["robot"]!=robot_name or a["archive_id"]!=archive_id
                 or a["cad_sha256"]!=cad_sha256 or p.shape!=(4,4) or r.shape!=(4,4)
                 or not np.allclose(p,expected,atol=1e-8,rtol=0)
                 or not np.allclose(r,world_robot,atol=1e-8,rtol=0)
@@ -94,7 +94,7 @@ def archive_positions(key, rows, *, world_product, world_robot, cad_sha256,
         return [current],f"Saved candidates unavailable: {exc}. Current X only."
 
 
-def complete_result(result, n, x, source_rows=None):
+def complete_result(result, n, x, source_rows=None, robot_name="robot1"):
     """PASS markers alone do not prove full dynamics or a complete joint plan."""
     if (result.get("at3_rejected") or result.get("stopped") or result.get("input_count")!=n or result.get("pass_count")!=n
             or result.get("fail_count")!=0 or result.get("unprocessed_count")!=0
@@ -104,8 +104,11 @@ def complete_result(result, n, x, source_rows=None):
     plan=result.get("painting_plan") or {}
     dynamics=result.get("fixed_x_dynamics") or {}
     if (len(rows)!=n or any(row.get("index")!=i or row.get("status")!="PASS" for i,row in enumerate(rows))
-            or plan.get("robot")!="robot1" or plan.get("status")!="JOINT_GEOMETRY_ONLY"
+            or plan.get("robot")!=robot_name or plan.get("status")!="JOINT_GEOMETRY_ONLY"
             or dynamics.get("joint_candidate_error") or not np.isclose(plan.get("world_x_m",np.nan),x,atol=1e-9,rtol=0)):
+        return False
+    if robot_name=="robot3" and (plan.get("frame")!="openarmx_robot3_body_link0" or
+            plan.get("joint_names")!=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]):
         return False
     sections=plan.get("sections") or []
     dyn=dynamics.get("sections") or []
@@ -178,8 +181,16 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     production=analyse is None
     analyse=analyse or analyze_interactive_trajectory
     scene_factory=scene_factory or SceneSession
-    if kwargs.get("robot_name")!="robot1" or not kwargs.get("fixed_x_filter"):
-        raise ValueError("Analyse Trajectory 3 is Robot 1 stationary analysis only.")
+    robot_name=kwargs.get("robot_name")
+    if robot_name not in ("robot1","robot3") or not kwargs.get("fixed_x_filter"):
+        raise ValueError("Stationary analysis requires Robot 1 or Robot 3.")
+    if robot_name=="robot3" and production and os.environ.get("OPENARMX_ANALYSIS_ROBOT")!="robot3":
+        from core.robot3_stationary import run_stationary
+        return run_stationary(records,product_transform,source_unit,reachability_dir,
+            robot_product_transform=robot_product_transform,product_world_x_m=product_world_x_m,
+            world_x_robot_direction=world_x_robot_direction,search_context=search_context,
+            progress_callback=progress_callback,stop_event=stop_event,confirmed_only=confirmed_only,
+            retain_jobs=retain_jobs,**kwargs)
     log=progress_callback or (lambda _:None)
     stopped=lambda: stop_event is not None and stop_event.is_set()
     context=dict(search_context)
@@ -239,11 +250,11 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             if confirmed_only or fixed_area:
                 candidates,note=[start_x],"Confirmed X only; no alternative search."
             else:
-                candidates,note=archive_positions(key,rows,**context)
+                candidates,note=archive_positions(key,rows,robot_name=robot_name,**context)
                 if any("_standard_confirmed_world_x_m" in r for r in rows):
                     displaced=dict(context,world_product=context["world_product"].copy())
                     displaced["world_product"][0,3]=start_x
-                    candidates,note=archive_positions(key,rows,**displaced)
+                    candidates,note=archive_positions(key,rows,robot_name=robot_name,**displaced)
                     note="Confirmed X first. "+note
             label=f"{key[0]} group {key[2]}"
             log(f"[AT3] {label}: {len(rows)} waypoints; {note}")
@@ -271,7 +282,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 scene.verify()
                 verified=time.perf_counter()
                 if stopped() or result.get("stopped"): break
-                passed=complete_result(result,len(rows),x,rows)
+                passed=complete_result(result,len(rows),x,rows,robot_name)
                 job_rows=rows
                 certified_speed=None
                 if passed and atx_bounds is not None:
@@ -301,7 +312,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                             scene.verify()
                             verified=time.perf_counter()
                             if stopped() or result.get("stopped"): break
-                            if not complete_result(result,len(rows),x,rows):
+                            if not complete_result(result,len(rows),x,rows,robot_name):
                                 raise ValueError("Common ATX cruise was not certified: "+str(result.get("painting_plan_error")))
                             plan=result["painting_plan"]
                             if (not np.allclose(plan.get("at2_speed_range_mm_s",[]),[certified_speed,certified_speed],rtol=0,atol=1e-7)
@@ -335,7 +346,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                             plan=result["painting_plan"],robot_product_transform=target.tolist(),
                             source_records=copy.deepcopy(job_rows), approved_tilt_deg=float(kwargs.get("fixed_x_max_tilt_deg",10.)))
                     break
-                if len(report["attempts"])==1 and len(remaining)>1 and production and not stopped():
+                if len(report["attempts"])==1 and len(remaining)>1 and production and robot_name=="robot1" and not stopped():
                     remaining = _rank_alternatives(
                         scene, rows, source_unit, base, remaining, current, axis,
                         result, report, stopped, log)

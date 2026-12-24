@@ -413,7 +413,7 @@ class Session:
         self.verify()
         if self.runtime_mode!="hardware_free":
             raise RuntimeError("Parallel AT3 requires dedicated hardware-free planning")
-        client=self.node.create_client(ListParameters,"/move_group/list_parameters")
+        client=self.node.create_client(ListParameters,self.namespace+"/move_group/list_parameters")
         try:
             req=ListParameters.Request(); req.depth=0
             names=sorted(self.call(client,req).result.names)
@@ -421,7 +421,7 @@ class Session:
             self.node.destroy_client(client)
         if not names or len(names)!=len(set(names)) or "robot_description" not in names:
             raise RuntimeError("Cannot fingerprint MoveIt parameters")
-        client=self.node.create_client(GetParameters,"/move_group/get_parameters")
+        client=self.node.create_client(GetParameters,self.namespace+"/move_group/get_parameters")
         try:
             values=[]
             for start in range(0,len(names),128):
@@ -565,12 +565,17 @@ def respond(ok,error=None,mode=None,**extra):
 
 def main():
     import rclpy
+    import os
+    scene_type=StationaryAnalysisScene
+    if os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot3":
+        from Robot3_ATX_Scene import Robot3Scene
+        scene_type=Robot3Scene
     rclpy.init()
     node=rclpy.create_node("at3_collision_scene")
     session=None
     try:
         with np.load(sys.argv[1],allow_pickle=False) as data:
-            session=StationaryAnalysisScene(node,data["vertices"],data["faces"],data["base"])
+            session=scene_type(node,data["vertices"],data["faces"],data["base"])
         respond(True,mode=session.runtime_mode)
         for line in sys.stdin:
             request=json.loads(line)

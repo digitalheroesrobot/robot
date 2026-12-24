@@ -65,6 +65,12 @@ LEFT_JOINTS = [
 
 TCP_LINK = "openarmx_left_hand_tcp"
 GROUP_NAME = "left_arm"
+ANALYSIS_ROBOT = "robot1"
+SERVICE_NAMESPACE = ""
+if os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot3":
+    from Robot3_Analysis import JOINTS as LEFT_JOINTS, TIP as TCP_LINK, NAMESPACE as SERVICE_NAMESPACE
+    GROUP_NAME = "robot3_left_arm"
+    ANALYSIS_ROBOT = "robot3"
 
 REPORT_FIELDS = [
     "row_index",
@@ -513,28 +519,28 @@ class SequentialPathBuilder(Node):
 
         self.get_scene = self.create_client(
             GetPlanningScene,
-            "/get_planning_scene"
+            SERVICE_NAMESPACE+"/get_planning_scene"
         )
 
         self.compute_ik = self.create_client(
             GetPositionIK,
-            "/compute_ik"
+            SERVICE_NAMESPACE+"/compute_ik"
         )
 
         self.check_validity = self.create_client(
             GetStateValidity,
-            "/check_state_validity"
+            SERVICE_NAMESPACE+"/check_state_validity"
         )
 
         self.plan = self.create_client(
             GetMotionPlan,
-            "/plan_kinematic_path"
+            SERVICE_NAMESPACE+"/plan_kinematic_path"
         )
 
         # Remote parameter client for MoveIt move_group
         self.move_group_param_client = self.create_client(
             GetParameters,
-            "/move_group/get_parameters"
+            SERVICE_NAMESPACE+"/move_group/get_parameters"
         )
 
         self.marker_pub = self.create_publisher(
@@ -544,10 +550,10 @@ class SequentialPathBuilder(Node):
         )
 
         for name, client in [
-            ("/get_planning_scene", self.get_scene),
-            ("/compute_ik", self.compute_ik),
-            ("/check_state_validity", self.check_validity),
-            ("/plan_kinematic_path", self.plan),
+            (SERVICE_NAMESPACE+"/get_planning_scene", self.get_scene),
+            (SERVICE_NAMESPACE+"/compute_ik", self.compute_ik),
+            (SERVICE_NAMESPACE+"/check_state_validity", self.check_validity),
+            (SERVICE_NAMESPACE+"/plan_kinematic_path", self.plan),
         ]:
 
             self.get_logger().info(

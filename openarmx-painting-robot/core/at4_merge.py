@@ -25,7 +25,7 @@ def _close(a,b, tolerance):
     return abs(a-b)<=Decimal(tolerance)
 
 
-def _read_pair(path, speed):
+def _read_pair(path, speed, robot_name="robot1"):
     path=Path(path)
     if path.suffix.lower()!=".csv":
         raise ValueError(f"{path.name}: select compensated CSV files only")
@@ -69,8 +69,11 @@ def _read_pair(path, speed):
                 or group.get("execution_preflight_required") is not True
                 or group.get("executable") is not False):
             raise ValueError(f"{path.name}: JSON is not a matching painting-only export")
+        if group.get("robot_name","robot1")!=robot_name or (robot_name=="robot3" and
+                group.get("joint_names")!=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]):
+            raise ValueError(f"{path.name}: robot identity or joint order differs")
         velocity=_number(group.get("velocity"),"painting velocity")
-        if not Decimal(".03")<=velocity<=Decimal(".3"):
+        if not (Decimal(".03")<=velocity<=Decimal(".3") if robot_name=="robot1" else 0<velocity<=Decimal(".35")):
             raise ValueError(f"{path.name}: invalid painting velocity")
         joints=group.get("joints"); ts=group.get("time_s"); xs=group.get("world_x_m")
         if (len(indices)<2 or any(not isinstance(v,list) or len(v)!=len(indices)
@@ -87,20 +90,21 @@ def _read_pair(path, speed):
     return dict(path=path,rows=rows,groups=groups,times=times,positions=positions,by_group=by_group)
 
 
-def merge_at4_pairs(paths, conveyor_mm_s):
+def merge_at4_pairs(paths, conveyor_mm_s, robot_name="robot1"):
     """Return CSV/JSON payloads aligned to earliest World X at t=0.
 
     Input waypoints, joint samples, speeds, group durations and within-file gaps
     are unchanged. Only a single time offset per file and unique group IDs
     change. No transfer samples or motion/controller authorization are created.
     """
+    if robot_name not in ("robot1","robot3"): raise ValueError("Unsupported robot")
     speed=_number(conveyor_mm_s,"conveyor speed")/1000
     if speed<=0:
         raise ValueError("Conveyor speed must be positive")
     paths=[Path(p) for p in paths]
     if len(paths)<2 or len({p.resolve() for p in paths})!=len(paths):
         raise ValueError("Select at least two different compensated CSV files")
-    inputs=sorted((_read_pair(p,speed) for p in paths),key=lambda d:d["positions"][0])
+    inputs=sorted((_read_pair(p,speed,robot_name) for p in paths),key=lambda d:d["positions"][0])
     origin=inputs[0]["positions"][0]
     rows=[]; groups=[]; gaps=[]; previous_t=None; previous_x=None; previous_path=None
     for item in inputs:

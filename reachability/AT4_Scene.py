@@ -101,7 +101,7 @@ class MovingScene(Session):
         # Never launch a scene mutation when its normal service timeout
         # would run past our analysis budget. A late apply could otherwise
         # race scene restoration. Read-only calls can use the remaining time.
-        mutation=client.srv_name=="/apply_planning_scene"
+        mutation=client.srv_name==self.namespace+"/apply_planning_scene"
         if mutation and remaining<21.:
             raise BudgetExceeded("AT4 budget too short for another scene update; restoring original scene")
         if not client.wait_for_service(timeout_sec=min(6.,remaining)):

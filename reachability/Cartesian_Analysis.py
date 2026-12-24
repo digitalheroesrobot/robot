@@ -22,7 +22,7 @@ from moveit_msgs.srv import GetCartesianPath
 
 from Descartes_Search import roll_candidates, search_ladder, split_strokes
 from Reachability_Search import (
-    SequentialPathBuilder, LEFT_JOINTS, TCP_LINK, GROUP_NAME,
+    SequentialPathBuilder, LEFT_JOINTS, TCP_LINK, GROUP_NAME, SERVICE_NAMESPACE,
     load_targets, parse_args, pose_for, quaternion_multiply,
     normalize_quaternion, left_positions, set_left_positions, state_joint_map,
 )
@@ -60,7 +60,8 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.last_cartesian_detail = "not attempted"
         self.last_failure_reason = "none"
         self.axial_model = None
-        self.cartesian = self.create_client(GetCartesianPath, "/compute_cartesian_path")
+        from Reachability_Search import SERVICE_NAMESPACE
+        self.cartesian = self.create_client(GetCartesianPath, SERVICE_NAMESPACE+"/compute_cartesian_path")
         if not self.cartesian.wait_for_service(timeout_sec=30.0):
             raise RuntimeError("MoveIt Cartesian service unavailable: /compute_cartesian_path")
 

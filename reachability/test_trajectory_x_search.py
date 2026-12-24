@@ -109,6 +109,18 @@ class SearchTest(unittest.TestCase):
             robot_product_transform=self.base,product_world_x_m=.59,world_x_robot_direction=self.axis,
             search_context=self.context,robot_name="robot1",fixed_x_filter=True,
             fixed_x_paint_speed_mm_s=150.,analyse=analyse,scene_factory=lambda *a:self.scene,stop_event=event)
+    def test_robot3_stationary_identity(self):
+        from core.trajectory_x_search import complete_result
+        r=result(3,.59,True)
+        self.assertTrue(complete_result(r,3,.59))
+        self.assertFalse(complete_result(r,3,.59,robot_name="robot3"))
+        r["painting_plan"].update(robot="robot3",frame="openarmx_robot3_body_link0",
+            joint_names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)])
+        self.assertTrue(complete_result(r,3,.59,robot_name="robot3"))
+        self.assertFalse(complete_result(r,3,.59))
+        r["painting_plan"]["joint_names"].reverse()
+        self.assertFalse(complete_result(r,3,.59,robot_name="robot3"))
+
     def test_confirmed_x_at2_and_at3_independent_scene(self):
         from core.confirmed_world_x import FIELD
         for row in self.records:

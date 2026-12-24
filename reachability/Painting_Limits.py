@@ -16,7 +16,10 @@ def resolve_joint_limits(model, values, PT, velocity_scale, acceleration_scale):
     already defines position limits. Dynamics must still be positive and
     explicitly enabled; no replacement velocity/acceleration is invented.
     """
-    if len(values)!=len(JOINTS)*len(LIMIT_KEYS):
+    joints=list(getattr(model,"names",JOINTS))
+    if joints not in (JOINTS,[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]):
+        joints=JOINTS
+    if len(values)!=len(joints)*len(LIMIT_KEYS):
         raise PlanRejected("Incomplete live joint limits")
     lower=np.asarray(model.lower,dtype=float).copy()
     upper=np.asarray(model.upper,dtype=float).copy()
@@ -28,7 +31,7 @@ def resolve_joint_limits(model, values, PT, velocity_scale, acceleration_scale):
         raise PlanRejected("Motion scales must be in (0, 1]")
     velocity,acceleration,jerk=[],[],[]
     inherited=[]
-    for i,j in enumerate(JOINTS):
+    for i,j in enumerate(joints):
         k=dict(zip(LIMIT_KEYS,values[i*len(LIMIT_KEYS):(i+1)*len(LIMIT_KEYS)]))
         def flag(key, optional=False):
             v=k[key]

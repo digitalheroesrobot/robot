@@ -637,6 +637,10 @@ class MainWindow(QMainWindow):
 
     def _export_confirmed_x_jobs(self, *, offer_revalidation=True):
         from core.confirmed_world_x import export_group_jobs
+        if self.selected_robot=="robot3":
+            # Robot 3 has no controller-ready export; use painting-only AT4.
+            self._analyse_trajectory_4()
+            return False
         state=getattr(self,"_confirmed_x_export_state",None)
         if not (state and state["mesh"] is self.current_mesh and
                 state["snapshot"]==self._confirmed_x_snapshot()):
@@ -3878,8 +3882,8 @@ class MainWindow(QMainWindow):
         else:
             self.optimize_side_surface_button.setToolTip(
                 "Connect checked ATX side-surface samples into vertical strokes without rerunning IK.")
-        self.merge_at4_button.setVisible(route_page and self.selected_robot=="robot1")
-        self.merge_at4_button.setEnabled(route_page and self.selected_robot=="robot1"
+        self.merge_at4_button.setVisible(route_page and self.selected_robot in ("robot1","robot3"))
+        self.merge_at4_button.setEnabled(route_page and self.selected_robot in ("robot1","robot3")
             and not self._operation_running)
         self.atx_load_button.setVisible(route_page and self.selected_robot in ("robot1","robot3"))
         self.atx_load_button.setEnabled(route_page and self.selected_robot in ("robot1","robot3")
@@ -5010,11 +5014,11 @@ class MainWindow(QMainWindow):
         # Readiness gates the actual planner, not clicking the analysis action.
         # A click before readiness queues the request and starts recovery.
         self.analyse_trajectory_button.setEnabled(enabled and self.selected_robot!="robot3")
-        self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot == "robot1")
+        self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot in ("robot1","robot3"))
         if hasattr(self, "analyse_trajectory_3_button"):
-            self.analyse_trajectory_3_button.setEnabled(enabled and self.selected_robot == "robot1")
+            self.analyse_trajectory_3_button.setEnabled(enabled and self.selected_robot in ("robot1","robot3"))
         if hasattr(self, "analyse_trajectory_4_button"):
-            self.analyse_trajectory_4_button.setEnabled(enabled and self.selected_robot == "robot1")
+            self.analyse_trajectory_4_button.setEnabled(enabled and self.selected_robot in ("robot1","robot3"))
         if hasattr(self, "runtime_retry_button"):
             self.runtime_retry_button.setEnabled(not self._operation_running and not self._runtime_retry_busy)
 
@@ -5049,21 +5053,21 @@ class MainWindow(QMainWindow):
         self._refresh_analysis_buttons()
 
     def _analyse_fixed_x_trajectory(self, *, export_after=False):
-        if self.selected_robot != "robot1":
-            QMessageBox.warning(self, "Analyse trajectory 2", "Fixed-X analysis currently uses Robot 1’s live MoveIt scene.")
+        if self.selected_robot not in ("robot1","robot3"):
+            QMessageBox.warning(self, "Analyse trajectory 2", "Fixed-X analysis supports Robot 1 and Robot 3.")
             return
         return self._analyse_interactive_trajectory(fixed_x=True, export_after=export_after)
 
     def _analyse_trajectory_3(self):
-        if self.selected_robot != "robot1":
-            QMessageBox.warning(self,"Analyse Trajectory 3","Robot 1 only.")
+        if self.selected_robot not in ("robot1","robot3"):
+            QMessageBox.warning(self,"Analyse Trajectory 3","Robot 1 and Robot 3 only.")
             return
-        if self._runtime_retry_busy or not self._trajectory_runtime_ready:
+        if self.selected_robot=="robot1" and (self._runtime_retry_busy or not self._trajectory_runtime_ready):
             QMessageBox.warning(self,"Analyse Trajectory 3",
                 "Prepare the Robot 1 simulation with RETRY first, then run Analyse Trajectory 3.")
             return
         if QMessageBox.question(self,"Analyse Trajectory 3",
-                "Use the idle, dedicated Robot 1 hardware-free or verified fake-hardware MoveIt planning runtime. "
+                f"Use the idle, dedicated {self.selected_robot} hardware-free or verified fake-hardware MoveIt planning runtime. "
                 "The selected CAD collision object will be temporarily placed at each candidate X "
                 "and its original scene placement restored. No robot or conveyor motion is requested. "
                 "Results are independent stationary group preflights, not a combined execution plan. Continue?",
@@ -5074,7 +5078,7 @@ class MainWindow(QMainWindow):
     def _merge_at4_trajectories(self):
         from core.at4_merge import merge_at4_pairs
         from ui.world_robot_settings import workspace_motion_settings
-        if self._operation_running or self.selected_robot!="robot1":
+        if self._operation_running or self.selected_robot not in ("robot1","robot3"):
             return
         paths,_=QFileDialog.getOpenFileNames(self,"Select compensated AT4 CSV files (matching joint JSON required)",
                                             "","CSV (*.csv)")
@@ -5085,7 +5089,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self,"Merge AT4 trajectories",str(exc)); return
         self._start_operation_ui("MERGE AT4 TRAJECTORIES")
-        self._worker=OperationWorker(merge_at4_pairs,paths,conveyor)
+        self._worker=OperationWorker(merge_at4_pairs,paths,conveyor,robot_name=self.selected_robot)
         self._worker.succeeded.connect(self._on_at4_merge_complete)
         self._worker.failed.connect(self._on_at4_merge_failed)
         self._worker.finished.connect(self._on_worker_thread_finished)
@@ -5109,7 +5113,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
             return
         path,_=QFileDialog.getSaveFileName(self,"Save merged AT4 CSV and joint JSON",
-                                         "robot1_conveyor_compensated_complete.csv","CSV (*.csv)")
+                                         f"{self.selected_robot}_conveyor_compensated_complete.csv","CSV (*.csv)")
         if not path:
             return
         if not path.lower().endswith(".csv"): path+=".csv"
@@ -5126,7 +5130,7 @@ class MainWindow(QMainWindow):
         from core.trajectory_reachability import _unit_scale_to_meters
         from core.conveyor_group_report import unsupported_moving_route
         from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
-        if (self._operation_running or self.selected_robot!="robot1" or self.current_mesh is None
+        if (self._operation_running or self.selected_robot not in ("robot1","robot3") or self.current_mesh is None
                 or self.active_stage!=STAGE_SPRAY_SIMULATION):
             return
         state=getattr(self,"_confirmed_x_export_state",None)
@@ -5135,7 +5139,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self,"Analyse Trajectory 4",
                 "Save ATX groups, finish spray path and run complete Analyse Trajectory 2 first. AT4 needs the ATX timing and solved joints.")
             return
-        if self._runtime_retry_busy or not self._trajectory_runtime_ready:
+        if self.selected_robot=="robot1" and (self._runtime_retry_busy or not self._trajectory_runtime_ready):
             QMessageBox.warning(self,"Analyse Trajectory 4","Prepare the dedicated Robot 1 simulation with RETRY first.")
             return
         try:
@@ -5147,7 +5151,7 @@ class MainWindow(QMainWindow):
             if reason: raise ValueError(reason)
             motion=workspace_motion_settings(self.world_robot_settings)
             base=self._get_selected_robot_product_transform()
-            robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
+            robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
             scale=_unit_scale_to_meters(self.coordinate_unit)
             settings=dict(conveyor=motion["workspace_conveyor_speed_mm_s"]/1000.,
                 current_x=float((robot@base)[0,3]),axis=robot[:3,:3].T@np.array([1.,0.,0.]),
@@ -5183,8 +5187,8 @@ class MainWindow(QMainWindow):
             button.hide()
         self.stop_analyse_trajectory_button.show()
         self.stop_analyse_trajectory_button.setEnabled(True)
-        self._start_operation_ui("ROBOT 1 — ANALYSE TRAJECTORY 4")
-        dialog=QDialog(self); dialog.setWindowTitle("Robot 1 — AT4 moving conveyor live log")
+        self._start_operation_ui(f"{self.selected_robot.upper()} — ANALYSE TRAJECTORY 4")
+        dialog=QDialog(self); dialog.setWindowTitle(f"{self.selected_robot} — AT4 moving conveyor live log")
         dialog.resize(900,560); layout=QVBoxLayout(dialog)
         self._reachability_log_dialog=dialog
         self._flush_reachability_log()
@@ -5193,7 +5197,7 @@ class MainWindow(QMainWindow):
         dialog.show()
         self._at4_context=(mesh,snapshot,motion,export_directory)
         self._worker=OperationWorker(run_at4,groups,vertices,faces,base,settings,
-            self.project_root.parent/"reachability",stop_event=self._reachability_stop_event,
+            self.project_root.parent/"reachability",stop_event=self._reachability_stop_event,robot_name=self.selected_robot,
             progress_callback=lambda message:self._worker.progress.emit(message))
         self._worker.progress.connect(self._append_reachability_log)
         self._worker.succeeded.connect(self._on_at4_complete)
@@ -5229,11 +5233,11 @@ class MainWindow(QMainWindow):
             self._append_reachability_log("\n".join(lines))
             self._finish_operation_ui(True)
             if export_directory is not None:
-                path=Path(export_directory)/"robot1_conveyor_compensated.csv"
+                path=Path(export_directory)/f"{self.selected_robot}_conveyor_compensated.csv"
             else:
                 path,_=QFileDialog.getSaveFileName(self,
                     "AT4 passed — save conveyor-compensated CSV and joints JSON",
-                    "robot1_conveyor_compensated.csv","CSV (*.csv)")
+                    f"{self.selected_robot}_conveyor_compensated.csv","CSV (*.csv)")
                 if not path:
                     return
                 if not path.lower().endswith(".csv"): path+=".csv"
@@ -5267,7 +5271,7 @@ class MainWindow(QMainWindow):
             return
         try:
             if (self.current_mesh is not mesh or self.coordinate_unit != unit
-                    or self.selected_robot != "robot1"
+                    or self.selected_robot not in ("robot1","robot3")
                     or self._confirmed_x_snapshot() != (worker.result[3], *digest[1:])):
                 raise ValueError("Route, product or settings changed during preparation; run AT2 again.")
         except Exception as exc:
@@ -5285,8 +5289,8 @@ class MainWindow(QMainWindow):
         ):
             return
 
-        if self.selected_robot=="robot3":
-            QMessageBox.warning(self,"Analyse trajectory","Robot 3 supports waypoint generation and ATX only; joint trajectory validation is not enabled.")
+        if self.selected_robot=="robot3" and not fixed_x:
+            QMessageBox.warning(self,"Analyse trajectory","Use Robot 3 stationary AT2 or AT3, followed by AT4.")
             return
         source = getattr(self.viewer, "_interactive_spray_records", []) or []
         records = _prepared[0] if _prepared is not None else source
@@ -5308,7 +5312,7 @@ class MainWindow(QMainWindow):
                 "Select the actual product coordinate unit before analysing the trajectory.",
             )
             return
-        if self._runtime_retry_busy or not self._trajectory_runtime_ready:
+        if self.selected_robot!="robot3" and (self._runtime_retry_busy or not self._trajectory_runtime_ready):
             self.runtime_recovery_requested.emit("fixed_x_export" if fixed_x and export_after else
                                                  "fixed_x" if fixed_x else "trajectory")
             return
@@ -5362,7 +5366,7 @@ class MainWindow(QMainWindow):
                 "This route has confirmed group positions. Use Analyse Trajectory 2 or 3. "
                 "The legacy single-pose/conveyor analysis does not certify independent X positions.")
             return
-        grouped_x=bool(fixed_x and has_confirmed)
+        grouped_x=bool(fixed_x and (has_confirmed or robot_name=="robot3"))
         if grouped_x:
             try:
                 for key,rows in ordered_groups(records).items():
@@ -5372,7 +5376,7 @@ class MainWindow(QMainWindow):
             except ValueError as exc:
                 QMessageBox.warning(self,"Confirmed World X",str(exc)); return
             if not search_x and QMessageBox.question(self,"Analyse Trajectory 2 — confirmed group X",
-                    "Validate each group independently at its confirmed X in the dedicated Robot 1 simulation. "
+                    f"Validate each group independently at its confirmed X in the dedicated {robot_name} simulation. "
                     "The collision object is temporarily repositioned, then restored. No robot or conveyor motion. Continue?",
                     QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
                 return
@@ -5723,7 +5727,7 @@ class MainWindow(QMainWindow):
             self._reachability_robot_name_snapshot=None
             self._finish_operation_ui(not result.get("stopped"))
             self._append_reachability_log("\n".join(lines))
-            dialog=QDialog(self); dialog.setWindowTitle("Robot 1 — Confirmed World X results")
+            dialog=QDialog(self); dialog.setWindowTitle(f"{self.selected_robot} — Confirmed World X results")
             dialog.resize(850,550); layout=QVBoxLayout(dialog)
             report=QPlainTextEdit(); report.setReadOnly(True); report.setPlainText("\n".join(lines)); layout.addWidget(report)
             close=QPushButton("CLOSE"); close.clicked.connect(dialog.accept); layout.addWidget(close)

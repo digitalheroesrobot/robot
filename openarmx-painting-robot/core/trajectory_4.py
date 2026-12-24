@@ -51,11 +51,13 @@ def at4_source_records(records):
 
 
 def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
-            stop_event=None, progress_callback=None):
+            stop_event=None, progress_callback=None, robot_name="robot1"):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     log=progress_callback or (lambda _:None)
     if not groups or any(not g.get("validated_job",{}).get("source_records") for g in groups):
         raise ValueError("Run complete confirmed-X AT2 or AT3 again to capture original surface constraints.")
+    if robot_name not in ("robot1","robot3") or any(g["validated_job"]["plan"].get("robot")!=robot_name for g in groups):
+        raise ValueError("AT4 stationary plan belongs to a different robot.")
     if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
     directory=Path(reachability_dir)
     with tempfile.TemporaryDirectory(prefix="openarmx_at4_") as tmp:
@@ -73,9 +75,11 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             jobs.append(dict(group_id=g["group_id"],selected_x_m=g["selected_x_m"],
                  validated_job=dict(source_records=source,plan=j["plan"],
                      approved_tilt_deg=j["approved_tilt_deg"],robot_product_transform=j["robot_product_transform"])))
-        (root/"request.json").write_text(json.dumps(dict(groups=jobs,settings=settings),default=encode,allow_nan=False),encoding="utf-8")
+        (root/"request.json").write_text(json.dumps(dict(groups=jobs,settings=settings,robot_name=robot_name),default=encode,allow_nan=False),encoding="utf-8")
+        scripts=[str(directory/"AT4_Simulation.py"),str(root)]
+        if robot_name=="robot3": scripts.insert(0,str(directory/"Robot3_Analysis.py"))
         command=Robot1ReachabilityRuntime(directory.parent).sourced_command(
-            ["/usr/bin/python3","-u",str(directory/"AT4_Simulation.py"),str(root)])
+            ["/usr/bin/python3","-u",*scripts])
         done=threading.Event()
         def watch():
             while not done.wait(.1):
@@ -112,7 +116,7 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
                 p.get("phase")!="PAINT" or p.get("validation_scope")!="PAINT_ONLY_SIMULATION"
                 or p.get("execution_preflight_required") is not True for p in phases)):
             raise RuntimeError("AT4 did not produce a painting-only validation result; no export. Update and restart the Control Station.")
-        result=dict(phases=phases,csv=(root/"result.csv").read_bytes())
+        result=dict(phases=phases,csv=(root/"result.csv").read_bytes(),robot_name=robot_name)
         log("[AT4 EXPORT] Preparing matched compensated CSV and joint JSON")
         result["_export_payload"]=build_at4_export_payload(result)
         if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
@@ -206,6 +210,8 @@ def compensated_export_rows(result):
                 joints=[], time_s=[], world_x_m=[], validation_scope="PAINT_ONLY_SIMULATION",
                 execution_preflight_required=True, executable=False)
         group = groups[gid]
+        if result.get("robot_name","robot1")=="robot3":
+            group.update(robot_name="robot3",joint_names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)])
         if group["time_s"] and t <= group["time_s"][-1]:
             raise ValueError("AT4 sample times must increase within a painting group")
         group["joints"].append(values[7:])

@@ -75,10 +75,10 @@ def effective_limit_snapshot(model, limits, live_acceleration):
 
 
 def verify_final_configuration(session, param, req, initial_parameters,
-                               original_signature, initial_effective, PT, tcp_link):
+                               original_signature, initial_effective, PT, tcp_link, *, frame=FRAME,joints=JOINTS):
     final_values=session.call(param,req).values
     verify_live_limits(req.names,initial_parameters,final_values,PT)
-    fresh=AxialIK(session.read_description("move_group"),FRAME,tcp_link,JOINTS)
+    fresh=AxialIK(session.read_description("move_group"),frame,tcp_link,joints)
     final_signature=model_signature(fresh)
     if final_signature!=original_signature:
         raise PlanRejected("Live robot TCP-chain model changed during AT4: "
@@ -107,13 +107,29 @@ def _run(directory,log,progress):
     from moveit_msgs.srv import GetStateValidity
     from rcl_interfaces.srv import GetParameters
     from rcl_interfaces.msg import ParameterType
-    from Reachability_Search import set_left_positions, GROUP_NAME, TCP_LINK
+    from Reachability_Search import set_left_positions, GROUP_NAME, TCP_LINK, LEFT_JOINTS, ANALYSIS_ROBOT, SERVICE_NAMESPACE
     directory=Path(directory)
     request=json.loads((directory/"request.json").read_text())
     budget=AnalysisBudget()
     log("[AT4 PERFORMANCE] 270s search/validation budget; remaining 30s reserved for mandatory cleanup")
     settings=request["settings"]
     groups=request["groups"]
+    robot=request.get("robot_name","robot1")
+    if robot!=ANALYSIS_ROBOT: raise PlanRejected("AT4 runtime does not match requested robot")
+    frame=FRAME
+    scene_type=MovingScene
+    if robot=="robot3":
+        from Robot3_Analysis import BASE as frame
+        from Robot3_ATX_Scene import Robot3Scene
+        class ScopedAT4Scene(Robot3Scene):
+            call=MovingScene.call
+        scene_type=ScopedAT4Scene
+    joints=LEFT_JOINTS
+    if robot=="robot3" and any(g["validated_job"]["plan"].get("frame")!=frame or
+            g["validated_job"]["plan"].get("joint_names")!=list(joints) for g in groups):
+        raise PlanRejected("Robot 3 stationary joint order or base frame differs")
+    if any(g["validated_job"]["plan"].get("robot")!=robot for g in groups):
+        raise PlanRejected("AT4 received a stationary plan for another robot")
     def stop():
         if (directory/"stop").exists(): raise Cancelled("AT4 cancelled")
         budget.check()
@@ -122,20 +138,20 @@ def _run(directory,log,progress):
     session=None
     try:
         with np.load(directory/"mesh.npz",allow_pickle=False) as mesh:
-            session=MovingScene(node,mesh["vertices"],mesh["faces"],mesh["base"],budget)
+            session=scene_type(node,mesh["vertices"],mesh["faces"],mesh["base"],budget)
         for g in groups:
             expected=session.base.copy()
             expected[:3,3]+=np.asarray(settings["axis"])*(g["selected_x_m"]-settings["current_x"])
             if not np.allclose(expected,g["validated_job"]["robot_product_transform"],atol=1e-8,rtol=0):
                 raise PlanRejected("Confirmed group transform differs from current configured pose")
         description=session.read_description("move_group")
-        model=AxialIK(description,FRAME,TCP_LINK,JOINTS)
+        model=AxialIK(description,frame,TCP_LINK,joints)
         signature=model_signature(model)
         if any(g["validated_job"]["plan"]["model_signature"]!=signature for g in groups):
-            raise PlanRejected("Live Robot 1 model differs from stationary preflight; rerun AT2/AT3")
-        param=node.create_client(GetParameters,"/move_group/get_parameters")
+            raise PlanRejected("Live robot model differs from stationary preflight; rerun AT2/AT3")
+        param=node.create_client(GetParameters,SERVICE_NAMESPACE+"/move_group/get_parameters")
         req=GetParameters.Request()
-        req.names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in JOINTS for k in LIMIT_KEYS]
+        req.names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in joints for k in LIMIT_KEYS]
         original_limits=session.call(param,req).values
         initial_parameters=limit_snapshot(req.names,original_limits,ParameterType)
         limits,live_acceleration=simulation_limits(model,original_limits,ParameterType,session.runtime_mode)
@@ -144,15 +160,15 @@ def _run(directory,log,progress):
             f"acceleration rad/s²={limits[1].tolist()} "
             f"(live configured acceleration={live_acceleration.tolist()}, unchanged); "
             f"velocity rad/s={limits[0].tolist()}")
-        validity=node.create_client(GetStateValidity,"/check_state_validity")
+        validity=node.create_client(GetStateValidity,SERVICE_NAMESPACE+"/check_state_validity")
         initial=session.arm.copy()
         # Exact numerical replay data, independent of ROS message serialization.
         # Null encodes a disabled (infinite) acceleration/jerk limit.
         def finite_limits(a):
             return [float(v) if np.isfinite(v) else None for v in a]
         (directory/"kinematic_model.json").write_text(json.dumps(dict(
-            schema=1,robot_description=description,frame=FRAME,tcp_link=TCP_LINK,
-            joint_names=list(JOINTS),model_signature=signature,
+            schema=1,robot_description=description,frame=frame,tcp_link=TCP_LINK,
+            joint_names=list(joints),model_signature=signature,
             runtime_mode=session.runtime_mode,initial_joints=initial.tolist(),
             position_lower=model.lower.tolist(),position_upper=model.upper.tolist(),
             velocity=finite_limits(limits[0]),acceleration=finite_limits(limits[1]),
@@ -180,7 +196,7 @@ def _run(directory,log,progress):
         stop()
         with progress.stage("Final live model and limits verification"):
             verify_final_configuration(session,param,req,initial_parameters,signature,
-                                       initial_effective,ParameterType,TCP_LINK)
+                                       initial_effective,ParameterType,TCP_LINK,frame=frame,joints=joints)
             log("[AT4] Final live robot TCP chain and typed joint limits match initial configuration")
         log(f"[AT4 PERFORMANCE] pose-only updates={session.moves}; complete mesh uploads={session.adds}")
         budget.check()
@@ -218,3 +234,4 @@ if __name__=="__main__":
     except Exception as exc:
         print(f"[AT4 FAILED] {exc}",file=sys.stderr,flush=True)
         sys.exit(1)
+

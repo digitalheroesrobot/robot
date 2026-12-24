@@ -1,6 +1,7 @@
 """Hardware-free Robot 3 analysis using the existing V10_1 CAD and SRDF."""
 from pathlib import Path
 import xml.etree.ElementTree as ET
+import math
 import xacro
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -60,6 +61,18 @@ def generate_launch_description():
     params=rename(MoveItConfigsBuilder("openarmx_bimanual",
         package_name="openarmx_bimanual_moveit_config").to_moveit_configs().to_dict())
     params=analysis_only_parameters(params)
+    # Robot 3 is an offline model. Use the same conservative 10 rad/s²
+    # analysis ceiling as Robot 1, retaining stricter configured limits.
+    limits=params["robot_description_planning"]["joint_limits"]
+    for i in range(1,8):
+        joint=limits[f"openarmx_robot3_left_joint{i}"]
+        enabled=joint.get("has_acceleration_limits")
+        acceleration=joint.get("max_acceleration")
+        if (type(enabled) is not bool or isinstance(acceleration,bool) or not isinstance(acceleration,(int,float))
+                or not math.isfinite(acceleration) or acceleration<0 or (enabled and acceleration<=0)):
+            raise ValueError("Invalid Robot 3 analysis acceleration limit")
+        joint["has_acceleration_limits"]=True
+        joint["max_acceleration"]=min(float(acceleration),10.) if acceleration>0 else 10.
     params.update(robot_description=urdf,robot_description_semantic=srdf,use_sim_time=False)
     params.setdefault("planning_scene_monitor_options",{})["joint_state_topic"]="/robot3/joint_states"
     # Only pose/scene services are needed. The empty simple manager is an

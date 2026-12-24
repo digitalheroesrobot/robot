@@ -11,8 +11,8 @@ class Robot3Scene(MovingScene):
     call = Session.call
     fingerprint = staticmethod(Session.fingerprint)
 
-    def __init__(self,node,vertices,faces,base):
-        super().__init__(node,vertices,faces,base,AnalysisBudget(float('inf')))
+    def __init__(self,node,vertices,faces,base,budget=None):
+        super().__init__(node,vertices,faces,base,budget or AnalysisBudget(float('inf')))
 
     def check_initial_product(self):
         check_analysis_initial_product(self,'Robot 3 ATX')

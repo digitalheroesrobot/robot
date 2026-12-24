@@ -55,9 +55,9 @@ def capture_section(node, targets, result, section, method):
 
 
 def write_candidate(node, sections, path):
-    from Reachability_Search import LEFT_JOINTS
+    from Reachability_Search import LEFT_JOINTS, ANALYSIS_ROBOT
     data = {"schema": 1, "status": "JOINT_GEOMETRY_ONLY",
-            "robot": "robot1", "frame": node.args.frame, "joint_names": LEFT_JOINTS,
+            "robot": ANALYSIS_ROBOT, "frame": node.args.frame, "joint_names": LEFT_JOINTS,
             "model_signature": model_signature(node.axial_model),
             "world_x_m": node.world_x_context.current_x, "sections": sections}
     if any(section.get("internal_bore") for section in sections):

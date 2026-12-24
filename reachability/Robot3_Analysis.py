@@ -37,6 +37,7 @@ def main():
                 'FASTDDS_DEFAULT_PROFILES_FILE', 'FASTRTPS_DEFAULT_PROFILES_FILE', 'CYCLONEDDS_URI'):
         os.environ.pop(key, None)
     os.environ['ROS_LOCALHOST_ONLY'] = '1'
+    os.environ['OPENARMX_ANALYSIS_ROBOT'] = 'robot3'
     os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'LOCALHOST'
     import rclpy
     from rclpy.context import Context
@@ -55,6 +56,8 @@ def main():
     launch = child = None
     stopping = False
     stop_file = Path(sys.argv[5]) if len(sys.argv)==6 and Path(sys.argv[1]).name=="ATX_Pose_Feasibility.py" else None
+    if len(sys.argv)==3 and Path(sys.argv[1]).name in ("Robot3_Stationary.py","AT4_Simulation.py"):
+        stop_file=Path(sys.argv[2])/"stop"
     def stopped(): return stopping or (stop_file is not None and stop_file.exists())
     def cancel(*_):
         nonlocal stopping
@@ -86,7 +89,7 @@ def main():
         launch = subprocess.Popen(['ros2','launch', 'openarmx_bimanual_moveit_config','robot3_reachability.launch.py'],start_new_session=True)
         with probe(domain) as (node,executor):
             deadline = time.monotonic()+65
-            needed = {NAMESPACE+s for s in ('/move_group/get_parameters','/get_planning_scene','/apply_planning_scene','/check_state_validity')}
+            needed = {NAMESPACE+s for s in ('/move_group/get_parameters','/get_planning_scene','/apply_planning_scene','/check_state_validity','/compute_ik','/compute_cartesian_path','/plan_kinematic_path')}
             while not stopped() and time.monotonic()<deadline and launch.poll() is None:
                 executor.spin_once(timeout_sec=.2)
                 g=graph(node)

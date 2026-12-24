@@ -35,6 +35,24 @@ class MergeTests(unittest.TestCase):
         Path(str(path)+".joints.json").write_text(json.dumps(meta))
         return path
 
+    def test_robot3_pair_identity_and_joint_order(self):
+        a=self.pair("a",[("1",[0,1],[.4,.43])])
+        b=self.pair("b",[("1",[0,1],[.5,.53])])
+        for path in (a,b):
+            side=Path(str(path)+".joints.json")
+            groups=json.loads(side.read_text())
+            groups[0].update(robot_name="robot3",
+                joint_names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)])
+            side.write_text(json.dumps(groups))
+        self.assertEqual(json.loads(merge_at4_pairs([a,b],30,robot_name="robot3")["joints"])[0]["robot_name"],"robot3")
+        with self.assertRaisesRegex(ValueError,"robot identity"):
+            merge_at4_pairs([a,b],30)
+        side=Path(str(b)+".joints.json")
+        groups=json.loads(side.read_text());groups[0]["joint_names"].reverse()
+        side.write_text(json.dumps(groups))
+        with self.assertRaisesRegex(ValueError,"joint order"):
+            merge_at4_pairs([a,b],30,robot_name="robot3")
+
     def test_merge_local_times_sorted_by_x_and_no_transfer_rows(self):
         a=self.pair("a",[("1",[0,4.5],[.499,.634])])
         b=self.pair("b",[("1",[0,1],[.700,.730])])
