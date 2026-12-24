@@ -75,13 +75,16 @@ class AdminAddProductDialog(QDialog):
 
         self.preview_frame = QFrame()
         self.preview_frame.setObjectName("AdminPreviewFrame")
-        self.preview_frame.setFixedSize(390, 224)
-        self.preview_frame.setMinimumWidth(0)
+        self.preview_frame.setFixedSize(357, 224)
+        self.preview_frame.setStyleSheet(
+            "QFrame#AdminPreviewFrame { background:#07121A; border:1px solid #31515E; }"
+        )
         preview_layout = QVBoxLayout(self.preview_frame)
-        preview_layout.setContentsMargins(3, 3, 3, 3)
+        preview_layout.setContentsMargins(2, 2, 2, 2)
         self.preview = STLPreview(interactive=False)
         self.preview.setMinimumSize(0, 0)
         self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.preview.setStyleSheet("background:#07121A; border:0;")
         preview_layout.addWidget(self.preview)
         preview_row = QHBoxLayout()
         preview_row.setContentsMargins(54, 0, 0, 0)
@@ -152,7 +155,7 @@ class AdminAddProductDialog(QDialog):
         controls_host = QWidget()
         controls_host.setFixedWidth(560)
         controls = QHBoxLayout(controls_host)
-        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setContentsMargins(0, 14, 0, 0)
         controls.setSpacing(8)
         self.select_button = QPushButton("SELECT")
         self.enter_button = QPushButton("ENTER")
