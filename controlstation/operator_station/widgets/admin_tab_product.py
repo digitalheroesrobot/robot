@@ -68,13 +68,13 @@ class AdminTabProduct(QWidget):
             name = product.get("name", "")
             card = QFrame()
             card.setObjectName("AdminProductCard")
-            card.setFixedWidth(184)
+            card.setFixedWidth(212)
             card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             card.setProperty("selected", False)
             card_layout = QVBoxLayout(card)
             card_layout.setContentsMargins(10, 10, 10, 10)
             preview = STLPreview(interactive=False)
-            preview.setFixedSize(160, 132)
+            preview.setFixedSize(188, 154)
             mesh_path = Path(self.catalog.products_dir) / product.get("stl_file", "")
             try:
                 if mesh_path.is_file():
@@ -86,7 +86,7 @@ class AdminTabProduct(QWidget):
             card_layout.addWidget(preview, 1)
             button = QPushButton(name)
             button.setCheckable(True)
-            button.setFixedSize(160, 40)
+            button.setFixedSize(188, 44)
             button.toggled.connect(
                 lambda checked, product_name=name, product_card=card:
                     self._toggle_product(product_name, product_card, checked)
