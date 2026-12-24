@@ -280,7 +280,8 @@ def geometry_guided_candidates(model,poses,clock,seed,limits,velocity,offset,cap
                         speed=np.linalg.norm(velocity)
                         center,half=corridor
                         if speed>0 and half>.00008:
-                            samples=np.unique(np.r_[t,*[t[:-1]+f*np.diff(t) for f in (.25,.5,.75)]])
+                            dt=np.diff(t)
+                            samples=np.unique(np.concatenate([t]+[t[:-1]+f*dt for f in (.25,.5,.75)]))
                             outside=False
                             for sample in samples:
                                 check()
