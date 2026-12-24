@@ -13,16 +13,27 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from .log_manager import append_production_session, write_log
+from .log_manager import (
+    append_production_session, log_path as daily_log_path,
+    start_timestamped_reader, write_log,
+)
 
 from ..config import (
     ACTIVE_ROBOTS,
     ROBOT_CONTROL_SCRIPTS,
     ROBOT_RESET_SCRIPTS,
-    ROBOT_LOG_FILES,
-    ROBOT_RESET_LOG_FILES,
+    ROBOT_PAINTING_LOG_KEYS,
+    ROBOT_HOME_LOG_KEYS,
     ROBOT_START_X,
 )
+
+
+class _ReaderManagedLog:
+    """Compatibility handle; the reader thread owns and closes the process pipe."""
+
+    @staticmethod
+    def close():
+        return
 
 
 class PaintingOrchestrator(QObject):
@@ -321,26 +332,29 @@ class PaintingOrchestrator(QObject):
 
         for robot in ACTIVE_ROBOTS:
             script = scripts[robot]
-            log_path = Path(ROBOT_RESET_LOG_FILES[robot])
+            log_key = ROBOT_HOME_LOG_KEYS[robot]
+            log_file_path = daily_log_path(log_key)
             command = (
                 "set -eo pipefail; source /opt/ros/humble/setup.bash; "
                 f"source {shlex.quote(str(self.SETUP_FILE))}; "
                 f"cd {shlex.quote(str(script.parent))}; "
                 f"exec python3 {shlex.quote(str(script))} --arm left"
             )
-            log = None
+            log = _ReaderManagedLog()
             try:
-                log = log_path.open("ab", buffering=0)
                 process = subprocess.Popen(
                     ["/bin/bash", "-lc", command],
                     cwd=str(script.parent),
                     stdin=subprocess.DEVNULL,
-                    stdout=log,
+                    stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
                 )
+                start_timestamped_reader(
+                    process.stdout, log_key, f"robot{robot}_home"
+                )
                 self._reset_processes[robot] = {
-                    "process": process, "log": log, "log_path": log_path,
+                    "process": process, "log": log, "log_path": log_file_path,
                 }
                 self._write_log(
                     "HOME_PROCESS_STARTED",
@@ -526,17 +540,17 @@ class PaintingOrchestrator(QObject):
             f"--resume-file {shlex.quote(str(resume_file))} "
             f"--pause-ack-file {shlex.quote(str(pause_ack_file))}"
         )
-        log = None
+        log = _ReaderManagedLog()
         try:
-            log = log_path.open("ab", buffering=0)
             process = subprocess.Popen(
                 ["/bin/bash", "-lc", command], cwd=str(script.parent),
-                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+            start_timestamped_reader(
+                process.stdout, log_key, f"robot{robot}_painting"
+            )
         except OSError as error:
-            if log is not None:
-                log.close()
             self._write_log(
                 "CONTROLLER_LAUNCH_FAILED",
                 f"object_id={task['object_id']} robot={robot}: {error}",
@@ -553,7 +567,7 @@ class PaintingOrchestrator(QObject):
             "phase_file": phase_file,
             "pause_file": pause_file, "resume_file": resume_file,
             "pause_ack_file": pause_ack_file,
-            "triggered": False, "log_path": log_path,
+            "triggered": False, "log_path": log_file_path,
         }
         self._write_log(
             "CONTROLLER_STARTED",
