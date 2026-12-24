@@ -70,21 +70,12 @@ def read_production_sessions(day=None):
 def start_timestamped_reader(pipe, log_key, source, on_line=None):
     """Copy subprocess output to its daily log, timestamping each received line."""
     def consume():
-        pending = b""
         try:
             while True:
-                chunk = pipe.read(4096)
-                if not chunk:
+                raw = pipe.readline()
+                if not raw:
                     break
-                pending += chunk
-                while b"\n" in pending:
-                    raw, pending = pending.split(b"\n", 1)
-                    line = raw.decode("utf-8", errors="replace")
-                    write_log(log_key, "PROCESS_OUTPUT", line, source=source)
-                    if on_line is not None:
-                        on_line(line)
-            if pending:
-                line = pending.decode("utf-8", errors="replace")
+                line = raw.decode("utf-8", errors="replace").rstrip("\\r\\n")
                 write_log(log_key, "PROCESS_OUTPUT", line, source=source)
                 if on_line is not None:
                     on_line(line)
