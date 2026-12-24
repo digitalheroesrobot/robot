@@ -174,7 +174,6 @@ class AdminAddProductDialog(QDialog):
         controls.addWidget(self.reset_button)
         right_panel.addWidget(controls_host, 0, Qt.AlignmentFlag.AlignHCenter)
         body.addLayout(right_panel, 0)
-        body.addStretch(1)
         root.addLayout(body, 1)
 
         footer = QHBoxLayout()
@@ -190,6 +189,8 @@ class AdminAddProductDialog(QDialog):
         footer.addWidget(cancel)
         footer.addWidget(ok)
         root.addLayout(footer)
+        self.adjustSize()
+        self.resize(self.sizeHint().width(), 550)
 
     def _choose_stl(self):
         filename, _ = QFileDialog.getOpenFileName(
