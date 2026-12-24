@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from Side_Surface_Recovery import common_axis_candidates, side_recovery_window
 from Waypoint_Alternatives import SurfaceConstraint
-from Fixed_X_Dynamics import recover_side_surface
+from Fixed_X_Dynamics import recover_side_surface, _robot3_side
 from Painting_Timing import PlanRejected
 
 
@@ -74,6 +74,31 @@ class SideRecoveryTests(unittest.TestCase):
             return candidate
         with patch("Fixed_X_Dynamics._live_smoothed_candidate",side_effect=live):
             self.assertIs(recover_side_surface(self.node,None,self.targets,self.ref,self.seed,self.limits,.05),candidate)
+        self.node.fixed_x_side_windows={i:.1 for i in range(7)}
+        with patch("Fixed_X_Dynamics._live_smoothed_candidate") as check:
+            self.assertIsNone(recover_side_surface(self.node,None,self.targets,self.ref,self.seed,self.limits,.05))
+            check.assert_not_called()
+
+    def test_arc_retiming_only_for_robot3_explicit_side_rows(self):
+        ids=[t.row_index for t in self.targets]
+        self.assertFalse(_robot3_side(self.m,self.node,ids))
+        self.m.names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
+        self.assertTrue(_robot3_side(self.m,self.node,ids))
+        self.node.fixed_x_hole_rows={ids[0]}
+        self.assertFalse(_robot3_side(self.m,self.node,ids))
+        self.node.fixed_x_hole_rows=set()
+        self.node.fixed_x_side_windows.pop(ids[0])
+        self.assertFalse(_robot3_side(self.m,self.node,ids))
+
+    def test_robot3_common_axis_uses_paint_only_slot_but_still_checks_live_dynamics(self):
+        self.m.names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
+        candidate=(None,None,None,"SURFACE")
+        def live(*args,**kwargs):
+            self.node._fixed_x_timing_profile=dict(duration_s=3.,min_cruise_mm_s=50.,max_cruise_mm_s=50.)
+            return candidate
+        with patch("Fixed_X_Dynamics._live_smoothed_candidate",side_effect=live) as check:
+            self.assertIs(recover_side_surface(self.node,None,self.targets,self.ref,self.seed,self.limits,.05),candidate)
+            self.assertGreater(check.call_count,0)
         self.node.fixed_x_side_windows={i:.1 for i in range(7)}
         with patch("Fixed_X_Dynamics._live_smoothed_candidate") as check:
             self.assertIsNone(recover_side_surface(self.node,None,self.targets,self.ref,self.seed,self.limits,.05))

@@ -1,7 +1,7 @@
 """Selected-area clock and speed regressions independent of robot hardware."""
 import unittest
 import numpy as np
-from core.atx_side_timing import retime_side_slots
+from core.atx_side_timing import retime_side_slots, joint_timing_weights
 from core.recorded_painting_areas import aggregate_area_metrics
 from core.confirmed_world_x import FIELD,BATCH
 from Adaptive_Paint_Speed import speed_range,search_speed
@@ -39,6 +39,38 @@ class SideClockTests(unittest.TestCase):
         self.assertAlmostEqual(m["duration_s"],paint_time)
         self.assertAlmostEqual(m["paint_average_speed_mm_s"],speed)
         self.assertAlmostEqual(m["spray_off_time_s"],1.)
+
+    def test_joint_aware_clock_reallocates_time_without_losing_strokes(self):
+        start,end,v,gap=.96,1.05,.03,.005
+        parts=[dict(length_mm=75.,start_x_m=start+i*.03,end_x_m=start+i*.03+.02,
+            checked_bracket_x_m=[start,end],reserved_until_x_m=start+i*.03+.02+gap,
+            pose_ids=[i*2+1,i*2+2]) for i in range(3)]
+        uniform=retime_side_slots(parts,start,end,v,gap,350.,fixed_first=True)
+        weighted=retime_side_slots(parts,start,end,v,gap,350.,fixed_first=True,weights=[1.,3.,1.])
+        self.assertEqual(len(weighted),len(parts))
+        self.assertEqual([p["pose_ids"] for p in weighted],[p["pose_ids"] for p in parts])
+        self.assertEqual(weighted[0]["start_x_m"],start)
+        self.assertAlmostEqual(weighted[-1]["end_x_m"],end)
+        self.assertLess(weighted[1]["speed_mm_s"],uniform[1]["speed_mm_s"])
+        self.assertGreater(weighted[0]["speed_mm_s"],uniform[0]["speed_mm_s"])
+        for i,p in enumerate(weighted):
+            self.assertLessEqual(p["speed_mm_s"],350.+1e-7)
+            self.assertAlmostEqual(p["speed_mm_s"]*p["painting_time_s"],75.)
+            self.assertAlmostEqual((p["end_x_m"]-p["start_x_m"])/v,p["painting_time_s"])
+            if i:self.assertGreaterEqual(p["start_x_m"]+1e-9,weighted[i-1]["end_x_m"]+gap)
+        self.assertIsNone(retime_side_slots(parts,start,end,v,gap,50.,weights=[1.,3.,1.]))
+
+    def test_sampled_joint_changes_rank_hard_stroke(self):
+        poses=[dict(pose_id=i+1,nozzle_mm=[0,0,i%3*10.]) for i in range(9)]
+        stations=[]
+        for x in (.96,.965,.97):
+            stations.append(dict(x_m=x,solutions=[dict(pose_index=i,
+                joints_rad=[(i%3)*(.3 if 3<=i<6 else .02)]+[0.]*6) for i in range(9)]))
+        parts=[dict(pose_ids=list(range(i+1,i+4)),checked_bracket_x_m=[.96,.97]) for i in (0,3,6)]
+        weights=joint_timing_weights(parts,dict(poses=poses,stations=stations))
+        self.assertGreater(weights[1],weights[0])
+        self.assertEqual(weights[0],weights[2])
+        self.assertEqual(joint_timing_weights(parts,dict(poses=poses,stations=[])),[1.]*3)
 
     def test_tight_bracket_is_not_extended_for_slow_speed(self):
         p=dict(length_mm=100.,start_x_m=.5,end_x_m=.51,

@@ -40,6 +40,27 @@ class SideTests(unittest.TestCase):
 
         self.cat["_side_schedule"]["corridor_mm"]=200.
 
+    def test_robot3_joint_aware_retime_keeps_coverage_and_selected_clock(self):
+        original=select_sampled_groups(self.cat,selected_windows={1:(0,18)})["groups"][0]
+        self.cat["robot_name"]="robot3"
+        for station in self.cat["stations"]:
+            for solution in station["solutions"]:
+                i=solution["pose_index"]
+                solution["joints_rad"]=[(i%3)*(.3 if 3<=i<6 else .02)]+[0.]*6
+        updated=select_sampled_groups(self.cat,selected_windows={1:(0,18)})["groups"][0]
+        self.assertEqual(updated["covered_pose_ids"],original["covered_pose_ids"])
+        self.assertEqual(updated["start_x_m"],original["start_x_m"])
+        self.assertEqual(updated["end_x_m"],original["end_x_m"])
+        parts=updated["side_partials"]
+        self.assertEqual(parts[0]["start_x_m"],updated["start_x_m"])
+        self.assertTrue(all("joint_timing_weight" in p for p in parts))
+        self.assertGreater(parts[1]["joint_timing_weight"],parts[0]["joint_timing_weight"])
+        for i,p in enumerate(parts):
+            self.assertAlmostEqual(p["length_mm"],p["speed_mm_s"]*p["painting_time_s"])
+            self.assertLessEqual(p["end_x_m"],p["checked_bracket_x_m"][1]+1e-9)
+            self.assertGreaterEqual(p["start_x_m"],p["checked_bracket_x_m"][0]-1e-9)
+            if i:self.assertGreaterEqual(p["start_x_m"]+1e-9,parts[i-1]["reserved_until_x_m"])
+
     def test_independent_windows_and_materialization(self):
         result=select_sampled_groups(self.cat)
         self.assertEqual(result["failed_groups"],[])

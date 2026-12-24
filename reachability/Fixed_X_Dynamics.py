@@ -97,6 +97,13 @@ def get_limits(node):
     return model,velocity,acceleration,jerk
 
 
+def _robot3_side(model,node,rows):
+    return (list(getattr(model,"names",[]))==[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
+        and bool(rows) and all(i in getattr(node,"fixed_x_side_windows",{}) for i in rows)
+        and not any(i in getattr(node,"fixed_x_hole_rows",set()) or
+                    i in getattr(node,"fixed_x_internal_rows",set()) for i in rows))
+
+
 def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_validator=None):
     from Reachability_Search import set_left_positions, left_positions
     model,v,a,j=limits
@@ -112,6 +119,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
     hole=not internal and bool(section.get("source_rows")) and all(
         i in getattr(node,"fixed_x_hole_rows",set()) and i not in getattr(node,"alternative_constraints",{})
         for i in section["source_rows"])
+    robot3_side=not internal and not hole and _robot3_side(model,node,section.get("source_rows",[]))
     maximum_speed=speed*1.05 if internal else None
     surface_distance=bore_surface_distance(section)
     short_surface=(not internal and not hole and _adaptive_enabled(node)
@@ -154,7 +162,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
             plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                               minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(section["poses"])<=3 or short_surface,spray_off_leads=True,lead_check=check,
-                              fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole)
+                              fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side)
             if plan is None:
                 raise PlanRejected("Empty painting segment")
             # Lead candidates are already checked before selection. Other
@@ -328,6 +336,11 @@ def recover_side_surface(node,start,targets,reference,seeds,limits,speed):
         return None
     model,v,a,j=limits
     constraints=node.alternative_constraints
+    # AT4 exports painting-only motion. Stationary AT2 includes its own
+    # acceleration/deceleration ramps, which are NOT scheduled on the
+    # conveyor. Apply the same contract to Robot 3 side recovery as to the
+    # normal AT2 fast path; never skip its full stationary dynamic checks.
+    robot3=list(getattr(model,"names",[]))==[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
     log=lambda msg:node.get_logger().info(f"[FIXED X SIDE] {msg}")
     for q,poses,distance in common_axis_candidates(model,targets,reference,seeds,constraints,
             node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
@@ -338,14 +351,15 @@ def recover_side_surface(node,start,targets,reference,seeds,limits,speed):
                 validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
                                         sample_validator=check_surface)
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,geometry_check=geometry_check,
-                              fixed_adaptive_speed=True)
-            if plan is None or plan["duration"]>window+1e-8:
+                              fixed_adaptive_speed=True,actual_tcp_arc=robot3)
+            cruise_duration=float(np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1).sum())/speed
+            if (plan is None or (cruise_duration if robot3 else plan["duration"])>window+1e-8):
                 raise PlanRejected("Common-axis paint duration exceeds the original ATX slot")
             geometry_check(plan)
             candidate=_live_smoothed_candidate(node,start,targets,reference,q,poses,distance,
                 np.zeros(len(reference)),limits,speed,hole=False,strict_bore=False)
             timing=node._fixed_x_timing_profile
-            if (not timing or timing["duration_s"]>window+1e-8
+            if (not timing or (cruise_duration if robot3 else timing["duration_s"])>window+1e-8
                     or abs(timing["min_cruise_mm_s"]-speed*1000.)>1e-7
                     or abs(timing["max_cruise_mm_s"]-speed*1000.)>1e-7):
                 node._fixed_x_timing_profile=None
@@ -576,6 +590,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                 bore_detail=f"Strict bore recovery rejected: {exc}"
                 bore_log(f"{exc}; using existing optimizer")
         chosen={}
+        robot3_side=not internal and not hole and _robot3_side(model,node,[t.row_index for t in targets])
         def numerical_preflight(q,poses,distance,radius):
             def geometry_check(candidate):
                 validate_paint_geometry(candidate,model,poses,list(validation_samples(candidate)),
@@ -583,7 +598,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                               minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(poses)<=3,spray_off_leads=True,
-                                          fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole)
+                                          fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side)
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
