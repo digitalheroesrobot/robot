@@ -67,10 +67,18 @@ TCP_LINK = "openarmx_left_hand_tcp"
 GROUP_NAME = "left_arm"
 ANALYSIS_ROBOT = "robot1"
 SERVICE_NAMESPACE = ""
-if os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot3":
-    from Robot3_Analysis import JOINTS as LEFT_JOINTS, TIP as TCP_LINK, NAMESPACE as SERVICE_NAMESPACE
-    GROUP_NAME = "robot3_left_arm"
-    ANALYSIS_ROBOT = "robot3"
+_scoped_robot=os.environ.get("OPENARMX_ANALYSIS_ROBOT")
+if _scoped_robot in ("robot2","robot3"):
+    if os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+        raise RuntimeError("Scoped analysis requires localhost isolation")
+    if _scoped_robot=="robot2":
+        from Robot2_Analysis import JOINTS as LEFT_JOINTS, TIP as TCP_LINK, NAMESPACE as SERVICE_NAMESPACE
+    else:
+        from Robot3_Analysis import JOINTS as LEFT_JOINTS, TIP as TCP_LINK, NAMESPACE as SERVICE_NAMESPACE
+    GROUP_NAME = _scoped_robot+"_left_arm"
+    ANALYSIS_ROBOT = _scoped_robot
+elif _scoped_robot not in (None,"","robot1"):
+    raise RuntimeError("Unexpected analysis robot")
 
 REPORT_FIELDS = [
     "row_index",

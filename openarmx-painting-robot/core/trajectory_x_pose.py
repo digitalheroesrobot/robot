@@ -142,7 +142,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
                       cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.,side_speed_bounds=None,robot_name="robot1"):
     def stop():
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
-    if robot_name not in ("robot1","robot3"): raise ValueError("Unsupported ATX robot")
+    if robot_name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported ATX robot")
     standard_geometry=[]
     side_config=None
     if manual_records is None and "side_surface" in methods.values():
@@ -178,7 +178,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         step=float(motion["workspace_x_resolution_mm"])/1000.,
         workers=min(8,max(1,int(os.environ.get("OPENARMX_ATX_WORKERS","4")))),
         budget_s=float(os.environ.get("OPENARMX_ATX_BUDGET_S","240")))
-    if robot_name=="robot3": request["robot_name"]=robot_name
+    if robot_name in ("robot2","robot3"): request["robot_name"]=robot_name
     if not np.isfinite(request["budget_s"]) or request["budget_s"]<=0:
         raise ValueError("ATX budget must be a positive finite number of seconds")
     progress_callback(f"[ATX] {len(poses)} sparse {'hole insertion-plane' if hole_ik_only else 'CAD'} controls; no trajectory interpolation")
@@ -188,7 +188,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         req.write_text(json.dumps(request,allow_nan=False),encoding="utf-8")
         np.savez(mesh,vertices=vertices,faces=faces)
         script=[directory/"ATX_Pose_Feasibility.py",req,mesh,output,cancel]
-        if robot_name=="robot3": script.insert(0,directory/"Robot3_Analysis.py")
+        if robot_name in ("robot2","robot3"): script.insert(0,directory/f"{robot_name.capitalize()}_Analysis.py")
         cmd=Robot1ReachabilityRuntime(directory.parent).sourced_command(
             ["/usr/bin/python3","-u",*script])
         env=os.environ.copy()
@@ -215,9 +215,9 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         result=json.loads(output.read_text(encoding="utf-8"))
     if hole_ik_only and (result.get("status")!="ATX_HOLE_IK_PROVISIONAL" or result.get("collision_validation")!="DEFERRED_TO_AT2"):
         raise RuntimeError("Hole ATX worker did not identify provisional IK results; update both application and reachability scripts.")
-    if robot_name=="robot3":
-        expected=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
-        if result.get("joint_names")!=expected: raise RuntimeError("Robot 3 ATX returned the wrong joint model")
+    if robot_name in ("robot2","robot3"):
+        expected=[f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]
+        if result.get("joint_names")!=expected: raise RuntimeError(f"{robot_name} ATX returned the wrong joint model")
         result["robot_name"]=robot_name
     result["geometry_rejections"]=rejected
     result["selected_surface_ids"]=list(map(int,selected))

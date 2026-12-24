@@ -761,10 +761,35 @@ class StandardTests(unittest.TestCase):
         self.assertEqual(result["screen"]["robot1"],[])
         self.assertEqual(result["patch_summary"][1]["groups"],0)
 
-    def test_standard_worker_requires_robot1(self):
-        with self.assertRaisesRegex(ValueError,"Robot 1 pose"):
+    def test_standard_worker_requires_selected_robot_pose(self):
+        with self.assertRaisesRegex(ValueError,"selected supported robot pose"):
             generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
                 np.eye(4),{"robot2":np.eye(4)},Path("."),threading.Event())
+
+    def test_robot2_screen_uses_only_the_selected_model(self):
+        import sys
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            # Simulate the isolated launcher without launching ROS.
+            (root/"Robot2_Analysis.py").write_text(
+                "import sys,runpy\nscript=sys.argv.pop(1)\nrunpy.run_path(script,run_name='__main__')\n")
+            (root/"Standard_Workspace.py").write_text(
+                "import sys,json\n"
+                "r=json.load(open(sys.argv[1]))\n"
+                "assert list(r['world_robots'])==['robot2']\n"
+                "assert r['world_robots']['robot2'][0][3]==0.25\n"
+                "g=[['IK_CANDIDATE']*len(s['points']) for s in r['strokes']]\n"
+                "json.dump({'robot2':g},open(sys.argv[2],'w'))\n")
+            robot2=np.eye(4);robot2[0,3]=.25
+            def command(_self,args):
+                self.assertIn("Robot2_Analysis.py",args[2])
+                return [sys.executable,*args[1:]]
+            with patch("core.robot1_reachability_runtime.Robot1ReachabilityRuntime.sourced_command",command):
+                result=generate_and_screen(V,F,[1,1],[1,1],[1],PROFILE,20.,
+                    np.eye(4),{"robot1":np.eye(4),"robot2":robot2,"robot3":np.eye(4)},
+                    root,threading.Event(),robot_name="robot2")
+            self.assertEqual(list(result["screen"]),["robot2"])
 
     def test_budget_cancel_and_vtk_visibility(self):
         with self.assertRaisesRegex(ValueError,"budget"):

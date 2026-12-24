@@ -60,7 +60,7 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
     log=progress_callback or (lambda _:None)
     if not groups or any(not g.get("validated_job",{}).get("source_records") for g in groups):
         raise ValueError("Run complete confirmed-X AT2 or AT3 again to capture original surface constraints.")
-    if robot_name not in ("robot1","robot3") or any(g["validated_job"]["plan"].get("robot")!=robot_name for g in groups):
+    if robot_name not in ("robot1","robot2","robot3") or any(g["validated_job"]["plan"].get("robot")!=robot_name for g in groups):
         raise ValueError("AT4 stationary plan belongs to a different robot.")
     if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
     directory=Path(reachability_dir)
@@ -81,7 +81,7 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
                      approved_tilt_deg=j["approved_tilt_deg"],robot_product_transform=j["robot_product_transform"])))
         (root/"request.json").write_text(json.dumps(dict(groups=jobs,settings=settings,robot_name=robot_name),default=encode,allow_nan=False),encoding="utf-8")
         scripts=[str(directory/"AT4_Simulation.py"),str(root)]
-        if robot_name=="robot3": scripts.insert(0,str(directory/"Robot3_Analysis.py"))
+        if robot_name in ("robot2","robot3"): scripts.insert(0,str(directory/f"{robot_name.capitalize()}_Analysis.py"))
         command=Robot1ReachabilityRuntime(directory.parent).sourced_command(
             ["/usr/bin/python3","-u",*scripts])
         done=threading.Event()
@@ -214,8 +214,9 @@ def compensated_export_rows(result):
                 joints=[], time_s=[], world_x_m=[], validation_scope="PAINT_ONLY_SIMULATION",
                 execution_preflight_required=True, executable=False)
         group = groups[gid]
-        if result.get("robot_name","robot1")=="robot3":
-            group.update(robot_name="robot3",joint_names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)])
+        robot=result.get("robot_name","robot1")
+        if robot in ("robot2","robot3"):
+            group.update(robot_name=robot,joint_names=[f"openarmx_{robot}_left_joint{i}" for i in range(1,8)])
         if group["time_s"] and t <= group["time_s"][-1]:
             raise ValueError("AT4 sample times must increase within a painting group")
         group["joints"].append(values[7:])

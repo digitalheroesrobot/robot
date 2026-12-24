@@ -118,16 +118,20 @@ def _run(directory,log,progress):
     if robot!=ANALYSIS_ROBOT: raise PlanRejected("AT4 runtime does not match requested robot")
     frame=FRAME
     scene_type=MovingScene
-    if robot=="robot3":
-        from Robot3_Analysis import BASE as frame
-        from Robot3_ATX_Scene import Robot3Scene
-        class ScopedAT4Scene(Robot3Scene):
+    if robot in ("robot2","robot3"):
+        if robot=="robot2":
+            from Robot2_Analysis import BASE as frame
+            from Robot2_ATX_Scene import Robot2Scene as ScopedScene
+        else:
+            from Robot3_Analysis import BASE as frame
+            from Robot3_ATX_Scene import Robot3Scene as ScopedScene
+        class ScopedAT4Scene(ScopedScene):
             call=MovingScene.call
         scene_type=ScopedAT4Scene
     joints=LEFT_JOINTS
-    if robot=="robot3" and any(g["validated_job"]["plan"].get("frame")!=frame or
+    if robot in ("robot2","robot3") and any(g["validated_job"]["plan"].get("frame")!=frame or
             g["validated_job"]["plan"].get("joint_names")!=list(joints) for g in groups):
-        raise PlanRejected("Robot 3 stationary joint order or base frame differs")
+        raise PlanRejected(f"{robot} stationary joint order or base frame differs")
     if any(g["validated_job"]["plan"].get("robot")!=robot for g in groups):
         raise PlanRejected("AT4 received a stationary plan for another robot")
     def stop():

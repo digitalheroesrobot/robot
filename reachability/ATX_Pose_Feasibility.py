@@ -441,12 +441,20 @@ def main():
     engine=os.environ.get("OPENARMX_ATX_ENGINE","v2").lower()
     if engine not in ("v1","v2"):raise ValueError("OPENARMX_ATX_ENGINE must be v1 or v2")
     name=request.get("robot_name","robot1")
-    if name not in ("robot1","robot3"): raise ValueError("Unsupported ATX robot")
+    if name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported ATX robot")
+    if name=="robot1" and os.environ.get("OPENARMX_ANALYSIS_ROBOT") not in (None,"","robot1"):
+        raise RuntimeError("Robot 1 ATX cannot use another robot runtime")
     base,tip,joints,ns="openarmx_body_link0","openarmx_left_hand_tcp",JOINTS,""
-    if name=="robot3":
-        from Robot3_Analysis import BASE,TIP,JOINTS as R3_JOINTS,NAMESPACE
-        from Robot3_ATX_Scene import Robot3Scene
-        base,tip,joints,ns=BASE,TIP,R3_JOINTS,NAMESPACE
+    if name in ("robot2","robot3"):
+        if os.environ.get("OPENARMX_ANALYSIS_ROBOT")!=name or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+            raise RuntimeError("ATX request does not match isolated robot")
+        if name=="robot2":
+            from Robot2_Analysis import BASE,TIP,JOINTS as scoped_joints,NAMESPACE
+            from Robot2_ATX_Scene import Robot2Scene as ScopedScene
+        else:
+            from Robot3_Analysis import BASE,TIP,JOINTS as scoped_joints,NAMESPACE
+            from Robot3_ATX_Scene import Robot3Scene as ScopedScene
+        base,tip,joints,ns=BASE,TIP,scoped_joints,NAMESPACE
     import rclpy
     from moveit_msgs.srv import GetStateValidity
     rclpy.init()
@@ -456,7 +464,7 @@ def main():
         if args.stop.exists(): raise RuntimeError("ATX cancelled")
     try:
         product=np.asarray(request["product"]); robot=np.asarray(request["robot"])
-        scene_type=Robot3Scene if name=="robot3" else (_fast_scene_class() if engine=="v2" else _legacy_scene_class())
+        scene_type=ScopedScene if name in ("robot2","robot3") else (_fast_scene_class() if engine=="v2" else _legacy_scene_class())
         with np.load(args.mesh,allow_pickle=False) as mesh:
             session=scene_type(node,mesh["vertices"]/1000.,mesh["faces"],np.linalg.inv(robot)@product)
         model=AxialIK(session.read_description("move_group"),base,tip,joints)

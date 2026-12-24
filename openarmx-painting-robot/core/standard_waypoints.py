@@ -646,7 +646,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     """Run shared geometry and screen the explicitly selected robot."""
     selected=list(selected)
     assignments=validate_surface_groups(selected,surface_groups)
-    if robot_name not in ("robot1","robot3") or robot_name not in world_robots:
+    if robot_name not in ("robot1","robot2","robot3") or robot_name not in world_robots:
         raise ValueError("Standard waypoint generation requires the selected supported robot pose.")
     world_robots={robot_name:world_robots[robot_name]}
     import json
@@ -695,14 +695,14 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             request["world_x_coverage_index"]=str(index_path)
         src.write_text(json.dumps(request,default=encode))
         script=[str(root/"Standard_Workspace.py"),str(src),str(dst)]
-        if robot_name=="robot3": script.insert(0,str(root/"Robot3_Analysis.py"))
+        if robot_name in ("robot2","robot3"): script.insert(0,str(root/f"{robot_name.capitalize()}_Analysis.py"))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
             ["/usr/bin/python3","-u",*script])
         try:
             with log.open("w") as stream, log.open("r",errors="replace") as reader:
                 process=subprocess.Popen(command,stdout=stream,stderr=subprocess.STDOUT)
                 try:
-                    deadline=time.monotonic()+(240 if robot_name=="robot3" else 150)
+                    deadline=time.monotonic()+(240 if robot_name in ("robot2","robot3") else 150)
                     progress_event(progress_callback,"model",f"Reading {robot_name.upper()} model")
                     pending=""
                     def drain(final=False):
@@ -723,9 +723,9 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                     if process.returncode or not dst.is_file():
                         raise RuntimeError(log.read_text()[-600:])
                     response=json.loads(dst.read_text())
-                    if robot_name=="robot3":
+                    if robot_name in ("robot2","robot3"):
                         screened=response.get("screen") if world_x_search is not None else response
-                        if not isinstance(screened,dict) or set(screened)!={"robot3"}:
+                        if not isinstance(screened,dict) or set(screened)!={robot_name}:
                             raise RuntimeError("Standard screen returned the wrong robot")
                     if world_x_search is not None:
                         recommendations=response["world_x_groups"]
@@ -748,7 +748,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 finally:
                     if process.poll() is None:
                         process.terminate()
-                        try: process.wait(timeout=25 if robot_name=="robot3" else 3)
+                        try: process.wait(timeout=25 if robot_name in ("robot2","robot3") else 3)
                         except subprocess.TimeoutExpired: process.kill(); process.wait()
         except (OSError,TimeoutError,RuntimeError) as exc:
             cancel()

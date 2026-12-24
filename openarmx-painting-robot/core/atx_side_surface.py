@@ -508,12 +508,12 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 for candidate,edges in proposals:consider(candidate,edges)
                 if len({k for p in partials for k in p["pose_ids"]})<old_count:
                     partials,used_edges,baseline=before
-        # Robot 3 side surfaces: distribute the SAME selected painting window
+        # Robot 2/3 side surfaces: distribute the SAME selected painting window
         # according to sampled joint continuity instead of forcing every
         # stroke to run at the same cruise. Retain every selected anchor,
         # key reachability bracket and spray-off allowance. This is only an
         # ATX proposal; AT2 and AT4 still enforce their original limits.
-        if partials and catalogue.get("robot_name")=="robot3":
+        if partials and catalogue.get("robot_name") in ("robot2","robot3"):
             from core.atx_side_timing import joint_timing_weights
             weights=joint_timing_weights(partials,catalogue,stop)
             timed=retime_side_slots(partials,float(grid[lo]),float(grid[hi]),conveyor,gap_m,maximum,

@@ -68,7 +68,7 @@ class ContinuousTests(unittest.TestCase):
         return result["failed_groups"][0]["preview_route"]
 
     def test_both_robots_keep_all_anchors_and_dense_points_and_use_exact_time(self):
-        for name in ("robot1","robot3"):
+        for name in ("robot1","robot2","robot3"):
             with self.subTest(robot=name):
                 route=self.run_select(name,PlaneSearch())
                 self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
@@ -105,7 +105,7 @@ class ContinuousTests(unittest.TestCase):
         self.cat["world_x_m"]=np.linspace(.5,.55,19).tolist()
         for i,st in enumerate(self.cat["stations"]):st["x_m"]=self.cat["world_x_m"][i]
         self.cat["_side_schedule"]["corridor_mm"]=4.
-        for name in ("robot1","robot3"):
+        for name in ("robot1","robot2","robot3"):
             with self.subTest(robot=name):
                 search=PlaneSearch()
                 search.surface=SimpleNamespace(visible=lambda origin,targets:np.ones(len(targets),bool))
@@ -230,7 +230,7 @@ class ContinuousTests(unittest.TestCase):
     def test_three_second_area_uses_full_window_without_transfers(self):
         self.cat["world_x_m"]=np.linspace(.960,1.050,19).tolist()
         for i,st in enumerate(self.cat["stations"]):st["x_m"]=self.cat["world_x_m"][i]
-        for name in ("robot1","robot3"):
+        for name in ("robot1","robot2","robot3"):
             with self.subTest(robot=name):
                 route=self.run_select(name,PlaneSearch())
                 self.assertEqual(route["baseline_first_status"],"FULL_WINDOW_SINGLE_RUN")

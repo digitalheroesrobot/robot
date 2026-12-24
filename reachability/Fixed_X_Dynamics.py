@@ -98,7 +98,7 @@ def get_limits(node):
 
 
 def _robot3_side(model,node,rows):
-    return (list(getattr(model,"names",[]))==[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
+    return (list(getattr(model,"names",[])) in ([f"openarmx_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3"))
         and bool(rows) and all(i in getattr(node,"fixed_x_side_windows",{}) for i in rows)
         and not any(i in getattr(node,"fixed_x_hole_rows",set()) or
                     i in getattr(node,"fixed_x_internal_rows",set()) for i in rows))
@@ -340,7 +340,7 @@ def recover_side_surface(node,start,targets,reference,seeds,limits,speed):
     # acceleration/deceleration ramps, which are NOT scheduled on the
     # conveyor. Apply the same contract to Robot 3 side recovery as to the
     # normal AT2 fast path; never skip its full stationary dynamic checks.
-    robot3=list(getattr(model,"names",[]))==[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
+    robot3=list(getattr(model,"names",[])) in ([f"openarmx_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3"))
     log=lambda msg:node.get_logger().info(f"[FIXED X SIDE] {msg}")
     for q,poses,distance in common_axis_candidates(model,targets,reference,seeds,constraints,
             node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,

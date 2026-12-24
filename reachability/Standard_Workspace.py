@@ -152,11 +152,18 @@ def main():
     import os
     request=json.load(open(sys.argv[1]))
     robots={k:np.asarray(v) for k,v in request["world_robots"].items()}
-    if set(robots)=={"robot3"}:
-        from Robot3_Analysis import BASE as base,TIP as tip,JOINTS as joints,NAMESPACE as ns,graph,verify_model
+    if set(robots) in ({"robot2"},{"robot3"}):
+        robot_name=next(iter(robots))
+        if os.environ.get("OPENARMX_ANALYSIS_ROBOT")!=robot_name or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+            raise RuntimeError("Workspace request does not match isolated robot")
+        if robot_name=="robot2":
+            from Robot2_Analysis import BASE as base,TIP as tip,JOINTS as joints,NAMESPACE as ns,graph,verify_model
+        else:
+            from Robot3_Analysis import BASE as base,TIP as tip,JOINTS as joints,NAMESPACE as ns,graph,verify_model
         snapshot=lambda n:graph(n)
-        robot_name="robot3"
     else:
+        if os.environ.get("OPENARMX_ANALYSIS_ROBOT") not in (None,"","robot1") or set(robots)!={"robot1"}:
+            raise RuntimeError("Workspace requires exactly one matching robot model")
         base,tip,joints,ns=BASE,TIP,JOINTS,""
         snapshot=graph_snapshot
         robot_name="robot1"
@@ -172,19 +179,19 @@ def main():
             while time.monotonic()<deadline:
                 count=snapshot(node)["move_group_count"]
                 if count==1: break
-                if count>1: raise RuntimeError("Duplicate Robot 3 MoveIt nodes")
+                if count>1: raise RuntimeError(f"Duplicate {robot_name} MoveIt nodes")
                 executor.spin_once(timeout_sec=.1)
-            else: raise RuntimeError("Robot 3 MoveIt unavailable")
+            else: raise RuntimeError(f"{robot_name} MoveIt unavailable")
         client=node.create_client(GetParameters,ns+"/move_group/get_parameters")
         req=GetParameters.Request(); req.names=["robot_description"]
         response=read_ros_service(client,req,executor.spin_until_future_complete,
             name=ns+"/move_group/get_parameters",stage="Standard workspace robot model")
         if robot_name=="robot1": require_unique_model(graph_snapshot(node))
-        elif snapshot(node)["move_group_count"]!=1: raise RuntimeError("Robot 3 MoveIt changed")
+        elif snapshot(node)["move_group_count"]!=1: raise RuntimeError(f"{robot_name} MoveIt changed")
         value=response.values[0]
         if value.type!=ParameterType.PARAMETER_STRING or not value.string_value:
             raise RuntimeError("No live robot model")
-        if robot_name=="robot3": verify_model(value.string_value)
+        if robot_name in ("robot2","robot3"): verify_model(value.string_value)
         model=AxialIK(value.string_value,base,tip,joints)
         product=np.asarray(request["world_product"])
         robots={k:np.asarray(v) for k,v in request["world_robots"].items()}

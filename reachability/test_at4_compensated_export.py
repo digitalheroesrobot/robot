@@ -73,6 +73,18 @@ class CompensatedExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"existing"):
                 save_at4_exports(path,self.result)
 
+    def test_robot2_export_keeps_joint_identity_and_timing(self):
+        from Robot2_Analysis import JOINTS
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"moving.csv"
+            _,joint_path,_=save_at4_exports(path,dict(self.result,robot_name="robot2"))
+            groups=json.loads(joint_path.read_text())
+            self.assertEqual(len(groups),2)
+            self.assertTrue(all(g["robot_name"]=="robot2" and g["joint_names"]==JOINTS
+                                and not g["executable"] for g in groups))
+            for group,(start,plan,item) in zip(groups,self.phases):
+                np.testing.assert_allclose(group["joints"],plan["spline"](sample_times(plan,.03)))
+
     def test_missing_endpoint_and_unvalidated_data_rejected(self):
         data=self.result["csv"].decode().splitlines()
         for bad in ("\n".join(data[:-1]).encode(),

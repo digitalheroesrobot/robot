@@ -69,8 +69,8 @@ def _read_pair(path, speed, robot_name="robot1"):
                 or group.get("execution_preflight_required") is not True
                 or group.get("executable") is not False):
             raise ValueError(f"{path.name}: JSON is not a matching painting-only export")
-        if group.get("robot_name","robot1")!=robot_name or (robot_name=="robot3" and
-                group.get("joint_names")!=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]):
+        if group.get("robot_name","robot1")!=robot_name or (robot_name in ("robot2","robot3") and
+                group.get("joint_names")!=[f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]):
             raise ValueError(f"{path.name}: robot identity or joint order differs")
         velocity=_number(group.get("velocity"),"painting velocity")
         if not (Decimal(".03")<=velocity<=Decimal(".3") if robot_name=="robot1" else 0<velocity<=Decimal(".35")):
@@ -84,7 +84,7 @@ def _read_pair(path, speed, robot_name="robot1"):
                     _number(x,"JSON World X"),positions[index],"0.000000002"):
                 raise ValueError(f"{path.name}: CSV/JSON time or World X mismatch")
             if not isinstance(joint,list) or len(joint)!=7:
-                raise ValueError(f"{path.name}: invalid Robot 1 joint sample")
+                raise ValueError(f"{path.name}: invalid seven-joint sample")
             for value in joint:
                 _number(value,"joint position")
     return dict(path=path,rows=rows,groups=groups,times=times,positions=positions,by_group=by_group)
@@ -97,7 +97,7 @@ def merge_at4_pairs(paths, conveyor_mm_s, robot_name="robot1"):
     are unchanged. Only a single time offset per file and unique group IDs
     change. No transfer samples or motion/controller authorization are created.
     """
-    if robot_name not in ("robot1","robot3"): raise ValueError("Unsupported robot")
+    if robot_name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported robot")
     speed=_number(conveyor_mm_s,"conveyor speed")/1000
     if speed<=0:
         raise ValueError("Conveyor speed must be positive")

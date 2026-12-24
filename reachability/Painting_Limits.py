@@ -17,7 +17,7 @@ def resolve_joint_limits(model, values, PT, velocity_scale, acceleration_scale):
     explicitly enabled; no replacement velocity/acceleration is invented.
     """
     joints=list(getattr(model,"names",JOINTS))
-    if joints not in (JOINTS,[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]):
+    if joints not in (JOINTS,*([f"openarmx_{robot}_left_joint{i}" for i in range(1,8)] for robot in ("robot2","robot3"))):
         joints=JOINTS
     if len(values)!=len(joints)*len(LIMIT_KEYS):
         raise PlanRejected("Incomplete live joint limits")

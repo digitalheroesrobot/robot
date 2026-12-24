@@ -567,7 +567,12 @@ def main():
     import rclpy
     import os
     scene_type=StationaryAnalysisScene
-    if os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot3":
+    if os.environ.get("OPENARMX_ANALYSIS_ROBOT") in ("robot2","robot3") and os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+        raise RuntimeError("Scoped collision scene requires localhost isolation")
+    if os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot2":
+        from Robot2_ATX_Scene import Robot2Scene
+        scene_type=Robot2Scene
+    elif os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot3":
         from Robot3_ATX_Scene import Robot3Scene
         scene_type=Robot3Scene
     rclpy.init()

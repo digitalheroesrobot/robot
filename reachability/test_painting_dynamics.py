@@ -30,7 +30,9 @@ class DynamicsTests(unittest.TestCase):
         speed=.2249
         self.assertTrue(short_surface_stroke(poses,speed))
         self.assertFalse(short_surface_stroke(poses,.15))
-        self.assertFalse(short_surface_stroke(poses,.31))
+        # The configured high-speed recovery ceiling is 350 mm/s.
+        self.assertTrue(short_surface_stroke(poses,.31))
+        self.assertFalse(short_surface_stroke(poses,.36))
         long=poses.copy(); long[:,0]*=5.
         self.assertFalse(short_surface_stroke(long,speed))
         self.assertFalse(short_surface_stroke(poses[:3],speed))

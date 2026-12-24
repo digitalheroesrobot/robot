@@ -121,8 +121,8 @@ def _validate_internal_bore_record(record, point, quaternion, scale_to_m, workin
                                    fixed_x_filter, robot_name, fixed_x_max_tilt_deg, index):
     """Keep generated insertion-checked TCP and axial gap in the fixed-X workflow."""
     if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
-        if not fixed_x_filter or robot_name not in ("robot1","robot3"):
-            raise ValueError("Internal bore routes require Robot 1 stationary Analyse Trajectory 2.")
+        if not fixed_x_filter or robot_name not in ("robot1","robot2","robot3"):
+            raise ValueError("Internal bore routes require stationary Analyse Trajectory 2.")
         normal=np.asarray(record.get("surface_normal_product"),dtype=float)
         if normal.shape!=(3,) or not np.all(np.isfinite(normal)) or np.linalg.norm(normal)<1e-9:
             raise ValueError(f"Waypoint {index+1}: internal wall normal unavailable; regenerate route.")
@@ -214,8 +214,8 @@ def analyze_interactive_trajectory(
     at3_complete_only=False,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
-    if at3_complete_only and (robot_name not in ("robot1","robot3") or not fixed_x_filter):
-        raise ValueError("AT3 early rejection requires stationary Robot 1 analysis.")
+    if at3_complete_only and (robot_name not in ("robot1","robot2","robot3") or not fixed_x_filter):
+        raise ValueError("AT3 early rejection requires stationary analysis.")
     records = [dict(record) for record in records]
     if len(records) < 2:
         raise ValueError("At least two recorded trajectory points are required.")
@@ -310,10 +310,10 @@ def analyze_interactive_trajectory(
     position_robot_m = transform_robot_product[:3, 3].copy()
     rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
     base_frame = str(getattr(config_module, "DEFAULT_FRAME", "openarmx_body_link0"))
-    if robot_name=="robot3":
-        if not fixed_x_filter or os.environ.get("OPENARMX_ANALYSIS_ROBOT")!="robot3":
-            raise ValueError("Robot 3 requires its isolated stationary analysis runtime.")
-        base_frame="openarmx_robot3_body_link0"
+    if robot_name in ("robot2","robot3"):
+        if not fixed_x_filter or os.environ.get("OPENARMX_ANALYSIS_ROBOT")!=robot_name:
+            raise ValueError(f"{robot_name} requires its isolated stationary analysis runtime.")
+        base_frame=f"openarmx_{robot_name}_body_link0"
 
     with tempfile.TemporaryDirectory(
         prefix=f"openarmx_{robot_name}_reachability_"
@@ -451,8 +451,8 @@ def analyze_interactive_trajectory(
                             "--fixed-x-velocity-scale",str(float(fixed_x_velocity_scale)),
                             "--fixed-x-acceleration-scale",str(float(fixed_x_acceleration_scale))))
         if fixed_x_min_paint_speed_mm_s is not None:
-            if robot_name not in ("robot1","robot3") or not fixed_x_filter or at3_complete_only:
-                raise ValueError("Adaptive speed is only available in Robot 1 AT2")
+            if robot_name not in ("robot1","robot2","robot3") or not fixed_x_filter or at3_complete_only:
+                raise ValueError("Adaptive speed is only available in stationary AT2")
             command.extend(("--fixed-x-min-paint-speed-mm-s",str(float(fixed_x_min_paint_speed_mm_s))))
         cache_path = work / "fixed-x-candidate-cache.json"
         if fixed_x_filter and (fixed_x_paint_speed_mm_s == 150. or fixed_x_min_paint_speed_mm_s is not None):

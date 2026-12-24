@@ -107,8 +107,8 @@ def complete_result(result, n, x, source_rows=None, robot_name="robot1"):
             or plan.get("robot")!=robot_name or plan.get("status")!="JOINT_GEOMETRY_ONLY"
             or dynamics.get("joint_candidate_error") or not np.isclose(plan.get("world_x_m",np.nan),x,atol=1e-9,rtol=0)):
         return False
-    if robot_name=="robot3" and (plan.get("frame")!="openarmx_robot3_body_link0" or
-            plan.get("joint_names")!=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]):
+    if robot_name in ("robot2","robot3") and (plan.get("frame")!=f"openarmx_{robot_name}_body_link0" or
+            plan.get("joint_names")!=[f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]):
         return False
     sections=plan.get("sections") or []
     dyn=dynamics.get("sections") or []
@@ -182,9 +182,12 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     analyse=analyse or analyze_interactive_trajectory
     scene_factory=scene_factory or SceneSession
     robot_name=kwargs.get("robot_name")
-    if robot_name not in ("robot1","robot3") or not kwargs.get("fixed_x_filter"):
-        raise ValueError("Stationary analysis requires Robot 1 or Robot 3.")
-    if robot_name=="robot3" and production and os.environ.get("OPENARMX_ANALYSIS_ROBOT")!="robot3":
+    if robot_name not in ("robot1","robot2","robot3") or not kwargs.get("fixed_x_filter"):
+        raise ValueError("Stationary analysis requires Robot 1, 2 or 3.")
+    active=os.environ.get("OPENARMX_ANALYSIS_ROBOT")
+    if production and active in ("robot2","robot3") and active!=robot_name:
+        raise RuntimeError("Stationary request does not match the active isolated robot")
+    if robot_name in ("robot2","robot3") and production and active!=robot_name:
         from core.robot3_stationary import run_stationary
         return run_stationary(records,product_transform,source_unit,reachability_dir,
             robot_product_transform=robot_product_transform,product_world_x_m=product_world_x_m,
@@ -200,11 +203,11 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     current=float(product_world_x_m)
     if (base.shape!=(4,4) or axis.shape!=(3,) or not np.isfinite(base).all()
             or not np.isfinite(axis).all() or not np.isclose(np.linalg.norm(axis),1.,atol=1e-8,rtol=0)):
-        raise ValueError("Invalid Robot 1 pose context")
+        raise ValueError("Invalid robot pose context")
     if (not np.isfinite(current) or not np.isclose(current,context["world_product"][0,3],atol=1e-9,rtol=0)
             or not np.allclose(np.linalg.inv(context["world_robot"])@context["world_product"],base,atol=1e-8,rtol=0)
             or not np.allclose(context["world_robot"][:3,:3].T@np.array([1.,0.,0.]),axis,atol=1e-8,rtol=0)):
-        raise ValueError("Inconsistent World X/Robot 1 transform")
+        raise ValueError("Inconsistent World X/robot transform")
     reports=[]
     search_started=time.perf_counter()
     # Scene is opened only for the search and restored even on cancellation/error.
