@@ -5,6 +5,7 @@ any individual strokes. Evaluate candidate arrivals on one conveyor clock,
 then construct CAD-checked connectors and rank the actual compensated route.
 ATX samples are reachability hints; AT2 and AT4 remain authoritative.
 """
+import math
 import numpy as np
 
 from core.atx_side_continuous import (
@@ -188,7 +189,7 @@ def endpoint_candidates(points,parts,orders,product,distance,start,end,duration,
 
 def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                          lo,hi,product,conveyor,maximum,search,stop,required_ids,
-                         required_points=(), *, fixed_context=None):
+                         required_points=(), *, fixed_context=None, compression_values=None):
     """Return a single full-window run, or None without losing any source data.
 
     The source geometry is immutable. A CAD connector is sampled in the
@@ -297,7 +298,7 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
         for _,candidate in ranked:
             stop()
             fitted=fit_fixed_baseline(candidate,candidate["connected_points"],search,profile,
-                product,conveyor,maximum,corridor,stop)
+                product,conveyor,maximum,corridor,stop,compression_values=compression_values)
             if fitted is None:continue
             meta=fitted["fixed_baseline"]
             quality=(-len(set(fitted["pose_ids"])),round(meta["max_deviation_mm"],7),
@@ -311,7 +312,7 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
             for _,candidate in sorted(endpoint_proposals,key=lambda p:p[0])[:12]:
                 stop()
                 fitted=fit_fixed_baseline(candidate,candidate["connected_points"],search,profile,
-                    product,conveyor,maximum,corridor,stop)
+                    product,conveyor,maximum,corridor,stop,compression_values=compression_values)
                 if fitted is None:continue
                 meta=fitted["fixed_baseline"]
                 quality=(-len(set(fitted["pose_ids"])),round(meta["max_deviation_mm"],7),
@@ -346,3 +347,89 @@ def audit_baseline_trace(source, xyz_mm, axes, source_mm_factor):
     window=float(source[0]["_atx_window_s"])
     if np.max(np.abs(arc/arc[-1]-original/original[-1]))*window>1e-5:
         raise ValueError("AT2 changed baseline-first waypoint arrival times; regenerate the route")
+
+
+def recover_continuous_baseline(part_sets, tracks, guides, by_id, pose_index,
+                                grid, passed, occupied, lo, hi, product, conveyor,
+                                maximum, search, stop, reachable, profile, corridor):
+    """Opt-in recovery proposal: preserve the clock and CAD, relax only X width.
+
+    Prefer a single route covering all reachable anchors; otherwise try every
+    original vertical guide and adjacent vertical fragment. No unchecked bridge,
+    artificial dwell, transfer, or new ATX feasibility claim is introduced.
+    """
+    if not reachable or hi<=lo or np.any(occupied[lo:hi]):return None
+    grid=np.asarray(grid,float)
+    original_x=np.array([np.dot(by_id[k]["nozzle_mm"],product[0,:3]) for k in reachable])
+    # This bound includes the entire conveyor travel plus original X extent.
+    # The final admitted corridor is narrowed to the measured actual envelope.
+    broad=min(500.,max(corridor,float(np.ptp(original_x))/2+
+                        500.*(grid[hi]-grid[lo])+2.*search.spacing))
+    if broad<=corridor+1e-7:return None
+    def solve(pool,ids):
+        return baseline_first_route(pool,guides,by_id,pose_index,grid,passed,occupied,
+            lo,hi,product,conveyor,maximum,search,stop,ids,
+            fixed_context=(profile,broad),compression_values=(0.,))
+    # Start with the existing whole group candidates, no shifted CAD targets.
+    best=solve(part_sets,reachable)
+    if best is None:
+        runs=[];seen=set()
+        def add(part):
+            ids=tuple(sorted(set(part["pose_ids"])))
+            if len(ids)>=2 and ids not in seen and set(ids)<=reachable:
+                seen.add(ids);runs.append((part,set(ids)))
+        for parts in part_sets:
+            for p in parts:add(p)
+        # The strict optimiser previously tried only a few longest runs.
+        # Include every adjacent original vertical pair, even when the full
+        # guide contains an invalid segment. No singleton is a painting job.
+        for si,items,xyz,_ in tracks:
+            stop()
+            if si<0:continue
+            prefix=vertical_segment_prefix(xyz@product[:3,:3].T)
+            for (_,a),(_,b) in zip(items,items[1:]):
+                if {a["pose_id"],b["pose_id"]}<=reachable and vertical_slice_ok(
+                        prefix,a["standard_point_index"],b["standard_point_index"]):
+                    add(dict(standard_stroke_index=si,reverse=False,
+                             pose_ids=[a["pose_id"],b["pose_id"]]))
+        # Rank by coverage, then test both directions using the full window.
+        # Try combinations of adjacent long runs first, then exhaust singles
+        # until a safe candidate exists. The source catalogue stays intact.
+        ordered=sorted(runs,key=lambda r:(-len(r[1]),tuple(sorted(r[1]))))
+        main=[(p,ids) for p,ids in ordered if len(ids)>2]
+        main=sorted(main,key=lambda r:-np.mean([np.dot(by_id[k]["nozzle_mm"],product[0,:3]) for k in r[1]]))
+        combinations=[]
+        for count in (3,2):
+            for a in range(len(main)-count+1):
+                block=main[a:a+count];ids=set().union(*(x[1] for x in block))
+                if len(ids)==sum(len(x[1]) for x in block):
+                    combinations.append(([x[0] for x in block],ids))
+        trials=sorted(combinations,key=lambda r:-len(r[1]))[:8]
+        trials.extend(([p],ids) for p,ids in ordered)
+        quality=None
+        for pool,ids in trials:
+            stop()
+            if best is not None and len(ids)<len(set(best["pose_ids"])):continue
+            candidate=solve([pool],ids)
+            if candidate is None:continue
+            score=(-len(set(candidate["pose_ids"])),candidate["fixed_baseline"]["max_deviation_mm"],
+                   candidate["length_mm"])
+            if quality is None or score<quality:best,quality=candidate,score
+    if best is None:return None
+    # The verified unshifted geometry is a usable recovery. Try compression
+    # ONLY for this chosen route, not hundreds of expensive candidate fits.
+    from core.atx_side_fixed_baseline import fit_fixed_baseline
+    seed=dict(best)
+    if seed.get("endpoint_first"):
+        seed["source_anchor_brackets"]={k:_brackets([pose_index[k]],grid,passed,lo,hi,single=True)
+                                        for k in best["pose_ids"]}
+    refined=fit_fixed_baseline(seed,best["fixed_baseline_source_points"],search,profile,
+        product,conveyor,maximum,broad,stop,compression_values=(.5,.4,.3,.2,.1,0.))
+    if refined is not None and refined["fixed_baseline"]["max_deviation_mm"]<best["fixed_baseline"]["max_deviation_mm"]:
+        best=refined
+    meta=best["fixed_baseline"]
+    effective=min(500.,max(corridor,float(math.ceil(meta["max_deviation_mm"]+1.))))
+    meta["half_width_mm"]=effective
+    best["adaptive_baseline"]=effective>corridor+1e-7
+    best["requested_corridor_mm"]=float(corridor)
+    return best

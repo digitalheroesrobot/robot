@@ -593,6 +593,11 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                         grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,ids,
                         fixed_context=(profile,corridor_mm))
                     if candidate is not None:primary=candidate
+            if primary is None:
+                from core.atx_side_baseline import recover_continuous_baseline
+                primary=recover_continuous_baseline([maximal,partials,combined],tracks,
+                    geometry["strokes"],by_id,pose_index,grid,passed,occupied,lo,hi,
+                    product,conveyor,maximum,turn_search,stop,reachable,profile,corridor_mm)
             if primary is not None:
                 # Only remove transfers WITHIN this group. Reserve the outer
                 # allowance up to the next unrelated occupied slot.
@@ -667,7 +672,9 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     meta=part["fixed_baseline"]
                     baseline.update(world_x_m=meta["world_x_m"],max_deviation_mm=meta["max_deviation_mm"],
                                     fixed_baseline=True,max_tcp_shift_mm=meta["max_tcp_shift_mm"],
-                                    compression=meta["compression"])
+                                    compression=meta["compression"],
+                                    effective_corridor_mm=meta["half_width_mm"],
+                                    adaptive_baseline=bool(part.get("adaptive_baseline")))
                 else:baseline_first_status="DISCONNECTED_FALLBACK"
         continuous_ready=(not continuous_only or baseline_first_status in ("FULL_WINDOW_SINGLE_RUN","PARTIAL_WINDOW_SINGLE_RUN"))
         # Store the exact common clock, including idle gaps. It is not a
@@ -701,7 +708,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             spray_off_time_s=max(0.,available_s-sum(p["painting_time_s"] for p in partials)),
             continuous_connection_count=sum(p.get("connected_stroke_count",1)-1 for p in partials),
             baseline_first_status=baseline_first_status,continuous_only=continuous_only,
-            side_baseline=dict(baseline,corridor_mm=(corridor_mm if baseline.get("fixed_baseline") else
+            side_baseline=dict(baseline,corridor_mm=(baseline.get("effective_corridor_mm",corridor_mm) if baseline.get("fixed_baseline") else
                 min(500.,max(corridor_mm,baseline["span_mm"]/2.+1.))),target_corridor_mm=corridor_mm,
                 max_vertical_angle_deg=MAX_VERTICAL_ANGLE_DEG,search_limited=limited,
                 original_span_mm=original_baseline["span_mm"] if original_baseline else None),
@@ -720,7 +727,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             preview=ready.pop()
             preview.update(preview_only=True,baseline_first_status="CONTINUOUS_ROUTE_UNRESOLVED")
             failed.append(dict(group=gid,
-                reason="No full or partial CAD-checked spray-on run fits this fixed baseline and conveyor window. All original targets remain available for reanalysis. Try a wider X window or change the geometry; trial strokes are preview-only.",
+                reason="No continuous CAD-checked spray-on route fits even the adaptive baseline recovery in this conveyor window. Original targets remain available for reanalysis. Check selected CAD surfaces and change X area if necessary; unsafe trial strokes remain preview-only.",
                 preview_route=preview))
     return ready,failed
 

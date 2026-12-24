@@ -160,15 +160,41 @@ class ContinuousTests(unittest.TestCase):
             np.testing.assert_allclose(f,arc/arc[-1],atol=1e-9)
             if alpha==1.:np.testing.assert_allclose(x+50.*f,0.,atol=1e-9)
 
-    def test_narrow_baseline_without_visible_target_coverage_is_preview_only(self):
+    def test_narrow_baseline_without_visible_shift_uses_approved_adaptive_recovery(self):
         self.cat["world_x_m"]=np.linspace(.5,.55,19).tolist()
         for i,st in enumerate(self.cat["stations"]):st["x_m"]=self.cat["world_x_m"][i]
         self.cat["_side_schedule"]["corridor_mm"]=4.
         search=PlaneSearch()
         search.surface=SimpleNamespace(visible=lambda origin,targets:np.zeros(len(targets),bool))
-        route=self.run_select("robot1",search,expect_success=False)
+        # Old optimizer blocked Apply here. Recovery must preserve original
+        # visible targets rather than accept invalid projected coverage.
+        for robot in ("robot1","robot2","robot3"):
+            with self.subTest(robot=robot):
+                route=self.run_select(robot,search)
+                self.assertFalse(route.get("preview_only",False))
+                self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
+                self.assertEqual(len(route["side_partials"]),1)
+                self.assertTrue(route["side_baseline"]["adaptive_baseline"])
+                self.assertEqual(route["side_baseline"]["target_corridor_mm"],4.)
+                self.assertGreater(route["side_baseline"]["corridor_mm"],4.)
+                self.assertLessEqual(route["side_baseline"]["max_deviation_mm"],route["side_baseline"]["corridor_mm"])
+                self.assertAlmostEqual(route["spray_off_time_s"],0.)
+                part=route["side_partials"][0]
+                self.assertAlmostEqual(part["speed_mm_s"],part["length_mm"]/route["available_time_s"])
+                rows=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.context))
+                with patch("core.atx_group_connection.ConnectionSearch",return_value=search):
+                    dense=finish_sparse_groups(rows,*self.context,1.,np.eye(4),.03,20.,350.)
+                self.assertEqual(len({r["group_id"] for r in dense}),1)
+                self.assertTrue(all(r["spray_on"] for r in dense))
+                self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],(.55-.5)/.03)
+                self.assertTrue(all(r["_atx_side_corridor_mm"]==route["side_baseline"]["corridor_mm"] for r in dense))
+
+    def test_adaptive_recovery_never_activates_unsafe_geometry(self):
+        self.cat["_side_schedule"]["corridor_mm"]=4.
+        search=PlaneSearch()
+        search.witness=lambda *args:None
+        route=self.run_select("robot3",search,expect_success=False)
         self.assertTrue(route["preview_only"])
-        self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
 
     def test_disconnected_face_offers_one_partial_run_without_separate_jobs(self):
         route=self.run_select("robot1",PlaneSearch(blocked=True))

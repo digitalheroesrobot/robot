@@ -151,7 +151,7 @@ def footprint_centers(source, original_world, rotation, alpha, profile, corridor
     return [float(lower+(upper-lower)*f) for f in (.5,.25,.75,0.,1.)]
 
 
-def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum, corridor_mm, stop):
+def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum, corridor_mm, stop, *, compression_values=None):
     """Choose strongest feasible compression, then minimum actual deviation.
 
     No original targets are removed. If not even a bounded deviation can
@@ -168,7 +168,7 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
     proposals=[]
     # Exact first, then small departures. No arbitrary minimum painting speed
     # or gap; each computed path consumes the full selected window.
-    for alpha in (1.,.95,.9,.8,.7,.6,.5,.4,.3,.2,.1,0.):
+    for alpha in ((1.,.95,.9,.8,.7,.6,.5,.4,.3,.2,.1,0.) if compression_values is None else compression_values):
         stop()
         if alpha and profile.get("spray_cone_angle_deg") is None:continue
         result=projected_clock(world,travel,alpha)
