@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea, QFrame,
@@ -12,6 +12,15 @@ from PySide6.QtWidgets import (
 from ..services.product_catalog import ProductCatalog
 from .admin_add_product_dialog import AdminAddProductDialog
 from .product_select_dialog import STLPreview
+
+
+class ProductCard(QFrame):
+    clicked = Signal()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
 
 
 class AdminTabProduct(QWidget):
@@ -27,10 +36,8 @@ class AdminTabProduct(QWidget):
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(12)
 
-        action_frame = QFrame()
-        action_frame.setObjectName("AdminActionFrame")
-        actions = QHBoxLayout(action_frame)
-        actions.setContentsMargins(12, 8, 12, 8)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
         actions.addStretch(1)
         self.add_button = QPushButton("ADD")
         self.delete_button = QPushButton("DELETE")
@@ -40,7 +47,7 @@ class AdminTabProduct(QWidget):
         self.delete_button.clicked.connect(self._delete_products)
         actions.addWidget(self.add_button)
         actions.addWidget(self.delete_button)
-        root.addWidget(action_frame)
+        root.addLayout(actions)
 
         products_frame = QFrame()
         products_frame.setObjectName("AdminProductsFrame")
@@ -77,7 +84,7 @@ class AdminTabProduct(QWidget):
         columns = 6
         for index, product in enumerate(products):
             name = product.get("name", "")
-            card = QFrame()
+            card = ProductCard()
             card.setObjectName("AdminProductCard")
             card.setFixedWidth(212)
             card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -96,16 +103,19 @@ class AdminTabProduct(QWidget):
             except Exception:
                 preview.set_path(None)
             card_layout.addWidget(preview, 1)
-            button = QPushButton(name)
-            button.setCheckable(True)
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setFixedSize(188, 44)
-            button.toggled.connect(
-                lambda checked, product_name=name, product_card=card:
-                    self._toggle_product(product_name, product_card, checked)
+            name_label = QLabel(name)
+            name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            name_label.setFixedSize(188, 44)
+            name_label.setObjectName("AdminProductName")
+            card_layout.addWidget(name_label)
+            card.clicked.connect(
+                lambda product_name=name, product_card=card:
+                    self._toggle_product(
+                        product_name, product_card,
+                        product_name not in self.selected_names,
+                    )
             )
-            card_layout.addWidget(button)
-            self.cards[name] = (card, button)
+            self.cards[name] = (card, name_label)
             self.grid.addWidget(card, index // columns, index % columns, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.delete_button.setEnabled(False)
 
