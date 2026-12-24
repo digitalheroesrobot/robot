@@ -67,10 +67,15 @@ def main():
         #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
         QDialog#AdminAddProductDialog, QDialog#AdminPasswordDialog { color:#D8E2EA; background:#0B1118; }
         QDialog#AdminAddProductDialog QWidget { color:#D8E2EA; background:transparent; }
+        QDialog#AdminAddProductDialog { background-color:#0B1118; }
+        QFrame#AdminPreviewFrame, QFrame#AdminCameraFrame { background-color:#050A10; border:1px solid #31515E; }
+        QFrame#AdminPreviewFrame QWidget { background-color:#07121A; }
         QDialog#AdminAddProductDialog QLineEdit { color:#E5F7FA; background:#0B1C26; border:1px solid #31515E; }
         QDialog#AdminAddProductDialog QPushButton { color:#55E6D2; background:#10232D; border:1px solid #31515E; border-radius:4px; padding:8px 16px; }
         QDialog#AdminAddProductDialog QPushButton:hover { background:#173744; }
-        #AdminPage { background:#0B1118; }
+        #AdminPage { color:#D8E2EA; background:#0B1118; }
+        QTabWidget#AdminTabs, QTabWidget#AdminTabs::pane { background:#0B1118; }
+        QTabWidget#AdminTabs>QWidget { background:#0B1118; }
         #AdminTabs::pane { border:1px solid #24404C; background:#0B1118; }
         #AdminTabs QTabBar::tab { color:#AFC2CD; background:#0B1C26; border:1px solid #24404C; padding:12px 30px; min-width:130px; font-size:16px; font-weight:800; }
         #AdminTabs QTabBar::tab:selected { color:#55E6D2; background:#102A35; border-bottom:3px solid #36D9D0; }
