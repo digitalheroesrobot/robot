@@ -11,6 +11,31 @@ from launch_ros.actions import Node
 from moveit_configs_utils import MoveItConfigsBuilder
 
 
+def analysis_only_parameters(params):
+    """Configure the Humble execution-manager dependency without any controllers."""
+    # MoveItCpp 2.5.x constructs TrajectoryExecutionManager unconditionally.
+    # Leaving moveit_controller_manager unset can leave its internal node null
+    # and crash in initialize(), even with allow_trajectory_execution=False.
+    # The simple plugin supports an absent controller_names parameter: its
+    # initialize() returns with zero controller handles. Do not pass an empty
+    # YAML sequence (Humble can infer the wrong ROS parameter array type).
+    for key in tuple(params):
+        if (key == "sensors" or key == "moveit_controller_manager"
+                or key == "moveit_simple_controller_manager"
+                or key.startswith("moveit_simple_controller_manager.")):
+            params.pop(key)
+    params.update(
+        moveit_controller_manager="moveit_simple_controller_manager/MoveItSimpleControllerManager",
+        moveit_manage_controllers=False,
+        allow_trajectory_execution=False,
+    )
+    disabled = set(params.get("disable_capabilities", "").split())
+    disabled.update(("move_group/MoveGroupExecuteTrajectoryAction",
+                     "move_group/MoveGroupMoveAction"))
+    params["disable_capabilities"] = " ".join(sorted(disabled))
+    return params
+
+
 def generate_launch_description():
     # Keep the simulation model geometry exactly; remove only control hardware.
     description = Path(get_package_share_directory('openarmx_description'))
@@ -23,7 +48,7 @@ def generate_launch_description():
     urdf = ET.tostring(model, encoding='unicode')
     srdf = (config/'openarmx_robot3.srdf').read_text()
     # Reuse the shipped planning/kinematics and limits configuration, without
-    # starting any controllers or trajectory execution manager.
+    # starting any controllers or allowing trajectory execution.
     def rename(value):
         if isinstance(value,dict): return {rename(k):rename(v) for k,v in value.items()}
         if isinstance(value,list): return [rename(v) for v in value]
@@ -34,12 +59,11 @@ def generate_launch_description():
         return value
     params=rename(MoveItConfigsBuilder("openarmx_bimanual",
         package_name="openarmx_bimanual_moveit_config").to_moveit_configs().to_dict())
-    for key in ("sensors","moveit_simple_controller_manager","moveit_controller_manager"):
-        params.pop(key,None)
-    params.update(robot_description=urdf,robot_description_semantic=srdf,
-                  allow_trajectory_execution=False,use_sim_time=False)
+    params=analysis_only_parameters(params)
+    params.update(robot_description=urdf,robot_description_semantic=srdf,use_sim_time=False)
     params.setdefault("planning_scene_monitor_options",{})["joint_state_topic"]="/robot3/joint_states"
-    # Only pose/scene services are needed. Never load controller plugins.
+    # Only pose/scene services are needed. The empty simple manager is an
+    # internal MoveIt dependency, not a ROS controller or motion endpoint.
     namespace = '/robot3'
     common = dict(namespace=namespace,output='screen',parameters=[{'robot_description':urdf}])
     jsp = Node(package='joint_state_publisher',executable='joint_state_publisher',
