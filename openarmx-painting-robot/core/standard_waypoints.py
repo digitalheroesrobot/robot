@@ -642,14 +642,13 @@ def generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,sp
 
 def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spacing,
                         world_product, world_robots, reachability_dir, cancel_event, *, progress_callback=lambda _:None,
-                        methods=None,geometry_tilt_deg=45.,surface_groups=None,world_x_search=None):
-    """Run geometry off the GUI thread and screen only Robot 1 in sourced ROS."""
-    # Keep all installations configured elsewhere; this workflow is Robot 1 only.
+                        methods=None,geometry_tilt_deg=45.,surface_groups=None,world_x_search=None,robot_name="robot1"):
+    """Run shared geometry and screen the explicitly selected robot."""
     selected=list(selected)
     assignments=validate_surface_groups(selected,surface_groups)
-    if "robot1" not in world_robots:
-        raise ValueError("Standard waypoint generation requires the configured Robot 1 pose.")
-    world_robots={"robot1":world_robots["robot1"]}
+    if robot_name not in ("robot1","robot3") or robot_name not in world_robots:
+        raise ValueError("Standard waypoint generation requires the selected supported robot pose.")
+    world_robots={robot_name:world_robots[robot_name]}
     import json
     from pathlib import Path
     import subprocess
@@ -667,7 +666,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
     def archive_groups(groups):
         from core.standard_x_candidates import make_archive
         return make_archive(vertices,faces,labels,allowed,assignments,result["strokes"],groups,
-                            world_product,world_robots["robot1"],world_x_search,dict(profile),spacing,geometry_tilt_deg)
+                            world_product,world_robots[robot_name],world_x_search,dict(profile),spacing,geometry_tilt_deg,robot_name=robot_name)
     if world_x_search is not None:
         from core.standard_x_coverage import build_index,write_index,final_group_coverage
         indexes=build_index(vertices,faces,labels,allowed,assignments,result["strokes"],
@@ -679,7 +678,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             result["world_x_candidate_archive"]=archive_groups({})
             finish_archive(result["world_x_candidate_archive"],[])
         return result
-    progress_event(progress_callback,"screen","Preparing Robot 1 numerical workspace request")
+    progress_event(progress_callback,"screen",f"Preparing {robot_name.upper()} numerical workspace request")
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     root=Path(reachability_dir)
     def encode(value):
@@ -695,14 +694,16 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
             write_index(index_path,indexes)
             request["world_x_coverage_index"]=str(index_path)
         src.write_text(json.dumps(request,default=encode))
+        script=[str(root/"Standard_Workspace.py"),str(src),str(dst)]
+        if robot_name=="robot3": script.insert(0,str(root/"Robot3_Analysis.py"))
         command=Robot1ReachabilityRuntime(root.parent).sourced_command(
-            ["/usr/bin/python3","-u",str(root/"Standard_Workspace.py"),str(src),str(dst)])
+            ["/usr/bin/python3","-u",*script])
         try:
             with log.open("w") as stream, log.open("r",errors="replace") as reader:
                 process=subprocess.Popen(command,stdout=stream,stderr=subprocess.STDOUT)
                 try:
-                    deadline=time.monotonic()+150
-                    progress_event(progress_callback,"model","Reading Robot 1 model (150 s numerical-screen process timeout)")
+                    deadline=time.monotonic()+(240 if robot_name=="robot3" else 150)
+                    progress_event(progress_callback,"model",f"Reading {robot_name.upper()} model")
                     pending=""
                     def drain(final=False):
                         nonlocal pending
@@ -722,6 +723,10 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                     if process.returncode or not dst.is_file():
                         raise RuntimeError(log.read_text()[-600:])
                     response=json.loads(dst.read_text())
+                    if robot_name=="robot3":
+                        screened=response.get("screen") if world_x_search is not None else response
+                        if not isinstance(screened,dict) or set(screened)!={"robot3"}:
+                            raise RuntimeError("Standard screen returned the wrong robot")
                     if world_x_search is not None:
                         recommendations=response["world_x_groups"]
                         expected={str(s["surface_group_id"]) for s in result["strokes"]}
@@ -743,7 +748,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 finally:
                     if process.poll() is None:
                         process.terminate()
-                        try: process.wait(timeout=3)
+                        try: process.wait(timeout=25 if robot_name=="robot3" else 3)
                         except subprocess.TimeoutExpired: process.kill(); process.wait()
         except (OSError,TimeoutError,RuntimeError) as exc:
             cancel()
@@ -751,7 +756,7 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 raise RuntimeError(f"Group World X search or screening failed: {exc}") from exc
             result["screen_error"]=str(exc)
             progress_event(progress_callback,"screen","Numerical screening unavailable; ideal geometry remains available")
-    groups=(result["screen"] or {}).get("robot1")
+    groups=(result["screen"] or {}).get(robot_name)
     if groups is not None:
         kept,statuses,filter_info=prune_geometric_rejections(result["strokes"],groups,spacing,result["footprint_mm"])
         result["geometry_filter"]=filter_info
@@ -770,8 +775,8 @@ def generate_and_screen(vertices, faces, labels, allowed, selected, profile, spa
                 result["rejected"]["post_filter_adjacent_standoff_strokes"]=coverage["blocked_standoff_strokes"]
                 result["rejected"]["post_filter_occluded_strokes"]=coverage["blocked_occluded_strokes"]
             result["strokes"]=[s for i,s in enumerate(kept) if i not in blocked]
-            result["screen"]["robot1"]=[g for i,g in enumerate(statuses) if i not in blocked]
-            result["rejected"]["robot1_outside_geometric_envelope"]=filter_info["rejected"]
+            result["screen"][robot_name]=[g for i,g in enumerate(statuses) if i not in blocked]
+            result["rejected"][robot_name+"_outside_geometric_envelope"]=filter_info["rejected"]
             for patch,summary in result["patch_summary"].items():
                 matching=[s for s in result["strokes"] if s["patch_id"]==patch]
                 summary["groups"]=len(matching)

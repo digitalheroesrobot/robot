@@ -883,6 +883,17 @@ class MainWindow(QMainWindow):
         name = str(robot_name).strip().lower()
         if name not in ("robot1", "robot2", "robot3"):
             return
+        robot3_transition=name!=self.selected_robot and "robot3" in (name,self.selected_robot)
+        if robot3_transition:
+            records=getattr(self.viewer,"_interactive_spray_records",[])
+            pending=getattr(self.viewer,"_interactive_pending_spray_strokes",[])
+            controls=getattr(self.viewer,"_interactive_spray_stroke_input_poses",[])
+            if self._operation_running or records or pending or controls:
+                self.viewer.set_selected_robot(self.selected_robot)
+                self.status_bar.showMessage("Finish the operation and clear the current route before changing to or from Robot 3.",15000)
+                return
+            self._atx_handoff=None
+            self._manual_atx_mesh=None
         self.selected_robot = name
         if hasattr(self, "analyse_trajectory_button"):
             self._refresh_analysis_buttons()
@@ -892,6 +903,7 @@ class MainWindow(QMainWindow):
                 self.world_robot_settings_path, self.world_robot_settings
             )
             self._refresh_selected_robot_pose_display()
+            if robot3_transition:self._refresh_workflow_ui()
             self.status_bar.showMessage(
                 f"ACTIVE ROBOT FRAME: {name.upper()} | PRODUCT POSE UPDATED",
                 7000,
@@ -2090,7 +2102,7 @@ class MainWindow(QMainWindow):
 
         self.standard_waypoints_button = QPushButton("GENERATE STANDARD WAYPOINTS")
         self.standard_waypoints_button.setObjectName("SecondaryButton")
-        self.standard_waypoints_button.setToolTip("Generate and screen standard painting waypoints for Robot 1 only.")
+        self.standard_waypoints_button.setToolTip("Generate and screen standard painting waypoints for Robot 1 or Robot 3.")
         self.standard_waypoints_button.clicked.connect(lambda: self._generate_standard_waypoints())
         self.standard_waypoints_button.hide()
         action_layout.addWidget(self.standard_waypoints_button)
@@ -3844,19 +3856,19 @@ class MainWindow(QMainWindow):
         )
         self.import_route_csv_button.setVisible(route_page)
         self.standard_waypoints_button.setVisible(route_page)
-        self.atx_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.atx_button.setVisible(route_page and self.selected_robot in ("robot1","robot3"))
         manual_atx=(getattr(self,"_manual_atx_mesh",None) is self.current_mesh
-                    and self.current_mesh is not None and self.selected_robot=="robot1")
+                    and self.current_mesh is not None and self.selected_robot in ("robot1","robot3"))
         self.atx_button.setText("ANALYSE TRAJECTORY X (MANUAL)" if manual_atx else "ANALYSE TRAJECTORY X")
-        self.atx_button.setEnabled(route_page and self.selected_robot=="robot1"
+        self.atx_button.setEnabled(route_page and self.selected_robot in ("robot1","robot3")
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY)
             and (not manual_atx or bool(self._manual_atx_groups())))
         has_side=any(r.get("_atx_side_source_group") is not None for r in current_records)
-        self.side_compensated_preview_button.setVisible(route_page and self.selected_robot=="robot1" and has_side)
+        self.side_compensated_preview_button.setVisible(route_page and self.selected_robot in ("robot1","robot3") and has_side)
         self.side_compensated_preview_button.setEnabled(not self._operation_running and has_side)
-        self.side_virtual_preview_button.setVisible(route_page and self.selected_robot=="robot1" and has_side)
+        self.side_virtual_preview_button.setVisible(route_page and self.selected_robot in ("robot1","robot3") and has_side)
         self.side_virtual_preview_button.setEnabled(not self._operation_running and has_side)
-        self.optimize_side_surface_button.setVisible(route_page and self.selected_robot=="robot1")
+        self.optimize_side_surface_button.setVisible(route_page and self.selected_robot in ("robot1","robot3"))
         self.optimize_side_surface_button.setEnabled(route_page and not self._operation_running
             and self._side_optimization_available())
         handoff=getattr(self,"_atx_handoff",None) or {}
@@ -3869,8 +3881,8 @@ class MainWindow(QMainWindow):
         self.merge_at4_button.setVisible(route_page and self.selected_robot=="robot1")
         self.merge_at4_button.setEnabled(route_page and self.selected_robot=="robot1"
             and not self._operation_running)
-        self.atx_load_button.setVisible(route_page and self.selected_robot=="robot1")
-        self.atx_load_button.setEnabled(route_page and self.selected_robot=="robot1"
+        self.atx_load_button.setVisible(route_page and self.selected_robot in ("robot1","robot3"))
+        self.atx_load_button.setEnabled(route_page and self.selected_robot in ("robot1","robot3")
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self._refresh_standard_waypoint_report_button()
         self.standard_waypoints_button.setEnabled(route_page and not self._operation_running
@@ -4997,7 +5009,7 @@ class MainWindow(QMainWindow):
         enabled = self.active_stage == STAGE_SPRAY_SIMULATION and len(records) >= 2 and not self._operation_running
         # Readiness gates the actual planner, not clicking the analysis action.
         # A click before readiness queues the request and starts recovery.
-        self.analyse_trajectory_button.setEnabled(enabled)
+        self.analyse_trajectory_button.setEnabled(enabled and self.selected_robot!="robot3")
         self.analyse_trajectory_2_button.setEnabled(enabled and self.selected_robot == "robot1")
         if hasattr(self, "analyse_trajectory_3_button"):
             self.analyse_trajectory_3_button.setEnabled(enabled and self.selected_robot == "robot1")
@@ -5273,6 +5285,9 @@ class MainWindow(QMainWindow):
         ):
             return
 
+        if self.selected_robot=="robot3":
+            QMessageBox.warning(self,"Analyse trajectory","Robot 3 supports waypoint generation and ATX only; joint trajectory validation is not enabled.")
+            return
         source = getattr(self.viewer, "_interactive_spray_records", []) or []
         records = _prepared[0] if _prepared is not None else source
         from core.standard_drafts import has_standard_drafts
@@ -6257,7 +6272,7 @@ class MainWindow(QMainWindow):
     def _analyse_trajectory_x(self, *, manual_records=None):
         """Analyze independent ATX poses without editing the existing route."""
         if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
-                or self.selected_robot!="robot1" or self.current_mesh is None
+                or self.selected_robot not in ("robot1","robot3") or self.current_mesh is None
                 or not self._source_unit_ready()):
             return
         try:
@@ -6274,14 +6289,14 @@ class MainWindow(QMainWindow):
             allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
             actor=self.viewer.get_product_transform().copy()
             product=self._product_world_transform_m(actor)
-            robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
+            robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
             main_camera=self.viewer.plotter.camera
             camera=preview_world_camera(dict(position=main_camera.GetPosition(),focal=main_camera.GetFocalPoint(),
                 up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
                 parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
             if manual_records is None:
                 dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
-                    world_product=product,camera=camera,robot_bases={"robot1":robot},robot="robot1",allow_side_surface=True)
+                    world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True)
                 dialog.setWindowTitle("Analyse Trajectory X — select surfaces and groups")
                 if dialog.exec()!=QDialog.Accepted:
                     return
@@ -6303,7 +6318,7 @@ class MainWindow(QMainWindow):
             self._atx_handoff=None
             self._start_operation_ui("ANALYSE TRAJECTORY X")
             self._atx_progress=StandardProgressDialog(self._cancel_atx,self)
-            self._atx_progress.setWindowTitle("Analyse Trajectory X — Robot 1")
+            self._atx_progress.setWindowTitle("Analyse Trajectory X — "+self.selected_robot.upper())
             self._atx_progress.stage.setText("Preparing sparse CAD poses…")
             self._atx_progress.show()
             from core.trajectory_x_pose import generate_and_scan
@@ -6317,7 +6332,7 @@ class MainWindow(QMainWindow):
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),
                 progress_callback=lambda line:self._worker.progress.emit(line),
                 preview_callback=lambda poses:worker.preview.emit(poses),
-                manual_records=manual_records,manual_factor=factor,
+                manual_records=manual_records,manual_factor=factor,robot_name=self.selected_robot,
                 side_speed_bounds=(minimum,maximum,float(self.robot_settings["at2_max_paint_speed_mm_s"])))
             worker.preview.connect(self._show_atx_scan_preview)
             worker.progress.connect(self._atx_progress.update_progress)
@@ -6325,10 +6340,15 @@ class MainWindow(QMainWindow):
             worker.failed.connect(self._atx_failed)
             worker.finished.connect(self._on_worker_thread_finished)
             # Preserve the selected request while the supervisor verifies MoveIt.
-            self._atx_pending_worker=worker
-            self._atx_progress.stage.setText("Verifying Robot 1 MoveIt readiness…")
-            self._atx_progress.update_progress("[MOVEIT] Verifying Robot 1 model and collision services.")
-            self.runtime_recovery_requested.emit("pose_x")
+            if self.selected_robot=="robot3":
+                self._worker=worker
+                self._atx_progress.stage.setText("Preparing dedicated Robot 3 MoveIt…")
+                worker.start()
+            else:
+                self._atx_pending_worker=worker
+                self._atx_progress.stage.setText("Verifying Robot 1 MoveIt readiness…")
+                self._atx_progress.update_progress("[MOVEIT] Verifying Robot 1 model and collision services.")
+                self.runtime_recovery_requested.emit("pose_x")
         except Exception as exc:
             self._atx_failed(str(exc))
 
@@ -6343,7 +6363,7 @@ class MainWindow(QMainWindow):
             import pyvista as pv
             from pyvistaqt import QtInteractor
             mesh,vertices,faces,product,camera,*_=self._atx_snapshot
-            if mesh is not self.current_mesh or self.selected_robot!="robot1": return
+            if mesh is not self.current_mesh or self.selected_robot not in ("robot1","robot3"): return
             plot=QtInteractor(dialog)
             self._atx_scan_preview_plot=plot
             label=QLabel(f"{len(poses)} sparse waypoints · independent IK scan running · not validated")
@@ -6427,7 +6447,7 @@ class MainWindow(QMainWindow):
         current_profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
         footprint=_calculate_spray_footprint(current_profile,float(current_profile["standoff_mm"]))
         current_profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
-        if (mesh is not self.current_mesh or self.selected_robot!="robot1"
+        if (mesh is not self.current_mesh or self.selected_robot not in ("robot1","robot3")
                 or not np.allclose(product,self._product_world_transform_m())
                 or world_settings!=self.world_robot_settings or robot_settings!=self.robot_settings
                 or current_profile!=profile):
@@ -6437,8 +6457,10 @@ class MainWindow(QMainWindow):
             result,selection,availability,signature=result
             from ui.trajectory_x_report import ATXPoseReport
             from core.atx_side_surface import side_group_ids
+            if result.get("robot_name","robot1")!=self.selected_robot:
+                raise ValueError("ATX result belongs to a different robot")
             side_groups=side_group_ids(result)
-            self._atx_handoff=dict(routes=selection["groups"],failures=selection["failed_groups"],
+            self._atx_handoff=dict(robot=self.selected_robot,routes=selection["groups"],failures=selection["failed_groups"],
                 catalogue=result if side_groups else None, availability=availability if side_groups else None,
                 side_groups=side_groups,side_optimized=False,applied_groups=set(),selected_windows={},
                 preview=(vertices,faces,camera) if side_groups else None,
@@ -6470,7 +6492,7 @@ class MainWindow(QMainWindow):
     def _load_atx_result(self):
         """Restore a saved independent pose catalogue, not a validated motion plan."""
         if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
-                or self.selected_robot!="robot1" or self.current_mesh is None
+                or self.selected_robot not in ("robot1","robot3") or self.current_mesh is None
                 or not self._source_unit_ready()):
             return
         path,_=QFileDialog.getOpenFileName(self,"Load exported ATX pose catalogue",
@@ -6491,7 +6513,7 @@ class MainWindow(QMainWindow):
             allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
             actor=self.viewer.get_product_transform().copy()
             product=self._product_world_transform_m(actor)
-            robot=_pose_matrix(self.world_robot_settings["robots"]["robot1"])
+            robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
             main_camera=self.viewer.plotter.camera
             camera=preview_world_camera(dict(position=main_camera.GetPosition(),focal=main_camera.GetFocalPoint(),
                 up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
@@ -6505,7 +6527,7 @@ class MainWindow(QMainWindow):
             self._atx_handoff=None
             self._start_operation_ui("LOAD ATX RESULT")
             self._atx_progress=StandardProgressDialog(self._cancel_atx,self)
-            self._atx_progress.setWindowTitle("Load ATX result — Robot 1")
+            self._atx_progress.setWindowTitle("Load ATX result — "+self.selected_robot.upper())
             self._atx_progress.stage.setText("Checking saved catalogue and CAD compatibility (no IK)…")
             self._atx_progress.show()
             from core.ui_analysis_preparation import prepare_atx_report
@@ -6513,7 +6535,7 @@ class MainWindow(QMainWindow):
                 float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
             worker=OperationWorker(prepare_atx_report,load_catalogue,context,path,vertices,faces,labels,allowed,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,self._atx_stop,
-                tilt_deg=fixed_x_tilt_limit(self.robot_settings),
+                tilt_deg=fixed_x_tilt_limit(self.robot_settings),robot_name=self.selected_robot,
                 side_speed_bounds=(float(self.robot_settings["at2_min_paint_speed_mm_s"]),
                     float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),
                 progress_callback=lambda line:self._worker.progress.emit(line))
@@ -6538,7 +6560,7 @@ class MainWindow(QMainWindow):
     def _side_optimization_available(self):
         handoff=getattr(self,"_atx_handoff",None)
         if (not handoff or handoff["mesh"] is not self.current_mesh
-                or self.selected_robot!="robot1" or self.active_stage!=STAGE_SPRAY_TRAJECTORY
+                or self.selected_robot not in ("robot1","robot3") or handoff.get("robot","robot1")!=self.selected_robot or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                 or not handoff.get("side_groups") or handoff.get("catalogue") is None
                 or handoff["robot_settings"]!=self.robot_settings
                 or handoff["side_groups"] & handoff.get("applied_groups",set())):
@@ -6569,7 +6591,7 @@ class MainWindow(QMainWindow):
             self._atx_stop=threading.Event()
             self._start_operation_ui("OPTIMIZE SIDE SURFACE")
             self._atx_progress=StandardProgressDialog(self._cancel_atx,self)
-            self._atx_progress.setWindowTitle("Optimize side surface — Robot 1")
+            self._atx_progress.setWindowTitle("Optimize side surface — "+self.selected_robot.upper())
             self._atx_progress.stage.setText("Connecting vertical strokes from existing ATX samples (no IK)…")
             self._atx_progress.show()
             vertices,faces,_=handoff["preview"]
@@ -6614,7 +6636,7 @@ class MainWindow(QMainWindow):
             dialog=ATXPoseReport(vertices,faces,handoff["product"],camera,catalogue,self,
                 prepared=selection,availability=handoff["availability"],optimize_side=True,
                 selected_windows=handoff["selected_windows"],excluded_groups=excluded,side_context=handoff.get("side_context"))
-            dialog.setWindowTitle("Robot 1 — Optimize side surface (provisional)")
+            dialog.setWindowTitle(self.selected_robot.upper()+" — Optimize side surface (provisional)")
             dialog.exec()
             if dialog._window_dirty:
                 self.status_bar.showMessage("Side-surface X area not confirmed. Previous selection retained.",15000)
@@ -6636,7 +6658,7 @@ class MainWindow(QMainWindow):
 
     def _pending_atx_routes(self):
         handoff=getattr(self,"_atx_handoff",None)
-        if (not handoff or handoff["mesh"] is not self.current_mesh or self.selected_robot!="robot1"
+        if (not handoff or handoff["mesh"] is not self.current_mesh or self.selected_robot not in ("robot1","robot3") or handoff.get("robot","robot1")!=self.selected_robot
                 or self.active_stage!=STAGE_SPRAY_TRAJECTORY):
             return []
         return handoff["routes"]
@@ -6644,7 +6666,7 @@ class MainWindow(QMainWindow):
     def _atx_applied_for_finish(self):
         handoff=getattr(self,"_atx_handoff",None)
         return bool(handoff and handoff["mesh"] is self.current_mesh
-                    and self.selected_robot=="robot1" and self.active_stage==STAGE_SPRAY_TRAJECTORY
+                    and self.selected_robot==handoff.get("robot","robot1") and self.active_stage==STAGE_SPRAY_TRAJECTORY
                     and handoff.get("applied") and self.viewer._interactive_spray_active
                     and any("_atx_target_speed_mm_s" in row
                             for row in getattr(self.viewer,"_interactive_spray_records",[])))
@@ -6812,9 +6834,9 @@ class MainWindow(QMainWindow):
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
             return
-        if self.selected_robot != "robot1":
+        if self.selected_robot not in ("robot1","robot3"):
             QMessageBox.information(self, "Standard waypoints",
-                "Standard waypoint generation currently supports Robot 1 only. Select Robot 1 first.")
+                "Select Robot 1 or Robot 3 for standard waypoint generation.")
             return
         if (getattr(self.viewer, "_interactive_pending_spray_strokes", [])
                 or getattr(self.viewer, "_interactive_spray_stroke_input_poses", [])
@@ -6836,7 +6858,7 @@ class MainWindow(QMainWindow):
                 raise ValueError("Confirm the product World pose in World Robot Settings first.")
             actor=self.viewer.get_product_transform().copy()
             product=self._product_world_transform_m(actor)
-            robots={"robot1":_pose_matrix(self.world_robot_settings["robots"]["robot1"])}
+            robots={self.selected_robot:_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])}
             main_camera=self.viewer.plotter.camera
             camera=preview_world_camera(dict(position=main_camera.GetPosition(),
                 focal=main_camera.GetFocalPoint(),up=main_camera.GetViewUp(),
@@ -6861,13 +6883,14 @@ class MainWindow(QMainWindow):
             self.stop_standard_waypoints_button.show()
             self._standard_progress_log=""
             self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
+            self._standard_progress_dialog.setWindowTitle("Generating standard waypoints — "+self.selected_robot.upper())
             self._standard_progress_dialog.show()
             worker=OperationWorker(generate_and_screen,vertices*factor,faces,labels,allowed,
                 selected,profile,float(self.robot_settings["waypoint_spacing_mm"]),
                 product,robots,self.project_root.parent/"reachability",self._standard_cancel_event,
                 progress_callback=lambda line:self._worker.progress.emit(line),methods=methods,
                 geometry_tilt_deg=fixed_x_tilt_limit(self.robot_settings),
-                surface_groups=surface_groups,world_x_search=workspace_motion_settings(self.world_robot_settings))
+                surface_groups=surface_groups,world_x_search=workspace_motion_settings(self.world_robot_settings),robot_name=self.selected_robot)
             worker.progress.connect(self._standard_progress_dialog.update_progress)
             worker.succeeded.connect(self._standard_waypoints_completed)
             worker.failed.connect(self._standard_waypoints_failed)
@@ -6875,10 +6898,15 @@ class MainWindow(QMainWindow):
             # Selection stays immediate. Show the normal cancellable progress
             # dialog while the runtime monitor verifies readiness, then start
             # this exact selected job (without reopening the selection dialog).
-            self._standard_pending_worker=worker
-            self._standard_progress_dialog.stage.setText("Verifying Robot 1 MoveIt readiness…")
-            self._standard_progress_dialog.update_progress("[MOVEIT] Verifying or recovering planning runtime before geometry generation.")
-            self.runtime_recovery_requested.emit("standard_waypoints")
+            if self.selected_robot=="robot3":
+                self._worker=worker
+                self._standard_progress_dialog.stage.setText("Preparing dedicated Robot 3 MoveIt…")
+                worker.start()
+            else:
+                self._standard_pending_worker=worker
+                self._standard_progress_dialog.stage.setText("Verifying Robot 1 MoveIt readiness…")
+                self._standard_progress_dialog.update_progress("[MOVEIT] Verifying or recovering planning runtime before geometry generation.")
+                self.runtime_recovery_requested.emit("standard_waypoints")
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
@@ -7031,7 +7059,7 @@ class MainWindow(QMainWindow):
                 f"Coverage search: {coverage['stop_reason']}.",
                 f"Blocked baseline strokes (excluded, not credited): {coverage['blocked_baseline_strokes']}; coverage applies to all proposed strokes, not a filtered IK subset.",
                 f"Geometric sample rejections: {result['rejected'] or 'none'}",
-                "Robot 1 only — numerical candidates (URDF position limits), no robot collision, connected IK, dynamics or transfer certification."]
+                f"{robot.upper()} — numerical candidates (URDF position limits), no robot collision, connected IK, dynamics or transfer certification."]
             for gid,info in sorted(result.get("world_x_groups",{}).items(),key=lambda item:int(item[0])):
                 report.append(f"Group ID {gid}: best World X {info['world_x_m']:.4f} m · "
                               f"selected surface coverage {coverage_text(info['coverage_percent'],info['all_surface_samples_covered'])} · "
@@ -7070,14 +7098,14 @@ class MainWindow(QMainWindow):
                           "Confirm each group X when appending; AT2 validates the confirmed positions in simulation.")
             geometry=result.get("geometry_filter")
             if geometry is None:
-                report.append("Robot 1 geometric filtering unavailable; ideal geometry is unverified.")
+                report.append(f"{robot.upper()} geometric filtering unavailable; ideal geometry is unverified.")
             else:
-                report.append(f"Robot 1 geometric filtering: {geometry['rejected']} proven unreachable samples removed; "
+                report.append(f"{robot.upper()} geometric filtering: {geometry['rejected']} proven unreachable samples removed; "
                               f"{geometry['isolated']} isolated samples withheld (no continuous stroke).")
                 if geometry.get("internal_withheld"):
                     report.append(f"{geometry['internal_withheld']} other points withheld with incomplete internal passes.")
                 if geometry["rejected"]:
-                    report.append(f"Coverage before Robot 1 filtering: {geometry['coverage_before_percent']:.2f}%; "
+                    report.append(f"Coverage before {robot.upper()} filtering: {geometry['coverage_before_percent']:.2f}%; "
                                   f"retained strokes: {coverage['after_percent']:.2f}%.")
                     report.extend(f"  Surface {patch}: {count} geometric rejects"
                                   for patch,count in sorted(geometry["by_patch"].items()))
@@ -7131,7 +7159,7 @@ class MainWindow(QMainWindow):
                 strokes=[strokes[i] for i in full]
             elif dialog.choice!="all":
                 return
-            if robot=="robot1" and result.get("world_x_groups"):
+            if robot in ("robot1","robot3") and result.get("world_x_groups"):
                 from core.confirmed_world_x import confirmed_choices,confirm_strokes
                 choices={}
                 for gid,positions in confirmed_choices(result,strokes).items():

@@ -242,7 +242,7 @@ def validate_hole_ik_only(poses):
 
 def scan(model, poses, product, robot, lo, hi, step, scene, *,
          workers=4, backend=None, stop=lambda: None, progress=print,
-         budget_s=240., envelope=True, engine="v2", hole_ik_only=False):
+         budget_s=240., envelope=True, engine="v2", hole_ik_only=False, joint_names=None):
     """Rank full grid by conservative reach support; exact IK + scene for samples.
     
     Search best envelope stations first, then every other potentially reachable
@@ -423,7 +423,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         best_pass_count=len(best["solutions"]) if best else 0,
         sampled_intervals=[intervals(grid,p) for p in passed],
         backend=backend.name,gpu_batches=backend.gpu_calls,workers=workers,
-        elapsed_s=time.monotonic()-start,joint_names=JOINTS,
+        elapsed_s=time.monotonic()-start,joint_names=JOINTS if joint_names is None else list(joint_names),
         note=("Provisional independent axial IK and joint bounds only; collision validation deferred to AT2. " 
               if hole_ik_only else "Independent axial pose and collision checks only. ")+
              "Unresolved is not proof of infeasibility. No motion or coating coverage certified.")
@@ -440,28 +440,35 @@ def main():
     if hole_ik_only:validate_hole_ik_only(request["poses"])
     engine=os.environ.get("OPENARMX_ATX_ENGINE","v2").lower()
     if engine not in ("v1","v2"):raise ValueError("OPENARMX_ATX_ENGINE must be v1 or v2")
+    name=request.get("robot_name","robot1")
+    if name not in ("robot1","robot3"): raise ValueError("Unsupported ATX robot")
+    base,tip,joints,ns="openarmx_body_link0","openarmx_left_hand_tcp",JOINTS,""
+    if name=="robot3":
+        from Robot3_Analysis import BASE,TIP,JOINTS as R3_JOINTS,NAMESPACE
+        from Robot3_ATX_Scene import Robot3Scene
+        base,tip,joints,ns=BASE,TIP,R3_JOINTS,NAMESPACE
     import rclpy
     from moveit_msgs.srv import GetStateValidity
     rclpy.init()
-    node=rclpy.create_node("robot1_atx_pose_feasibility")
+    node=rclpy.create_node(name+"_atx_pose_feasibility")
     session=None
     def stop():
         if args.stop.exists(): raise RuntimeError("ATX cancelled")
     try:
         product=np.asarray(request["product"]); robot=np.asarray(request["robot"])
-        scene_type=_fast_scene_class() if engine=="v2" else _legacy_scene_class()
+        scene_type=Robot3Scene if name=="robot3" else (_fast_scene_class() if engine=="v2" else _legacy_scene_class())
         with np.load(args.mesh,allow_pickle=False) as mesh:
             session=scene_type(node,mesh["vertices"]/1000.,mesh["faces"],np.linalg.inv(robot)@product)
-        model=AxialIK(session.read_description("move_group"),"openarmx_body_link0","openarmx_left_hand_tcp",JOINTS)
+        model=AxialIK(session.read_description("move_group"),base,tip,joints)
         if not hole_ik_only:
-            client=node.create_client(GetStateValidity,"/check_state_validity")
+            client=node.create_client(GetStateValidity,ns+"/check_state_validity")
             def make_request(q):
                 req=GetStateValidity.Request()
                 req.robot_state=copy.deepcopy(session.original.robot_state)
                 req.robot_state.is_diff=False
                 js=req.robot_state.joint_state
                 positions=list(js.position)
-                for name,value in zip(JOINTS,q): positions[list(js.name).index(name)]=float(value)
+                for name,value in zip(joints,q): positions[list(js.name).index(name)]=float(value)
                 js.position=positions
                 req.group_name=""
                 return req
@@ -472,7 +479,7 @@ def main():
                 session.valid_many=lambda qs:collision_requests(node,session,client,make_request,qs,stop,progress=lambda s:print(s,flush=True))
         result=scan(model,request["poses"],product,robot,request["lo"],request["hi"],request["step"],
                     session,workers=request["workers"],stop=stop,progress=lambda s:print(s,flush=True),
-                    budget_s=request.get("budget_s",240.),engine=engine,hole_ik_only=hole_ik_only)
+                    budget_s=request.get("budget_s",240.),engine=engine,hole_ik_only=hole_ik_only,joint_names=joints)
         if hole_ik_only:session.verify_fake()
     finally:
         try:

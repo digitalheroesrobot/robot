@@ -69,7 +69,7 @@ def route_signature(strokes):
 
 
 def make_archive(vertices,faces,labels,allowed,assignments,strokes,groups,world_product,
-                 world_robot,settings,profile,spacing,tilt_deg):
+                 world_robot,settings,profile,spacing,tilt_deg,*,robot_name="robot1"):
     """Build only from the already verified complete grid, before pruning."""
     entries={}
     for gid in sorted(set(assignments.values())):
@@ -87,7 +87,7 @@ def make_archive(vertices,faces,labels,allowed,assignments,strokes,groups,world_
         entries[key]=data
     return dict(schema_version=1,archive_id=uuid.uuid4().hex,
                 created_utc=datetime.now(timezone.utc).isoformat(),
-                status="GEOMETRIC_CANDIDATES_ONLY",robot="robot1",
+                status="GEOMETRIC_CANDIDATES_ONLY",robot=robot_name,
                 candidate_policy="FULL_SURFACE_AND_RETENTION_ELSE_MAX_SURFACE_THEN_RETENTION",
                 cad_sha256=_array_hash(np.asarray(vertices,dtype="<f8"),np.asarray(faces,dtype="<i8"),
                                        np.asarray(labels,dtype="<i8"),np.asarray(allowed,dtype=np.uint8)),

@@ -150,4 +150,4 @@ def catalogue_filename(result, windows=None, *, csv=False):
             parts.append(f"group{gid}_{x_text(lo)}_{x_text(hi)}")
         else:
             parts.append(f"group{gid}_unavailable")
-    return "robot1_"+("__".join(parts) or "no_groups")+(".csv" if csv else ".json")
+    return result.get("robot_name","robot1")+"_"+("__".join(parts) or "no_groups")+(".csv" if csv else ".json")

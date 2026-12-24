@@ -36,7 +36,7 @@ class ATXPoseReport(QDialog):
         self.route_plot=None; self.plot=None
         self._station_drawn=None; self._route_drawn=None; self._closing=False
         self.vertices=vertices; self.faces=faces; self.product=product; self.camera=camera
-        self.setWindowTitle("Robot 1 — Analyse Trajectory X ("+("Hole IK only — PROVISIONAL" if self.provisional else "independent poses")+")")
+        self.setWindowTitle(result.get("robot_name","robot1").upper()+" — Analyse Trajectory X ("+("Hole IK only — PROVISIONAL" if self.provisional else "independent poses")+")")
         self.resize(1100,780)
         layout=QVBoxLayout(self)
         grid=result["world_x_m"]

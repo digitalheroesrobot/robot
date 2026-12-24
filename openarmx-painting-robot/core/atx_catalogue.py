@@ -56,7 +56,7 @@ def _same_pose(a,b):
 
 
 def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,robot,motion,
-                   cancel_event,*,tilt_deg,progress_callback,side_speed_bounds=None):
+                   cancel_event,*,tilt_deg,progress_callback,side_speed_bounds=None,robot_name="robot1"):
     """Validate structure and context; legacy files rebuild only sparse CAD controls."""
     def stop():
         if cancel_event.is_set():raise RuntimeError("ATX load cancelled")
@@ -67,7 +67,10 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         result=json.load(f,parse_constant=lambda s:invalid("Non-finite ATX JSON value: "+s))
     _require(isinstance(result,dict) and result.get("status") in ("ATX_POSE_FEASIBILITY_ONLY","ATX_HOLE_IK_PROVISIONAL")
         and result.get("executable") is False,"Not an independent ATX pose catalogue")
-    _require(result.get("joint_names")==JOINT_NAMES,"Not a Robot 1 left-arm ATX catalogue")
+    _require(robot_name in ("robot1","robot3"),"Unsupported ATX robot")
+    expected=JOINT_NAMES if robot_name=="robot1" else [f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
+    _require(result.get("robot_name","robot1")==robot_name and result.get("joint_names")==expected,
+             f"Not a {robot_name} left-arm ATX catalogue")
     grid=_grid(motion)
     saved=np.asarray(result["world_x_m"],float)
     _require(saved.shape==grid.shape and np.allclose(saved,grid,atol=1e-9,rtol=0),

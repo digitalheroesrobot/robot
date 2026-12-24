@@ -110,7 +110,7 @@ def runtime_kind(nodes, services, actions, joint_publishers):
     return "hardware_free"
 
 
-def check_offline_models(descriptions):
+def check_offline_models(descriptions, *, frame=FRAME, joints=JOINTS):
     """The shipped offline launch passes one identical hardware-free URDF to all three nodes."""
     if len(descriptions)!=3 or any(not isinstance(d,str) or not d for d in descriptions):
         raise RuntimeError("Missing hardware-free Robot 1 robot_description")
@@ -121,13 +121,13 @@ def check_offline_models(descriptions):
     model=roots[0]
     if (model.tag!="robot" or any(ET.tostring(r)!=ET.tostring(model) for r in roots[1:])
             or any(e.tag.rsplit("}",1)[-1] in ("ros2_control","hardware") for e in model.iter())
-            or not set(JOINTS)<={j.get("name") for j in model.findall("joint")}
-            or FRAME not in {l.get("name") for l in model.findall("link")}):
+            or not set(joints)<={j.get("name") for j in model.findall("joint")}
+            or frame not in {l.get("name") for l in model.findall("link")}):
         raise RuntimeError("Robot 1 models disagree, lack required joints/frame, or contain hardware control")
     # MoveIt may normalize collision object headers to its planning frame.
     # Accept an alias only if the live URDF proves an identity fixed-joint
     # connection to the explicit Robot 1 base. Do not assume world==base.
-    identity={FRAME}
+    identity={frame}
     edges=[]
     for joint in model.findall("joint"):
         parent,child=joint.find("parent"),joint.find("child")
@@ -267,19 +267,21 @@ def check_analysis_initial_product(session, label):
 
 
 class Session:
+    frame=FRAME
+    namespace=""
     def __init__(self,node,vertices,faces,base):
         from moveit_msgs.srv import GetPlanningScene,ApplyPlanningScene
         from controller_manager_msgs.srv import ListHardwareComponents
         self.node=node
         self.vertices,self.faces=validate_mesh(vertices,faces)
         self.base=rigid(base)
-        self.get_client=node.create_client(GetPlanningScene,"/get_planning_scene")
-        self.apply_client=node.create_client(ApplyPlanningScene,"/apply_planning_scene")
-        self.hardware_client=node.create_client(ListHardwareComponents,"/controller_manager/list_hardware_components")
+        self.get_client=node.create_client(GetPlanningScene,self.namespace+"/get_planning_scene")
+        self.apply_client=node.create_client(ApplyPlanningScene,self.namespace+"/apply_planning_scene")
+        self.hardware_client=node.create_client(ListHardwareComponents,self.namespace+"/controller_manager/list_hardware_components")
         self.dirty=False
         self.target=None
         self.runtime_mode=None
-        self.identity_frames=frozenset((FRAME,))
+        self.identity_frames=frozenset((self.frame,))
         self.model_clients={}
         self.verify_fake()
         self.original=self.read()
@@ -365,7 +367,7 @@ class Session:
         from rcl_interfaces.srv import GetParameters
         from rcl_interfaces.msg import ParameterType
         if name not in self.model_clients:
-            self.model_clients[name]=self.node.create_client(GetParameters,f"/{name}/get_parameters")
+            self.model_clients[name]=self.node.create_client(GetParameters,f"{self.namespace}/{name}/get_parameters")
         req=GetParameters.Request(); req.names=["robot_description"]
         values=self.call(self.model_clients[name],req).values
         if len(values)!=1 or values[0].type!=ParameterType.PARAMETER_STRING:
@@ -485,7 +487,7 @@ class Session:
         from shape_msgs.msg import Mesh,MeshTriangle
         from moveit_msgs.msg import CollisionObject
         obj=CollisionObject()
-        obj.header.frame_id=FRAME; obj.id=MESH_ID; obj.operation=CollisionObject.ADD
+        obj.header.frame_id=self.frame; obj.id=MESH_ID; obj.operation=CollisionObject.ADD
         if hasattr(obj,"pose"): obj.pose.orientation.w=1.
         mesh=Mesh()
         mesh.vertices=[Point(x=float(x),y=float(y),z=float(z)) for x,y,z in self.vertices]
@@ -537,7 +539,7 @@ class Session:
                 if self.original_product is None: raise
                 self.check_product(obj,self.base)
         if self.original_product is None:
-            restore=CollisionObject(); restore.id=MESH_ID; restore.header.frame_id=FRAME
+            restore=CollisionObject(); restore.id=MESH_ID; restore.header.frame_id=self.frame
             restore.operation=CollisionObject.REMOVE
         else:
             restore=copy.deepcopy(self.original_product); restore.operation=CollisionObject.ADD

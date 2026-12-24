@@ -151,21 +151,41 @@ def main():
     from Robot1_Readiness import discover, graph_snapshot
     import os
     request=json.load(open(sys.argv[1]))
-    print("[STANDARD] Reading live Robot 1 description",flush=True)
+    robots={k:np.asarray(v) for k,v in request["world_robots"].items()}
+    if set(robots)=={"robot3"}:
+        from Robot3_Analysis import BASE as base,TIP as tip,JOINTS as joints,NAMESPACE as ns,graph,verify_model
+        snapshot=lambda n:graph(n)
+        robot_name="robot3"
+    else:
+        base,tip,joints,ns=BASE,TIP,JOINTS,""
+        snapshot=graph_snapshot
+        robot_name="robot1"
+    print(f"[STANDARD] Reading live {robot_name} description",flush=True)
     rclpy.init(); node=rclpy.create_node("standard_waypoint_screen")
     executor=SingleThreadedExecutor(); executor.add_node(node)
     try:
-        print(f"[STANDARD] Verifying unique /move_group in ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '0')}",flush=True)
-        require_unique_model(discover(node,executor))
-        client=node.create_client(GetParameters,"/move_group/get_parameters")
+        print(f"[STANDARD] Verifying unique {ns}/move_group in ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID', '0')}",flush=True)
+        if robot_name=="robot1":
+            require_unique_model(discover(node,executor))
+        else:
+            deadline=time.monotonic()+10.
+            while time.monotonic()<deadline:
+                count=snapshot(node)["move_group_count"]
+                if count==1: break
+                if count>1: raise RuntimeError("Duplicate Robot 3 MoveIt nodes")
+                executor.spin_once(timeout_sec=.1)
+            else: raise RuntimeError("Robot 3 MoveIt unavailable")
+        client=node.create_client(GetParameters,ns+"/move_group/get_parameters")
         req=GetParameters.Request(); req.names=["robot_description"]
         response=read_ros_service(client,req,executor.spin_until_future_complete,
-            name="/move_group/get_parameters",stage="Standard workspace robot model")
-        require_unique_model(graph_snapshot(node))
+            name=ns+"/move_group/get_parameters",stage="Standard workspace robot model")
+        if robot_name=="robot1": require_unique_model(graph_snapshot(node))
+        elif snapshot(node)["move_group_count"]!=1: raise RuntimeError("Robot 3 MoveIt changed")
         value=response.values[0]
         if value.type!=ParameterType.PARAMETER_STRING or not value.string_value:
             raise RuntimeError("No live robot model")
-        model=AxialIK(value.string_value,BASE,TIP,JOINTS)
+        if robot_name=="robot3": verify_model(value.string_value)
+        model=AxialIK(value.string_value,base,tip,joints)
         product=np.asarray(request["world_product"])
         robots={k:np.asarray(v) for k,v in request["world_robots"].items()}
         progress=lambda line:print(line,flush=True)
@@ -173,10 +193,10 @@ def main():
         backend=get_backend()
         group_x=None
         if "world_x_search" in request:
-            if set(robots)!={"robot1"}:
-                raise ValueError("Standard World X search supports Robot 1 only")
+            if set(robots)!={robot_name}:
+                raise ValueError("Standard World X search requires one supported robot")
             from Standard_World_X import optimize_group_x, load_coverage_index
-            group_x=optimize_group_x(model,request["strokes"],product,robots["robot1"],
+            group_x=optimize_group_x(model,request["strokes"],product,robots[robot_name],
                 request["world_x_search"],tilt_deg=tilt,backend=backend,progress=progress,
                 coverage_index=load_coverage_index(request["world_x_coverage_index"]))
         result=screen(model,request["strokes"],product,robots,progress=progress,
