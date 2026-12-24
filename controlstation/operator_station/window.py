@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from .config import HOOK_CORRECTION_LIMIT_DEG
 from .widgets.pose_status_overlay import PoseStatusOverlay, ViewContent
 from .widgets.product_select_dialog import ObjectSelectDialog
+from .pages.analysis_dashboard import AnalysisDashboard
 
 
 class ViewPane(QFrame):
@@ -186,6 +187,9 @@ class OperatorHMI(QMainWindow):
         root.addLayout(body, 1)
 
         self._build_real_page()
+        self.analysis_page = AnalysisDashboard(self.page_host)
+        self.page_layout.addWidget(self.analysis_page, 1)
+        self.analysis_page.hide()
         self._select_page("REAL")
 
     def _draw_action_icon(self, name, color):
@@ -866,6 +870,16 @@ class OperatorHMI(QMainWindow):
         self.page_selected.emit(page)
         for name, button in self.menu_buttons.items():
             button.setChecked(name == page)
+        if page == "ANALYSIS":
+            self.workspace_row.hide()
+            self.bottom_line.hide()
+            for button in self.control_buttons:
+                button.hide()
+            if hasattr(self, "other_page"):
+                self.other_page.hide()
+            self.analysis_page.show()
+            return
+        self.analysis_page.hide()
         if page in ("REAL", "SIMULATION"):
             if hasattr(self, "other_page"):
                 self.other_page.hide()
