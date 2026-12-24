@@ -19,8 +19,18 @@ class BudgetExceeded(RuntimeError):
 class AnalysisBudget:
     def __init__(self, seconds=270., clock=time.monotonic):
         self.clock=clock
-        self.end=clock()+seconds
+        self.started=clock()
+        self.end=self.started+seconds
         self.cleanup=False
+
+    def reserve_collision_samples(self,count):
+        """Budget actual dense checks, retaining cleanup and a bounded ceiling."""
+        if self.cleanup or not isinstance(count,int) or count<0:
+            raise ValueError("Invalid AT4 collision sample reservation")
+        original=self.remaining()
+        # Scene placement/readback, state validity, final model check and cleanup.
+        self.end=max(self.end,min(self.started+1800.,self.clock()+51.+.65*count))
+        return original,self.remaining()
 
     def remaining(self):
         if self.cleanup:

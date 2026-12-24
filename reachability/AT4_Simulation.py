@@ -111,7 +111,7 @@ def _run(directory,log,progress):
     directory=Path(directory)
     request=json.loads((directory/"request.json").read_text())
     budget=AnalysisBudget()
-    log("[AT4 PERFORMANCE] 270s search/validation budget; remaining 30s reserved for mandatory cleanup")
+    log("[AT4 PERFORMANCE] 270s initial search/validation budget; extends for dense collision checks (1800s ceiling); mandatory cleanup retained")
     settings=request["settings"]
     groups=request["groups"]
     robot=request.get("robot_name","robot1")
@@ -195,7 +195,7 @@ def _run(directory,log,progress):
         log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; approved painting max={settings['paint_speed']*1000:.3f} mm/s")
         with progress.stage("Preparing ATX/AT2 source geometry"):
             prepared=prepare(groups,model,limits,settings,stop,log)
-        phases,selected=schedule_paint_only(prepared,model,limits,settings,collision_at_x,stop,log,progress=progress)
+        phases,selected=schedule_paint_only(prepared,model,limits,settings,collision_at_x,stop,log,progress=progress,collision_budget=budget.reserve_collision_samples)
         settings=selected
         stop()
         with progress.stage("Final live model and limits verification"):

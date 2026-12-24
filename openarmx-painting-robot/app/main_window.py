@@ -5295,8 +5295,8 @@ class MainWindow(QMainWindow):
         source = getattr(self.viewer, "_interactive_spray_records", []) or []
         records = _prepared[0] if _prepared is not None else source
         from core.standard_drafts import has_standard_drafts
-        if has_standard_drafts(records) or any("_atx_sparse_control_id" in r for r in records):
-            QMessageBox.warning(self,"Analyse trajectory","Finish Spray Path before analysing standard control waypoints.")
+        if has_standard_drafts(records) or any("_atx_sparse_control_id" in r or r.get("_atx_side_edited") for r in records):
+            QMessageBox.warning(self,"Analyse trajectory","Finish Spray Path before analysing standard or edited side waypoints.")
             return
         if len(records) < 2:
             QMessageBox.warning(
@@ -5664,12 +5664,20 @@ class MainWindow(QMainWindow):
                 job=g.get("validated_job")
                 if job and "at2_speed_range_mm_s" in job["plan"]:
                     low,high=job["plan"]["at2_speed_range_mm_s"]
-                    lines.append(f"  AT2 permitted cruise: {low:.1f}–{high:.1f} mm/s")
+                    adaptive_side=any((s.get("timing") or {}).get("profile")=="SIDE_ADAPTIVE_WINDOW_C2"
+                                      for s in job["plan"]["sections"])
+                    lines.append(f"  ATX nominal average: {high:.1f} mm/s (adaptive side timing)" if adaptive_side
+                                 else f"  AT2 permitted cruise: {low:.1f}–{high:.1f} mm/s")
                     for section in job["plan"]["sections"]:
                         timing=section.get("timing",{})
-                        lines.append(f"  Section {section['section']}: certified cruise "
-                            f"{section['painting_speed_mm_s']:.1f} mm/s"
-                            + (f"; {timing['duration_s']:.3f}s" if "duration_s" in timing else ""))
+                        if timing.get("profile")=="SIDE_ADAPTIVE_WINDOW_C2":
+                            lines.append(f"  Section {section['section']}: certified adaptive TCP speed "
+                                f"{timing['min_cruise_mm_s']:.1f}–{timing['max_cruise_mm_s']:.1f} mm/s "
+                                f"(includes ramps); {timing['duration_s']:.3f}s; full continuous source route")
+                        else:
+                            lines.append(f"  Section {section['section']}: certified cruise "
+                                f"{section['painting_speed_mm_s']:.1f} mm/s"
+                                + (f"; {timing['duration_s']:.3f}s" if "duration_s" in timing else ""))
             complete=not result.get("stopped") and len(groups)==len(source_groups) and all(g.get("validated_job") for g in groups)
             # Preserve user route and its repeat metadata. Accepted alternatives
             # become the next confirmed X, not a silent change of product pose.
@@ -6666,7 +6674,8 @@ class MainWindow(QMainWindow):
         handoff=getattr(self,"_atx_handoff",None)
         return bool(handoff and handoff["mesh"] is self.current_mesh
                     and self.selected_robot==handoff.get("robot","robot1") and self.active_stage==STAGE_SPRAY_TRAJECTORY
-                    and handoff.get("applied") and self.viewer._interactive_spray_active
+                    and handoff.get("applied") and (self.viewer._interactive_spray_active
+                        or any(r.get("_atx_side_edited") for r in getattr(self.viewer,"_interactive_spray_records",[])))
                     and any("_atx_target_speed_mm_s" in row
                             for row in getattr(self.viewer,"_interactive_spray_records",[])))
 
@@ -6726,6 +6735,7 @@ class MainWindow(QMainWindow):
     def _save_atx_groups(self,results,product,signature,*,finish=False):
         """Commit sparse ATX controls to the normal route recording workflow."""
         from core.atx_route_draft import sparse_group_records
+        from core.trajectory_x_pose import MANUAL_HIT_TOLERANCE_MM
         from core.trajectory_csv_import import append_route_records
         from ui.world_robot_settings import _pose_record
         pending=list(getattr(self.viewer,"_interactive_pending_spray_strokes",[]))
@@ -6768,7 +6778,7 @@ class MainWindow(QMainWindow):
                 source=route["source_poses"]
                 matches=len(controls)==len(source) and all(
                     np.allclose(np.asarray(r["nozzle_point_product"])*factor,p["nozzle_mm"],atol=1e-6,rtol=0) and
-                    np.allclose(np.asarray(r["surface_point_product"])*factor,p["surface_mm"],atol=1e-6,rtol=0) and
+                    np.linalg.norm(np.asarray(r["surface_point_product"])*factor-p.get("manual_pick_mm",p["surface_mm"]))<=MANUAL_HIT_TOLERANCE_MM and
                     abs(np.dot(r["quaternion_product_xyzw"],p["quat_xyzw"]))>=1-1e-9 and
                     bool(r.get("_hole_route"))==bool(p.get("hole_route"))
                     for r,p in zip(controls,source))
@@ -6805,12 +6815,13 @@ class MainWindow(QMainWindow):
         self.viewer.clear_transfer_previews(render=False)
         self.viewer._interactive_spray_records=merged
         if any(r.get("_atx_side_source_group") is not None for r in merged):
+            self.viewer._atx_edit_applied_side=True
             from ui.world_robot_settings import workspace_motion_settings
             motion=workspace_motion_settings(self.world_robot_settings)
-            self.viewer.set_side_compensated_preview(True,self._product_world_transform_m(),
-                motion["workspace_conveyor_speed_mm_s"]/1000.,refresh=False,virtual=self.side_virtual_preview_button.isChecked())
+            self.viewer.set_side_compensated_preview(False,self._product_world_transform_m(),
+                motion["workspace_conveyor_speed_mm_s"]/1000.,refresh=False,virtual=False)
             self.side_compensated_preview_button.blockSignals(True)
-            self.side_compensated_preview_button.setChecked(True)
+            self.side_compensated_preview_button.setChecked(False)
             self.side_compensated_preview_button.blockSignals(False)
         self.viewer.recorded_path_replay_button.setEnabled(False)
         self.viewer._interactive_spray_stroke_id=max(int(r["stroke_id"]) for r in merged)
@@ -7332,6 +7343,12 @@ class MainWindow(QMainWindow):
         if getattr(self, "_suppress_route_readiness_callback", False):
             return
         ready = bool(ready)
+        if any(r.get("_atx_side_edited") for r in self.viewer._interactive_spray_records):
+            self._fixed_x_export_state=None
+            self._confirmed_x_export_state=None
+            self._conveyor_export_state=None
+            self.stage_completed[STAGE_SPRAY_SIMULATION]=False
+            ready=False
         self.stage_completed[STAGE_SPRAY_TRAJECTORY] = ready
         if ready:
             timing = getattr(
@@ -8014,7 +8031,7 @@ class MainWindow(QMainWindow):
     def _materialize_atx_records(self, records):
         """CAD-check ATX drafts without mutating the viewer until successful."""
         hole_checks=0
-        if any("_atx_sparse_control_id" in r for r in records):
+        if any("_atx_sparse_control_id" in r or r.get("_atx_side_edited") for r in records):
             from core.atx_route_draft import finish_sparse_groups
             from ui.world_robot_settings import workspace_motion_settings
             factor=float(MM_PER_UNIT[self.coordinate_unit])
@@ -8082,6 +8099,8 @@ class MainWindow(QMainWindow):
         if not self._atx_applied_for_finish():
             if not self._commit_atx_handoff(finish=True):
                 return
+        if not self.viewer._interactive_spray_active and any(r.get("_atx_side_edited") for r in getattr(self.viewer,"_interactive_spray_records",[])):
+            self._start_interactive_spray_path(resume_existing=True)
         if not self.viewer._interactive_spray_active:return
         if getattr(self.viewer,"_interactive_pending_spray_strokes",[]):
             QMessageBox.warning(self,"ATX required",

@@ -341,7 +341,10 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                         # Record the selected cruise separately from the search
                         # range. AT4 checks both the range and every section.
                         plan["atx_certified_speed_mm_s"]=certified_speed
-                        log(f"[AT2] Certified ATX cruise {certified_speed:.3f} mm/s (preferred {high:.3f}); selected X unchanged.")
+                        if any((s.get("timing") or {}).get("profile")=="SIDE_ADAPTIVE_WINDOW_C2" for s in plan["sections"]):
+                            log(f"[AT2] Certified adaptive side profile; nominal ATX average {certified_speed:.3f} mm/s; selected X unchanged.")
+                        else:
+                            log(f"[AT2] Certified ATX cruise {certified_speed:.3f} mm/s (preferred {high:.3f}); selected X unchanged.")
                     except (ValueError,TypeError,KeyError) as exc:
                         passed=False
                         result["painting_plan_error"]=str(exc)

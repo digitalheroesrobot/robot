@@ -1651,6 +1651,9 @@ class ProductViewer(QWidget):
         records = [r for r in getattr(self, "_interactive_spray_records", [])
                    if bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0))]
         from core.standard_drafts import has_standard_drafts
+        if any(r.get("_atx_side_edited") for r in records):
+            painting_plan=None
+            unvalidated_reason="Edited side waypoints. Finish Spray Path and repeat AT2/AT4."
         if has_standard_drafts(records):
             painting_plan=None
             unvalidated_reason="Standard control-point preview only. Finish Spray Path to materialize the full trajectory."
@@ -2396,6 +2399,13 @@ class ProductViewer(QWidget):
         """Finalize spray strokes; schedule separate, non-executable CAD previews."""
         records = list(self._interactive_spray_records)
         from core.standard_drafts import has_standard_drafts
+        if any(r.get("_atx_side_edited") for r in records):
+            self.clear_transfer_previews(render=False)
+            self._interactive_recorded_replay_timing=None
+            self.recorded_path_status_label.setText("SIDE WAYPOINTS EDITED · FINISH SPRAY PATH TO RECHECK")
+            self.recorded_path_replay_button.setEnabled(False)
+            self.route_readiness_changed.emit(False)
+            return False
         if has_standard_drafts(records):
             self.clear_transfer_previews(render=False)
             self._interactive_recorded_replay_timing = None
@@ -4995,6 +5005,7 @@ class ProductViewer(QWidget):
         # Route editing is additive. Preserve the optimized route and the
         # accumulated wet-film state so the operator can see what has already
         # been sprayed and add only the missing coverage.
+        self._atx_edit_applied_side=False
         preserve_existing = bool(resume_existing)
         existing_records = list(self._interactive_spray_records) if preserve_existing else []
         self._interactive_route_undo_stack = []
@@ -8892,11 +8903,28 @@ class ProductViewer(QWidget):
         return len(poses)
 
     def _interactive_is_postfinish_point_editing(self):
+        # An applied side route is already dense/CAD-checked. It can be
+        # edited before Finish, provided there is no unsaved drawing.
+        side_applied=(getattr(self,"_atx_edit_applied_side",False)
+            and not self._interactive_spray_recording
+            and not self._interactive_spray_stroke_input_poses
+            and not self._interactive_pending_spray_strokes
+            and any(r.get("_atx_side_source_group") is not None for r in self._interactive_spray_records))
         return bool(
-            not self._interactive_spray_active
+            (not self._interactive_spray_active or side_applied)
             and self._interactive_spray_records
+            and not getattr(self,"_side_compensated_preview",None)
             and not self._interactive_recorded_replay_timer.isActive()
         )
+
+    def _mark_side_edit(self,record):
+        if record.get("_atx_side_source_group") is None:return
+        for r in self._interactive_spray_records:
+            if r.get("group_id")==record.get("group_id"):
+                r["_atx_side_edited"]=True
+                r.pop("_reachability_status",None)
+                r.pop("_fixed_x_dynamic_status",None)
+        self._interactive_recorded_replay_timing=None
 
     def _interactive_record_pose_for_edit(self, record):
         return {
@@ -9001,6 +9029,7 @@ class ProductViewer(QWidget):
                 "index": int(index),
                 "record": copy.deepcopy(records[index]),
             })
+            self._mark_side_edit(records[index])
             del records[index]
 
         deleted_count = len(selected_indices)
@@ -9026,7 +9055,7 @@ class ProductViewer(QWidget):
         self._refresh_interactive_recorded_path_actor()
         self._optimize_interactive_recorded_path()
         self._refresh_interactive_recorded_path_actor()
-        self.recorded_path_replay_button.setEnabled(len(records) >= 2)
+        self.recorded_path_replay_button.setEnabled(len(records) >= 2 and not any(r.get("_atx_side_edited") for r in records))
         self.recorded_path_export_button.setEnabled(bool(records))
         self.recorded_path_status_label.setText(
             f"{deleted_count} POINTS DELETED · {len(records)} POINTS REMAIN"
@@ -9044,6 +9073,7 @@ class ProductViewer(QWidget):
         self._interactive_spray_records.insert(
             index, copy.deepcopy(entry["record"])
         )
+        self._mark_side_edit(self._interactive_spray_records[index])
         self._interactive_selected_spray_point_index = index
         self._interactive_selected_spray_point_indices = {index}
         self._interactive_spray_selection_anchor_index = index
@@ -9053,7 +9083,7 @@ class ProductViewer(QWidget):
         self._optimize_interactive_recorded_path()
         self._refresh_interactive_recorded_path_actor()
         self.recorded_path_replay_button.setEnabled(
-            len(self._interactive_spray_records) >= 2
+            len(self._interactive_spray_records) >= 2 and not any(r.get("_atx_side_edited") for r in self._interactive_spray_records)
         )
         self.recorded_path_export_button.setEnabled(
             bool(self._interactive_spray_records)
@@ -9487,6 +9517,7 @@ class ProductViewer(QWidget):
         }
         local = self._interactive_pose_to_product_frame(updated_pose)
         record = self._interactive_spray_records[index]
+        self._mark_side_edit(record)
         previous_control_pose = {
             "nozzle_point_world": np.asarray(
                 record["nozzle_point_world"], dtype=np.float64
@@ -9601,6 +9632,7 @@ class ProductViewer(QWidget):
         for index, pose in valid_updates.items():
             local = self._interactive_pose_to_product_frame(pose)
             record = records[index]
+            self._mark_side_edit(record)
             record["nozzle_point_world"] = pose["nozzle_point_world"].copy()
             record["surface_point_world"] = pose["surface_point_world"].copy()
             record["surface_normal_world"] = pose["surface_normal_world"].copy()
@@ -12205,6 +12237,8 @@ class ProductViewer(QWidget):
         if not self._interactive_spray_active:
             return None
         self._interactive_spray_recording = False
+        self._interactive_end_point_edit_mode()
+        self._atx_edit_applied_side=False
 
         # Uncommitted control points must never be silently assigned to a group.
         current_raw = list(

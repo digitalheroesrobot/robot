@@ -1,5 +1,6 @@
 """Generate independent CAD controls and run the verified offline ROS scan."""
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -108,11 +109,13 @@ def manual_controls(records,factor,vertices,faces,labels,allowed,profile,spacing
             surface_mm=(np.asarray(r["surface_point_product"],float)*factor).tolist(),
             quat_xyzw=np.asarray(r["quaternion_product_xyzw"],float).tolist(),
             **({"hole_route":True} if hole else {})))
-    validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt,stop)
+    validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt,stop,normalize=True)
     return poses
 
 
-def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt,stop):
+MANUAL_HIT_TOLERANCE_MM = .5
+
+def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt,stop,*,normalize=False):
     from core.atx_group_connection import ConnectionSearch
     from core.atx_anchor_recovery import exact_anchor
     if len(poses)<2 or len({p["group_id"] for p in poses})!=1:
@@ -131,10 +134,67 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
         return None # No exterior surface projection; ATX still checks IK and scene collision.
     search=ConnectionSearch(vertices,faces,labels,allowed,{p["surface_id"] for p in poses},
         profile,spacing,tilt,stop)
+    # The mouse tool offsets along the surface normal, then applies spray
+    # yaw/pitch independently. The ray distance is consequently longer than
+    # the normal standoff on tilted controls. Preserve the nominal physical
+    # clearance and approved tilt instead of imposing the automatic guide's
+    # normal-incidence ray cap.
+    search.maximum=max(search.maximum,search.minimum/max(search.cos,1e-6)+MANUAL_HIT_TOLERANCE_MM)
     for p in poses:
         stop()
-        if exact_anchor(p,search) is None:
-            raise ValueError(f"Manual ATX control {p['pose_id']} failed existing CAD geometry/clearance checks.")
+        # Mouse picking uses a display mesh and can round the surface hit.
+        # Recast the unchanged TCP/axis on the full original CAD; accept only
+        # a nearby first hit on the same selected patch. Never lower clearance.
+        nozzle=np.asarray(p["nozzle_mm"],float)
+        quat=np.asarray(p["quat_xyzw"],float)
+        target=np.asarray(p["surface_mm"],float)
+        prefix=f"Manual ATX control {p['pose_id']}"
+        if (nozzle.shape!=(3,) or target.shape!=(3,) or quat.shape!=(4,)
+                or not np.isfinite(np.r_[nozzle,target,quat]).all()
+                or abs(np.linalg.norm(quat)-1)>1e-5):
+            raise ValueError(prefix+": invalid TCP, target or quaternion.")
+        from scipy.spatial.transform import Rotation
+        axis=Rotation.from_quat(quat).as_matrix()[:,2]
+        if exact_anchor(p,search) is not None:continue
+        witness=search.witness(nozzle,quat)
+        if normalize and witness is not None and witness["surface_id"]==p["surface_id"]:
+            # The original mouse pick must itself be on selected CAD. A
+            # changed ray hit is legitimate only within the displacement
+            # implied by the normal-offset tool and approved tilt.
+            _,picked_face,picked_error=search.surface.closest_point(target)
+            delta=np.linalg.norm(np.asarray(witness["surface_mm"])-target)
+            offset=nozzle-target
+            normal=search.normal[p["face"]]
+            normal_offset=float(offset@normal)
+            normal_error=np.linalg.norm(offset-normal_offset*normal)
+            max_shift=search.maximum*math.sqrt(max(0.,1.-search.cos**2))+MANUAL_HIT_TOLERANCE_MM
+            same_pick=(0<=picked_face<len(search.ok) and search.ok[picked_face]
+                and search.labels[picked_face]==p["surface_id"] and picked_error<=MANUAL_HIT_TOLERANCE_MM)
+            tilted_pick=(normal_offset>=search.minimum-MANUAL_HIT_TOLERANCE_MM
+                and normal_error<=MANUAL_HIT_TOLERANCE_MM and delta<=max_shift)
+            if same_pick and (delta<=MANUAL_HIT_TOLERANCE_MM or tilted_pick):
+                p["manual_pick_mm"]=target.tolist()
+                p["surface_mm"]=witness["surface_mm"]
+                p["face"]=witness["face"]
+                if exact_anchor(p,search) is not None:continue
+        # Canonical saved catalogues are strictly replayed, including the
+        # small ray-distance allowance used by manual capture.
+        if exact_anchor(p,search) is not None:continue
+        hit=search.surface.first_hit(nozzle,nozzle+axis*(search.maximum+1e-4))
+        if hit is None:reason="spray axis does not hit CAD within the approved standoff"
+        else:
+            point,face=hit
+            gap=float(np.linalg.norm(point-nozzle))
+            error=float(np.linalg.norm(point-target))
+            if not search.ok[face] or search.labels[face]!=p["surface_id"]:
+                reason="first CAD hit is outside the selected paintable patch"
+            elif gap<search.minimum-1e-6 or search.surface.closest_point(nozzle)[2]<search.minimum-1e-6:
+                reason=f"insufficient physical clearance (ray gap {gap:.3f} mm; minimum {search.minimum:.3f} mm)"
+            elif -axis@search.normal[face]<search.cos-1e-9:reason="spray axis exceeds the configured tilt limit"
+            elif search.surface.collides(nozzle,axis):reason="sprayer body intersects CAD"
+            elif search.clearance.too_close(nozzle,search.labels[face],search.minimum):reason="adjacent CAD clearance is insufficient"
+            else:reason=f"recorded target differs from the checked CAD hit by {error:.3f} mm"
+        raise ValueError(prefix+": "+reason+". Adjust this control and retry.")
     return search
 
 

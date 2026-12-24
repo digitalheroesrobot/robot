@@ -313,6 +313,14 @@ def paint_timing_summary(plan):
                 duration_s=float(plan["duration"]))
     if "cruise_reference_knots" in plan:
         summary["cruise_reference_knots"]=plan["cruise_reference_knots"]
+    if plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE:
+        summary["side_source_times_s"]=list(plan["side_source_times_s"])
+        summary["side_speed_limit_mm_s"]=float(plan["side_max_speed"])*1000.
+        # Store the exact validated C2 guide, not just an average speed or
+        # a new interpolation of the selected TCP waypoints.
+        for key,name in (("times","side_joint_times_s"),("positions","side_joint_positions_rad"),
+                         ("velocities","side_joint_velocities_rad_s"),("accelerations","side_joint_accelerations_rad_s2")):
+            summary[name]=np.asarray(plan[key],float).tolist()
     if "paint_window" in plan:
         summary["paint_window_s"]=list(plan["paint_window"])
     return summary
@@ -520,9 +528,89 @@ def retime_actual_tcp_arc(points,model,velocity,acceleration,*,paint_speed,jerk=
     raise PlanRejected("Actual TCP arc-length retiming rejected: "+"; ".join(errors))
 
 
+SIDE_ADAPTIVE_PROFILE = "SIDE_ADAPTIVE_WINDOW_C2"
+SIDE_MAX_SPEED_M_S = .350
+
+
+def retime_side_window(points, model, velocity, acceleration, *, paint_speed, window,
+                       jerk=None, geometry_check, maximum_speed=SIDE_MAX_SPEED_M_S):
+    """Side-only fallback: redistribute a fixed conveyor window across a joint path.
+
+    Each candidate interpolates every joint knot exactly, with C2 continuity
+    and rest endpoints. Locally demanding intervals get more time, borrowed
+    from easier intervals, never from a different group. Only the final
+    Bernstein bounds and unchanged geometry/scene checks admit a candidate.
+    """
+    q=clean_positions(points)
+    v,a=np.asarray(velocity,float),np.asarray(acceleration,float)
+    j=None if jerk is None else np.asarray(jerk,float)
+    if (len(q)<2 or len(q)>2048 or not callable(geometry_check)
+            or not np.isfinite([paint_speed,window,maximum_speed]).all()
+            or not 0<paint_speed<=maximum_speed<=SIDE_MAX_SPEED_M_S or window<=0
+            or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
+            or (j is not None and (j.shape!=(7,) or np.isnan(j).any() or np.any(j<=0)))
+            or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9)):
+        raise PlanRejected("Invalid side adaptive window or joint path")
+    xyz=np.asarray([model.fk(x)[0] for x in q])
+    lengths=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    if not np.isfinite(lengths).all() or lengths.sum()<=1e-8:
+        raise PlanRejected("Degenerate side TCP path")
+    delta=np.abs(np.diff(q,axis=0))
+    # Necessary interval lower bounds: joint displacement and TCP chord.
+    floor=np.maximum.reduce((lengths/maximum_speed,np.max(delta/v,axis=1),np.full(len(lengths),.0001)))
+    if floor.sum()>=window:
+        raise PlanRejected(f"Side adaptive necessary time {floor.sum():.3f}s exceeds {window:.3f}s window")
+    def distribute(weights):
+        weights=np.maximum(weights,1e-12)
+        return floor+(window-float(floor.sum()))*weights/weights.sum()
+    errors=[]
+    # Multiple deterministic starting clocks: distance-driven and joint-driven.
+    for weights in (lengths, np.maximum(lengths,paint_speed*np.max(delta/v,axis=1)),
+                    np.sqrt(np.maximum(lengths,1e-8))):
+        dt=distribute(weights)
+        for _ in range(36):
+            t=np.r_[0.,np.cumsum(dt)];t[-1]=window
+            curve=BPoly.from_power_basis(CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(7)),(1,np.zeros(7)))))
+            ratios=np.maximum(np.max(np.abs(curve.derivative(1).c)/v,axis=(0,2)),
+                              np.sqrt(np.max(np.abs(curve.derivative(2).c)/a,axis=(0,2))))
+            if j is not None:
+                ratios=np.maximum(ratios,np.cbrt(np.max(np.abs(curve.derivative(3).c)/j,axis=(0,2))))
+            # Actual FK speed probes guide redistribution; admission also checks
+            # every dense geometry sample on the exact same spline.
+            if np.max(ratios)<=1.05:
+                probe=t[:-1,None]+np.diff(t)[:,None]*np.array([0.,.25,.5,.75,1.])
+                speed_ratios=np.array([max(np.linalg.norm(model.fk(curve(x))[2]@curve(x,1))
+                                                 for x in row)/maximum_speed for row in probe])
+                ratios=np.maximum(ratios,speed_ratios)
+            if np.max(ratios)<=1.000001:
+                try:
+                    validate_bounds(curve,model.lower,model.upper,v,a,j,subdivide_derivatives=True)
+                    plan=dict(times=t,positions=q,velocities=curve(t,1),accelerations=curve(t,2),
+                        spline=curve,duration=window,ramp=0.,paint=True,cruise_speed=paint_speed,
+                        target_speed=paint_speed,side_max_speed=maximum_speed,
+                        min_cruise_speed=float(np.min(lengths/dt)),max_cruise_speed=float(np.max(lengths/dt)),
+                        path_mode="SIDE_EXACT_KNOT_C2",speed_profile=SIDE_ADAPTIVE_PROFILE)
+                    geometry_check(plan)
+                    return plan
+                except PlanRejected as exc:
+                    errors.append(str(exc))
+                    break
+            # Smooth neighboring timing demands to avoid simply moving an
+            # acceleration spike to the next short segment. Keep the sum exact.
+            demand=np.maximum(ratios,.12)
+            demand=np.maximum(demand,np.r_[demand[0],demand[:-1]]*.7)
+            demand=np.maximum(demand,np.r_[demand[1:],demand[-1]]*.7)
+            revised=distribute(np.maximum(dt-floor,1e-7)*np.clip(demand,.35,4.)**.8)
+            if np.max(np.abs(revised-dt))<1e-7:
+                break
+            dt=.2*dt+.8*revised
+        errors.append(f"peak local dynamic/speed ratio {float(np.max(ratios)):.3f}")
+    raise PlanRejected(f"Side adaptive timing not certified in {window:.3f}s: "+"; ".join(dict.fromkeys(errors)))
+
+
 def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None, surface_distance_m=None,
                  minimum_speed=None, geometry_check=None, short_stroke=False, spray_off_leads=False, lead_check=None, fixed_adaptive_speed=False,
-                 actual_tcp_arc=False):
+                 actual_tcp_arc=False, side_window=None):
     """Strict legacy path first, then opt-in adaptive timing on identical knots.
 
     geometry_check must check the same reference pose corridor for each candidate.
@@ -542,11 +630,17 @@ def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=Non
     short_stroke=bool(short_stroke and (minimum_speed is not None or fixed_adaptive_speed))
     try:
         candidate=retime(points,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk)
-        if actual_tcp_arc and candidate is not None and geometry_check is not None:
+        if (actual_tcp_arc or side_window is not None) and candidate is not None and geometry_check is not None:
             geometry_check(candidate)
         return candidate
     except PlanRejected as strict:
         first_error = str(strict)
+        if side_window is not None and surface_distance_m is None and geometry_check is not None:
+            try:
+                return retime_side_window(points,model,velocity,acceleration,paint_speed=paint_speed,
+                    window=side_window,jerk=jerk,geometry_check=geometry_check)
+            except PlanRejected as exc:
+                first_error+=f"; {exc}"
         # Manual Hole only: fix actual FK speed on the same joint curve, not
         # the tolerance. Geometry/limits must be independently rechecked.
         if actual_tcp_arc and surface_distance_m is None and geometry_check is not None:
@@ -1031,6 +1125,9 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     # AT4 knows the original arc-time correspondence. Prefer these distinct
     # sampled witnesses so a nearest-match cannot consume a later, clustered
     # waypoint. This is an alternative correspondence, not a looser tolerance.
+    explicit_source_clock=source_times is not None
+    if not explicit_source_clock and plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE and len(plan["times"])==len(xyz):
+        source_times=plan["times"]
     if source_times is not None:
         requested=np.asarray(source_times,float)
         actual=np.asarray([t for t,_ in samples],float)
@@ -1043,6 +1140,9 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
                 and np.allclose(actual[indices],requested,rtol=0,atol=1e-12)
                 and all(match(i,j) for i,j in enumerate(indices))):
             matched=indices.tolist()
+    side_adaptive=plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE
+    if side_adaptive and explicit_source_clock and len(matched)==1:
+        raise PlanRejected("Missing exact adaptive side source-time witnesses")
     if len(matched)==1:
         for i in range(1,len(xyz)-1):
             # First chronological local match, selecting the nearest within its
@@ -1073,6 +1173,21 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
             for j,alpha in enumerate(fractions,a):
                 sample_validator(i,float(alpha),samples[j][1],fk[j][0],fk[j][1])
     target=plan["cruise_speed"]
+    if side_adaptive:
+        cap=float(plan.get("side_max_speed",0.))
+        if not 0<cap<=SIDE_MAX_SPEED_M_S or surface_distance_m is not None or maximum_speed is not None:
+            raise PlanRejected("Invalid adaptive side speed cap or metric")
+        actual=np.array([np.linalg.norm(jac@plan["spline"](t,1))
+                         for (t,_),(_,_,jac,_) in zip(samples,fk)])
+        if not np.isfinite(actual).all() or np.max(actual)>cap+1e-8:
+            raise PlanRejected(f"Adaptive side TCP speed exceeds {cap*1000:.1f} mm/s cap")
+        witnesses=np.asarray([samples[i][0] for i in matched],float)
+        if np.any(np.diff(witnesses)<=0.) or not np.isclose(witnesses[-1],plan["duration"],atol=1e-9,rtol=0):
+            raise PlanRejected("Invalid adaptive side waypoint clock")
+        plan["side_source_times_s"]=witnesses.tolist()
+        plan["min_cruise_speed"]=float(np.min(actual))
+        plan["max_cruise_speed"]=float(np.max(actual))
+        return
     cruise=0
     metric="TCP"
     if surface_distance_m is not None:

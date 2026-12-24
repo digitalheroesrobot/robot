@@ -139,6 +139,8 @@ def group_speed(rows,minimum,maximum):
 
 def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_factor=None):
     """Explicit selected-area and Hole cruises are fixed; legacy defaults retain fallback."""
+    if any(r.get("_atx_side_edited") for r in rows):
+        raise ValueError("Side waypoints edited; Finish Spray Path to recheck CAD and recalculate the conveyor clock.")
     preferred=group_speed(rows,minimum,maximum)
     if preferred is None:return None
     hole=bool(rows) and all(r.get("_hole_route") or
@@ -590,6 +592,74 @@ def hole_plane_path(poses,spacing,validator):
     return path
 
 
+def recheck_edited_side(rows,vertices,faces,labels,allowed,profile,spacing,tilt,
+                        factor,actor,conveyor,maximum):
+    """Recheck an edited continuous side stroke without changing its X window.
+
+    Original ATX sparse coverage is no longer a certificate after an edit.
+    Keep the selected group and spray-on sequence; fresh AT2/AT4 required.
+    """
+    from core.atx_group_connection import ConnectionSearch
+    from core.confirmed_world_x import FIELD
+    if len(rows)<2 or not all(r.get("_atx_side_source_group") is not None for r in rows):
+        raise ValueError("Edited side group requires at least two side waypoints.")
+    patches={int(labels[r["face_index"]]) for r in rows
+             if 0<=r.get("face_index",-1)<len(faces) and allowed[r["face_index"]]}
+    if not patches:raise ValueError("Edited side group has no selected CAD surface.")
+    search=ConnectionSearch(vertices,faces,labels,allowed,patches,profile,spacing,tilt,lambda:None)
+    start=float(rows[0][FIELD]);end=float(rows[0][TIMING_FIELDS[0]])
+    window=(end-start)/conveyor
+    if not np.isfinite(window) or window<=0 or any(
+            not math.isclose(float(r[FIELD]),start,abs_tol=1e-9,rel_tol=0)
+            or not math.isclose(float(r[TIMING_FIELDS[0]]),end,abs_tol=1e-9,rel_tol=0) for r in rows):
+        raise ValueError("Edited side group has inconsistent X window.")
+    checked=[]
+    actor=np.asarray(actor,float)
+    for i,row in enumerate(rows,1):
+        r=dict(row)
+        nozzle=np.asarray(r["nozzle_point_product"],float)*factor
+        quat=np.asarray(r["quaternion_product_xyzw"],float)
+        witness=search.witness(nozzle,quat)
+        # Explicit side-only connectors may cross CAD borders or air, but
+        # never bypass the full-product gun/clearance check.
+        if witness is None and r.get("_atx_side_gap_connector") is True:
+            witness=search.gap_witness(nozzle,quat)
+        if witness is None:
+            raise ValueError(f"Edited side group {r['group_id']}, waypoint {i}: CAD aim or clearance rejected.")
+        if checked and search.gap_segment(checked[-1][1],witness) is None:
+            raise ValueError(f"Edited side group {r['group_id']}, segment {i-1}: CAD clearance or stationary orientation rejected.")
+        axis=Rotation.from_quat(quat).as_matrix()[:,2]
+        hit=np.asarray(witness["surface_mm"])/factor
+        normal=np.asarray(witness["surface_normal"])
+        r.update(face_index=int(witness["face"]),surface_id=int(witness["surface_id"]),surface_point_product=hit,
+                 surface_normal_product=normal,spray_direction_product=axis,
+                 surface_point_world=actor[:3,:3]@hit+actor[:3,3],
+                 surface_normal_world=actor[:3,:3]@normal,
+                 spray_direction_world=actor[:3,:3]@axis,
+                 spray_on=True, surface_point_source="SIDE_SPRAY_ON_CONNECTOR" if witness.get("side_gap_connector") else "PICKED_SURFACE")
+        if witness.get("side_gap_connector"):r["_atx_side_gap_connector"]=True
+        else:r.pop("_atx_side_gap_connector",None)
+        # The operator's modified geometry supersedes the previous fixed
+        # baseline anchor correspondence, not the assigned conveyor window.
+        for key in ("_atx_side_edited","_atx_side_fixed_baseline","_atx_side_baseline_first","_atx_side_original_anchor_ids",
+                    "_atx_side_original_nozzle_mm","_atx_side_original_surface_mm","_atx_side_original_face",
+                    "_reachability_status","_fixed_x_dynamic_status","_standard_guide"):
+            r.pop(key,None)
+        r["_atx_side_baseline_status"]="MANUAL_EDIT_CAD_RECHECKED"
+        checked.append((r,witness))
+    points=np.asarray([w["nozzle_mm"] for _,w in checked])
+    cumulative=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(points,axis=0),axis=1))]
+    speed=float(cumulative[-1]/window)
+    if not 0<speed<=maximum+1e-9:
+        raise ValueError(f"Edited side group requires {speed:.3f} mm/s in the selected window; allowed maximum {maximum:.3f} mm/s.")
+    for (r,_),distance in zip(checked,cumulative):
+        t=float(distance/speed)
+        r.update({SPEED_FIELD:speed,CALCULATED_SPEED_FIELD:True,TIMING_FIELDS[1]:window,
+                  TIMING_FIELDS[2]:window,"t_product_s":float(rows[0]["t_product_s"])+t,
+                  "timestamp":float(rows[0]["timestamp"])+t})
+    return [r for r,_ in checked]
+
+
 def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,tilt,
                          factor,actor,conveyor,minimum,maximum,*,hole_sample_validator=None,preferred_speed=None):
     """Materialize saved ATX groups only at normal Finish Spray Path.
@@ -637,6 +707,10 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
     next_stroke=max((int(r["stroke_id"]) for r in records),default=-1)+1
     for _,group in groupby(records,key=lambda r:(r["group_id"],r["stroke_id"])):
         rows=list(group)
+        if any(r.get("_atx_side_edited") for r in rows):
+            out.extend(recheck_edited_side(rows,vertices,faces,labels,allowed,profile,spacing,tilt,
+                                          factor,actor,conveyor,maximum))
+            continue
         if not any("_atx_sparse_control_id" in r for r in rows):
             out.extend(rows);continue
         route=rows[0].get("_atx_sparse_route")

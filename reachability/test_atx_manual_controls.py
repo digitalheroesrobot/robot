@@ -72,6 +72,48 @@ class ManualTests(unittest.TestCase):
         recommended=select_sampled_groups(c,selected_windows={})["groups"][0]
         self.assertFalse(recommended["explicit_window"])
 
+    def test_tilted_mouse_pick_is_recast_on_same_patch(self):
+        from scipy.spatial.transform import Rotation
+        rows=copy.deepcopy(self.rows)
+        for row in rows:
+            row["quaternion_product_xyzw"]=(Rotation.from_euler("y",-10,degrees=True)*
+                Rotation.from_quat(row["quaternion_product_xyzw"])).as_quat().tolist()
+        poses=self.controls(rows)
+        for pose,row in zip(poses,rows):
+            self.assertEqual(pose["manual_pick_mm"],row["surface_point_product"])
+            np.testing.assert_array_equal(pose["nozzle_mm"],row["nozzle_point_product"])
+            axis=Rotation.from_quat(pose["quat_xyzw"]).as_matrix()[:,2]
+            delta=np.array(pose["surface_mm"])-pose["nozzle_mm"]
+            np.testing.assert_allclose(delta,np.linalg.norm(delta)*axis,atol=1e-6)
+        from core.trajectory_x_pose import validate_manual_controls
+        validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+        # The old normal-offset mouse position must not excuse insufficient
+        # physical clearance or a modified off-mesh target.
+        rows[0]["nozzle_point_product"]=[10.,20.,49.]
+        with self.assertRaisesRegex(ValueError,"clearance"):
+            self.controls(rows)
+    def test_edited_side_rechecks_and_recalculates_window(self):
+        from core.atx_route_draft import recheck_edited_side,group_speed_bounds
+        from core.confirmed_world_x import FIELD
+        rows=[]
+        for i,p in enumerate(self.catalogue["poses"]):
+            rows.append(dict(group_id=1,stroke_id=0,face_index=p["face"],
+                nozzle_point_product=p["nozzle_mm"],surface_point_product=p["surface_mm"],
+                quaternion_product_xyzw=p["quat_xyzw"],_atx_side_source_group=1,
+                _atx_side_edited=True,_atx_target_speed_mm_s=150.,
+                _atx_end_x_m=.5,_atx_window_s=1.,_atx_painting_time_s=1.,
+                t_product_s=i*.1,timestamp=i*.1,**{FIELD:.405}))
+        with self.assertRaisesRegex(ValueError,"Finish Spray Path"):
+            group_speed_bounds(rows,20.,350.,start_x=.405,conveyor_mm_s=30.)
+        out=recheck_edited_side(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,350.)
+        expected=100./((.5-.405)/.03)
+        self.assertEqual(len(out),len(rows))
+        self.assertTrue(all(r["spray_on"] and "_atx_side_edited" not in r for r in out))
+        self.assertAlmostEqual(out[0]["_atx_target_speed_mm_s"],expected)
+        self.assertAlmostEqual(out[-1]["t_product_s"]-out[0]["t_product_s"],(.5-.405)/.03)
+        rows[1]["nozzle_point_product"]=[30.,20.,45.]
+        with self.assertRaisesRegex(ValueError,"clearance"):
+            recheck_edited_side(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,350.)
     def test_reject_nonpaintable_or_modified_control(self):
         for changes in (dict(face_index=-1),dict(surface_point_product=[999.,0.,0.])):
             rows=copy.deepcopy(self.rows);rows[0].update(changes)

@@ -16,7 +16,7 @@ from scipy.spatial.transform import Rotation, Slerp
 
 from AT4_Progress import NullProgress
 from Painting_Timing import (PlanRejected,
-    validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path, bore_surface_distance, surface_path_points)
+    validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path, bore_surface_distance, surface_path_points, SIDE_ADAPTIVE_PROFILE, SIDE_MAX_SPEED_M_S)
 from Fixed_X_Dynamics import surface_sample_validator, hole_sample_validator
 from Painting_Dynamics import hole_corner_allowance
 from Waypoint_Alternatives import SurfaceConstraint, AIM_TOL_M, axial_roll_deg
@@ -606,6 +606,16 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 previous=_continuation_ik(model,p,r,joint,seed,
                                           previous,stop,ik,log,step_budget=budget)
                 q[i]=previous; old=joint
+            if ref.get("speed_profile")==SIDE_ADAPTIVE_PROFILE:
+                # The already validated stationary guide has continuous
+                # derivatives. Fit only the conveyor compensation correction.
+                correction=CubicSpline(ts,q-stationary,axis=0,bc_type="natural")
+                corrected=BPoly.from_derivatives(ts,np.stack([
+                    ref["spline"](ts,k)+correction(ts,k) for k in range(3)],axis=1))
+                try:
+                    return certify(corrected)
+                except PlanRejected as exc:
+                    errors.append(str(exc))
             if ref.get("_at4_pose_proposal"):
                 def certify_joints(joints):
                     for path in (BPoly.from_power_basis(CubicSpline(ts,joints,axis=0,bc_type="natural")),
@@ -673,7 +683,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     except PlanRejected as rejected:
                         errors.append(str(rejected))
             if not reverse: log(f"[AT4 IK] Forward continuation rejected: {exc}; trying reverse")
-    if ref.get("_at4_pose_proposal"):
+    if ref.get("_at4_pose_proposal") and ref.get("speed_profile")!=SIDE_ADAPTIVE_PROFILE:
         # Try both small timing shifts, not a different start/end X, cruise
         # target, or duration. All exact source witnesses are still checked.
         for warp in (-.03,.03):
@@ -756,7 +766,7 @@ def atx_timing(source, x, settings):
     return dict(speed=speed/1000.,end_x=end,window=window,nominal=nominal)
 
 
-def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.005, surface_distance_m=None):
+def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.005, surface_distance_m=None, *, side_clock=None, side_max_speed=None, side_guide=None):
     """Uncertified task-space proposal: exact selected AT2 poses with joint warm starts.
 
     The stationary path need not meet the new time law: only the fully
@@ -771,16 +781,49 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
         raise PlanRejected("Degenerate selected AT2 pose path")
     length=float(ds.sum())
     effective=length/duration
-    if abs(effective-speed)>speed*.05+1e-10:
+    if side_clock is None and abs(effective-speed)>speed*.05+1e-10:
         raise PlanRejected(f"Selected AT2 length {length*1000:.2f} mm requires {effective*1000:.2f} mm/s "
                            f"in assigned {duration:.3f}s (ATX target {speed*1000:.2f} mm/s); "
                            "rerank or revise ATX route")
     u=np.r_[0.,np.cumsum(ds)]
     u/=u[-1]  # same accumulator at both endpoints; Slerp requires exact [0,1]
-    divisions=[max(1,math.ceil(d/spacing)) for d in ds]
-    if sum(divisions)>30000: raise PlanRejected("ATX moving pose proposal exceeds knot budget")
-    fractions=np.r_[np.concatenate([np.linspace(a,b,n+1)[:-1] for a,b,n in zip(u,u[1:],divisions)]),1.]
-    ts=fractions*duration
+    if side_clock is not None:
+        clock=np.asarray(side_clock,float)
+        if (surface_distance_m is not None or clock.shape!=(len(poses),) or not np.isfinite(clock).all()
+                or not np.all(np.diff(clock)>0) or abs(clock[0])>1e-9 or abs(clock[-1]-duration)>1e-8
+                or side_max_speed is None or not 0<side_max_speed<=SIDE_MAX_SPEED_M_S
+                or np.any(ds/np.diff(clock)>side_max_speed+1e-8)):
+            raise PlanRejected("Invalid adaptive side source clock or speed cap")
+        if not isinstance(side_guide,dict):raise PlanRejected("Missing certified adaptive side joint guide")
+        try:
+            gt=np.asarray(side_guide["side_joint_times_s"],float)
+            gq=np.asarray(side_guide["side_joint_positions_rad"],float)
+            gv=np.asarray(side_guide["side_joint_velocities_rad_s"],float)
+            ga=np.asarray(side_guide["side_joint_accelerations_rad_s2"],float)
+        except (KeyError,ValueError,TypeError) as exc:
+            raise PlanRejected("Malformed adaptive side joint guide") from exc
+        if (gt.ndim!=1 or not 2<=len(gt)<=2048 or not np.isfinite(gt).all()
+                or abs(gt[0])>1e-9 or abs(gt[-1]-duration)>1e-8 or np.any(np.diff(gt)<=0)
+                or any(z.shape!=(len(gt),7) or not np.isfinite(z).all() for z in (gq,gv,ga))
+                or not np.allclose(gq[[0,-1]],q[[0,-1]],atol=1e-8,rtol=0)):
+            raise PlanRejected("Invalid adaptive side joint guide")
+        spline=BPoly.from_derivatives(gt,np.stack([gq,gv,ga],axis=1))
+        # Preserve every original certified joint and source time. Sample the
+        # same exact stationary curve, rather than imposing uniform TCP speed.
+        knots=np.unique(np.r_[gt,clock]);ts=np.unique(np.r_[knots,np.linspace(0.,duration,max(2,math.ceil(duration/.005)+1))])
+        if len(ts)>30000:raise PlanRejected("Adaptive side moving pose proposal exceeds knot budget")
+        seed=spline(ts);fk=[]
+        for row in seed:
+            stop();fk.append(model.fk(row)[:2])
+        return dict(times=ts,positions=seed,spline=spline,duration=duration,paint=True,
+            cruise_speed=speed,ramp=0.,speed_profile=SIDE_ADAPTIVE_PROFILE,side_max_speed=side_max_speed,
+            _at4_reference_fk=fk,_at4_pose_proposal=True,_at4_ordered_source_times=clock)
+    else:
+        divisions=[max(1,math.ceil(d/spacing)) for d in ds]
+        if sum(divisions)>30000: raise PlanRejected("ATX moving pose proposal exceeds knot budget")
+        fractions=np.r_[np.concatenate([np.linspace(a,b,n+1)[:-1] for a,b,n in zip(u,u[1:],divisions)]),1.]
+        ts=fractions*duration
+        source_times=u*duration
     xyz=np.column_stack([np.interp(fractions,u,poses[:,i]) for i in range(3)])
     rotations=Slerp(u,Rotation.from_quat(poses[:,3:]))(fractions).as_matrix()
     fk=[]
@@ -795,10 +838,11 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
     seed=CubicSpline(arc[keep]/arc[-1],q[keep],axis=0,bc_type="natural")(fractions)
     seed[0],seed[-1]=q[0],q[-1]
     spline=BPoly.from_power_basis(CubicSpline(ts,seed,axis=0,bc_type="natural"))
-    return dict(times=ts,positions=seed,spline=spline,duration=duration,
+    ref=dict(times=ts,positions=seed,spline=spline,duration=duration,
                 paint=True,cruise_speed=speed,ramp=0.,speed_profile="ATX_FIXED_CRUISE",
                 _at4_reference_fk=list(zip(xyz,rotations)),_at4_pose_proposal=True,
-                _at4_ordered_source_times=u*duration)
+                _at4_ordered_source_times=source_times)
+    return ref
 
 
 def _settings_values(settings):
@@ -966,7 +1010,23 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             # Retain ATX cruise and the original reserved conveyor slot, rather
             # than slowing the robot or shifting subsequent strokes.
             reserved_duration=duration
-            if (not baseline_first and corridor is not None and section.get("method")=="SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE"
+            side_timing=section.get("timing") or {}
+            side_adaptive=side_timing.get("profile")==SIDE_ADAPTIVE_PROFILE
+            side_clock=None;side_cap=None
+            if side_adaptive:
+                if (corridor is None or section.get("internal_bore",False) or any(
+                        r.get("_hole_route") or r.get("surface_point_source") in ("INTERNAL_BORE_SURFACE","HOLE_INSERTION_PLANE")
+                        for r in source)):
+                    raise PlanRejected("Adaptive speed profile is restricted to explicit exterior side groups")
+                try:
+                    side_clock=np.asarray(side_timing["side_source_times_s"],float)
+                    side_cap=min(float(side_timing["side_speed_limit_mm_s"])/1000.,settings["paint_speed"])
+                    if not math.isclose(float(side_timing["duration_s"]),duration,abs_tol=1e-8,rel_tol=0):
+                        raise ValueError("Adaptive clock duration does not match the selected conveyor slot")
+                except (KeyError,TypeError,ValueError) as exc:
+                    raise PlanRejected(f"Invalid adaptive AT2 side clock: {exc}") from exc
+                log(f"[AT4 SIDE TIMING] Group {g['group_id']}: adaptive source clock, {duration:.6f}s, unchanged X window; cap {side_cap*1000:.1f} mm/s")
+            if (not side_adaptive and not baseline_first and corridor is not None and section.get("method")=="SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE"
                     and not section.get("internal_bore",False)
                     and all(not r.get("_hole_route") and r.get("surface_point_source")=="PICKED_SURFACE"
                             for r in source)
@@ -986,7 +1046,8 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                 settings["scale"],settings["nominal_mm"],float(job["approved_tilt_deg"]),model,stop)
             try:
                 ref=moving_pose_reference(section["segments"][-1]["positions"],poses,model,
-                    duration,timing["speed"],stop,surface_distance_m=bore_surface_distance(section))
+                    duration,timing["speed"],stop,surface_distance_m=bore_surface_distance(section),
+                    side_clock=side_clock,side_max_speed=side_cap,side_guide=side_timing if side_adaptive else None)
             except PlanRejected as exc:
                 raise PlanRejected(f"Group {g['group_id']} stroke {section['section']}: {exc}") from exc
             if getattr(check,"at4_manual_hole",False):
@@ -999,7 +1060,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             if duration<reserved_duration:
                 prepared[-1]["reserved_end_x"]=x+settings["conveyor"]*reserved_duration
         log(f"[AT4] Group {g['group_id']}: fixed X={x:.6f}m, {target:.3f} mm/s, "
-            f"{duration:.3f}s painting; conveyor compensation only")
+            f"{duration:.3f}s painting; {'adaptive side clock' if side_adaptive else 'conveyor compensation only'}")
     return prepared
 
 
@@ -1081,7 +1142,7 @@ def schedule_atx(prepared,model,limits,initial,settings,collision_at_x,
 
 
 def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
-                        stop=lambda:None,log=lambda _:None,ik=full_pose_ik, *, progress=None):
+                        stop=lambda:None,log=lambda _:None,ik=full_pose_ik, *, progress=None, collision_budget=None):
     """Validate only actual conveyor-compensated spray strokes.
 
     Each group is an independent painting certificate, NOT a connected robot
@@ -1117,6 +1178,9 @@ def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
         label=f"Group {item['group']} stroke {item['stroke']}"
         def check_candidate(paint):
             samples=sample_times(paint,conveyor)
+            if collision_budget is not None:
+                before,after=collision_budget(len(samples))
+                if after>before+1.:log(f"[AT4 BUDGET] {len(samples)} collision samples: remaining {before:.1f}s → {after:.1f}s (bounded)")
             with progress.stage(f"{label}: painting collision validation",len(samples),"collision samples"):
                 for sample in samples:
                     stop()
