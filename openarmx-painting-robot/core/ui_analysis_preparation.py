@@ -31,7 +31,7 @@ def prepare_side_optimization(result, availability, selected_windows, cancel_eve
     stop()
     if not side_group_ids(result):
         raise ValueError("No side-surface groups in the ATX result.")
-    progress_callback("[ATX] Optimizing vertical strokes from saved reachability samples…")
+    progress_callback("[ATX] Optimizing vertical strokes and checked spray-on turns from saved reachability samples…")
     selection = select_sampled_groups(result, availability=availability,
                                       selected_windows=selected_windows, optimize_side=True, stop=stop, side_context=side_context)
     stop()

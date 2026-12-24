@@ -180,7 +180,7 @@ class ATXPoseReport(QDialog):
                 f"{'Selected' if gid in self._selected_windows else 'Recommended'} area: "
                 f"{route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
                 f"{len(route['covered_pose_ids'])}/{route['total']} available controls." +
-                (f" · {len(route['side_partials'])} scheduled vertical strokes." if route.get("side_partials") else ""))
+                (f" · {len(route['side_partials'])} painting runs." if route.get("side_partials") else ""))
             self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
             if hasattr(self,"route_choice"):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
@@ -344,7 +344,7 @@ class ATXPoseReport(QDialog):
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
         if route.get("side_partials"):
-            self.route_info.setText(self.route_info.text()+"\n"+f"{len(route['side_partials'])} alternating vertical strokes (provisional; AT2/AT4 required). "+
+            self.route_info.setText(self.route_info.text()+"\n"+f"{len(route['side_partials'])} continuous painting run(s), {route.get('continuous_connection_count',0)} spray-on turn(s) (provisional; AT2/AT4 required). "+
                 f"{route.get('dense_waypoint_count',0)} dense guide waypoints; "
                 f"{len(route['covered_pose_ids'])}/{route.get('reachable_in_window_count',route['total'])} reachable anchors retained in selected area. "
                 f"Available conveyor time {route.get('available_time_s',0):.2f} s. "+

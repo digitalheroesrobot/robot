@@ -338,7 +338,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         free_end=np.full(len(grid),hi,dtype=int)
         for k in range(hi-1,lo-1,-1):
             free_end[k]=k if occupied[k] else free_end[k+1]
-        def schedule(mode):
+        def schedule(mode, *, transfer_gap=None):
             """Try grid-aligned or tightly packed slots within checked brackets.
 
             A fractional slot is a proposal inside consecutive *passed*
@@ -398,7 +398,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     end_i=int(np.searchsorted(grid,end-1e-10))
                     next_cursor=float(grid[min(len(grid)-1,end_i+1)])
                 else:
-                    next_cursor=min(float(grid[-1]),end+float(grid[i+1]-grid[i]))
+                    next_cursor=min(float(grid[-1]),end+(float(grid[i+1]-grid[i])
+                        if transfer_gap is None else transfer_gap))
                 end=cursor+conveyor*length/speed
                 partials.append(dict(pose_ids=[poses[k]["pose_id"] for k in ordered],
                     standard_stroke_index=si,reverse=reverse,start_x_m=cursor,
@@ -432,8 +433,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         original,original_edges=schedule("grid")
         original_baseline=_baseline_metrics(original,geometry["strokes"],by_id,product,conveyor)
         partials,used_edges,baseline=[],set(),None
-        def consider(parts,edges):
-            nonlocal partials,used_edges,baseline
+        def attach_synthetic(parts):
             # Synthetic track fragments use their own local anchor indices;
             # never overwrite the original catalogue or CAD guide IDs.
             for p in parts:
@@ -443,6 +443,10 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     a,b=sorted(indexes[k] for k in (p["pose_ids"][0],p["pose_ids"][-1]))
                     p["connected_points"]=list(points[a:b+1])
                     if p["reverse"]:p["connected_points"].reverse()
+            return parts
+        def consider(parts,edges):
+            nonlocal partials,used_edges,baseline
+            attach_synthetic(parts)
             if parts:
                 timed=retime_side_slots(parts,float(grid[lo]),float(grid[hi]),conveyor,gap_m,maximum,
                                        fixed_first=fixed_first,reservation_limit=float(grid[-1]))
@@ -520,6 +524,54 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     partials,baseline=timed,metrics
                     for part,weight in zip(partials,weights):
                         part["joint_timing_weight"]=weight
+        # Both robots: replace an inter-stroke spray-off slot with an actual
+        # CAD-checked rounded spray-on connection whenever the complete
+        # retained route fits its conveyor brackets. Keep disjoint fallbacks.
+        if connection_context is not None:
+            from core.atx_group_connection import ConnectionSearch
+            from core.atx_side_continuous import connect_side_runs
+            vertices,faces,labels,allowed,profile,spacing,tilt=connection_context
+            turn_search=ConnectionSearch(vertices,faces,labels,allowed,set(patches),profile,spacing,tilt,stop)
+            pose_index={p["pose_id"]:i for i,p in enumerate(poses)}
+            def connect(parts):
+                return connect_side_runs(parts,geometry["strokes"],by_id,grid,passed,pose_index,
+                                         turn_search,conveyor,maximum,stop,occupied=occupied)
+            previous_ids={k for p in partials for k in p["pose_ids"]}
+            continuous=connect(partials)
+            if len(continuous)<len(partials):
+                combined_metrics=_baseline_metrics(continuous,geometry["strokes"],by_id,product,conveyor)
+                if admissible(continuous,combined_metrics):
+                    partials,baseline=continuous,combined_metrics
+            # A second proposal ignores the artificial one-grid gaps, but
+            # may ONLY be published if the whole chain is actually connected.
+            # It can recover anchors that could not fit the separated clock.
+            if len(partials)!=1 or previous_ids!=reachable:
+                for mode in ("compact_fast","compact"):
+                    stop()
+                    proposal,edges=schedule(mode,transfer_gap=0.)
+                    ids={k for p in proposal for k in p["pose_ids"]}
+                    # Never trade away any selected anchor or original guide edge.
+                    if not proposal or not previous_ids<=ids or not used_edges<=edges:continue
+                    attach_synthetic(proposal)
+                    timed=retime_side_slots(proposal,float(grid[lo]),float(grid[hi]),conveyor,0.,maximum,
+                        fixed_first=fixed_first,reservation_limit=float(grid[-1]))
+                    if not timed:continue
+                    joined=connect(timed)
+                    if len(joined)!=1:continue
+                    # Retain the outer group reservation; no fake zero-gap
+                    # transfers with another independent source group.
+                    start,end=joined[0]["start_x_m"],joined[0]["end_x_m"]
+                    if np.any(occupied & ((grid[:-1]<end-1e-10) & (grid[1:]>start+1e-10))):continue
+                    next_busy=grid[:-1][occupied & (grid[:-1]>=end-1e-10)]
+                    reserve=min(float(grid[-1]),end+gap_m)
+                    if len(next_busy):reserve=min(reserve,float(next_busy[0]))
+                    joined[0]=dict(joined[0],reserved_until_x_m=max(end,reserve))
+                    metrics=_baseline_metrics(joined,geometry["strokes"],by_id,product,conveyor)
+                    if not admissible(joined,metrics):continue
+                    if (not partials or len(ids)>len(previous_ids) or len(partials)>1
+                            or joined[0]["speed_mm_s"]<partials[0]["speed_mm_s"]-1e-7):
+                        partials,used_edges,baseline=joined,edges,metrics
+                        previous_ids=ids
         # Store the exact common clock, including idle gaps. It is not a
         # fabricated inter-stroke robot transfer. Preserve the selected origin.
         cursor=float(grid[lo])
@@ -548,7 +600,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             reachable_in_window_count=len(reachable),
             uncovered_reachable_pose_ids=sorted(reachable-chosen),dense_waypoint_count=dense_count,
             available_time_s=available_s, requested_guide_length_mm=target_length,
-            spray_off_time_s=available_s-sum(p["painting_time_s"] for p in partials),
+            spray_off_time_s=max(0.,available_s-sum(p["painting_time_s"] for p in partials)),
+            continuous_connection_count=sum(p.get("connected_stroke_count",1)-1 for p in partials),
             side_baseline=dict(baseline,corridor_mm=min(500.,max(corridor_mm,baseline["span_mm"]/2.+1.)),target_corridor_mm=corridor_mm,
                 max_vertical_angle_deg=MAX_VERTICAL_ANGLE_DEG,search_limited=limited,
                 original_span_mm=original_baseline["span_mm"] if original_baseline else None),

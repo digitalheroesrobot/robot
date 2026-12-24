@@ -680,6 +680,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                             raise ValueError(f"Group {gid}: cross-face spray geometry no longer valid.")
                     if seen!=part["pose_ids"] or any(cross_search.segment(a,b) is None for a,b in zip(points,points[1:])):
                         raise ValueError(f"Group {gid}: cross-face connection changed or blocked.")
+                    if part.get("continuous_subpaths"):
+                        from core.atx_side_continuous import verify_chain
+                        verify_chain(part,points,conveyor)
                     strokes.append(dict(points=points,surface=points[0]["surface_id"],internal=False))
                     continue
                 partial=dict(route,covered_pose_ids=part["pose_ids"])
@@ -813,6 +816,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                              _atx_side_corridor_mm=float(route["side_baseline"]["corridor_mm"]),
                              _atx_side_area_start_x_m=float(route["start_x_m"]),
                              _atx_side_area_end_x_m=float(route["end_x_m"]))
+                    if part.get("continuous_subpaths"):
+                        r["_atx_side_continuous"]=True
                 for guide in r.get("_standard_guide",[]):
                     guide[BATCH]=rows[0][BATCH]
                     if side_parts:
@@ -821,6 +826,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                                      _atx_side_corridor_mm=float(route["side_baseline"]["corridor_mm"]),
                                      _atx_side_area_start_x_m=float(route["start_x_m"]),
                                      _atx_side_area_end_x_m=float(route["end_x_m"]))
+                        if part.get("continuous_subpaths"):
+                            guide["_atx_side_continuous"]=True
                 r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
             expanded=expand_standard_drafts(dense,factor,actor,spacing)
             if side_parts:
