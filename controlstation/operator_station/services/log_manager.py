@@ -67,7 +67,7 @@ def read_production_sessions(day=None):
     return records
 
 
-def start_timestamped_reader(pipe, log_key, source):
+def start_timestamped_reader(pipe, log_key, source, on_line=None):
     """Copy subprocess output to its daily log, timestamping each received line."""
     def consume():
         pending = b""
@@ -79,19 +79,15 @@ def start_timestamped_reader(pipe, log_key, source):
                 pending += chunk
                 while b"\n" in pending:
                     raw, pending = pending.split(b"\n", 1)
-                    write_log(
-                        log_key,
-                        "PROCESS_OUTPUT",
-                        raw.decode("utf-8", errors="replace"),
-                        source=source,
-                    )
+                    line = raw.decode("utf-8", errors="replace")
+                    write_log(log_key, "PROCESS_OUTPUT", line, source=source)
+                    if on_line is not None:
+                        on_line(line)
             if pending:
-                write_log(
-                    log_key,
-                    "PROCESS_OUTPUT",
-                    pending.decode("utf-8", errors="replace"),
-                    source=source,
-                )
+                line = pending.decode("utf-8", errors="replace")
+                write_log(log_key, "PROCESS_OUTPUT", line, source=source)
+                if on_line is not None:
+                    on_line(line)
         finally:
             try:
                 pipe.close()
