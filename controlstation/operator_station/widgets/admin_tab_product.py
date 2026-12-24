@@ -17,6 +17,7 @@ from .product_select_dialog import STLPreview
 class AdminTabProduct(QWidget):
     def __init__(self, products_dir, megapose_widget=None, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.catalog = ProductCatalog(products_dir)
         self.megapose_widget = megapose_widget
         self.selected_names = set()
@@ -37,8 +38,12 @@ class AdminTabProduct(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea{background:#0B1118;border:0;} QScrollArea>QWidget>QWidget{background:#0B1118;}")
+        scroll.viewport().setStyleSheet("background:#0B1118;")
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.content = QWidget()
+        self.content.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.content.setStyleSheet("background:#0B1118;")
         self.content.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.grid = QGridLayout(self.content)
         self.grid.setContentsMargins(4, 4, 4, 4)
