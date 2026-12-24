@@ -561,6 +561,7 @@ class PaintingWorkPage(QFrame):
             ("STANDARD TCP PLANNER", "openarmx_csv_tcp_path.py"),
             ("JOINT TCP PLANNER", "openarmx_csv_tcp_joint_trajectory.py"),
             ("SPRAY ROLL-REDUNDANT IK", "openarmx_spray_paint_ik.py"),
+            ("NEW HYBRID PLANNER", "openarmx_csv_tcp_json_path.py"),
         )
         for label, value in planner_entries:
             self.paint_planner_combo.addItem(translate(label), value)

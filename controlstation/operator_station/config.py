@@ -2,18 +2,18 @@
 
 # Robots listed here are the only robots required and scheduled by the HMI.
 # Robot 2 and 3 controller filenames are reserved for the planned scripts.
-ACTIVE_ROBOTS = (1,)
+ACTIVE_ROBOTS = (1,2,3)
 
 # Actual TCP speed sampling and display update frequency.
 PAINTING_SPEED_UPDATE_HZ = 2.0
 
 ROBOT_START_X = {
     1: 0.410,
-    2: 0.254,
-    3: 0.950,
+    2: 0.010,
+    3: 0.915,
 }
 
-PRODUCT_INFEED_X = 0.1
+PRODUCT_INFEED_X = -0.5
 MEGAPOSE_ENTRY_X = PRODUCT_INFEED_X
 CONVEYOR_MAX_X = 5.1
 
@@ -64,7 +64,7 @@ ROBOT_RESET_LOG_FILES = {
 }
 
 # Hook-axis correction outside this absolute limit is shown as an operator warning.
-HOOK_CORRECTION_LIMIT_DEG = 7.0
+HOOK_CORRECTION_LIMIT_DEG = 12.0
 
 # Admin access password. Keep this in one configuration location.
 ADMIN_PASSWORD = "JINCAI"
