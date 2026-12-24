@@ -213,7 +213,8 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
                 plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                                   minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                                   short_stroke=len(section["poses"])<=3 or short_surface,spray_off_leads=True,lead_check=check,
-                                  fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side or _exterior_surface_arc(model,node,section.get("source_rows",[])),side_window=side_window)
+                                  fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side or _exterior_surface_arc(model,node,section.get("source_rows",[])),side_window=side_window,
+                                  **({"tight_derivatives":True} if _curvature_surface_enabled(model,node,section.get("source_rows",[])) else {}))
             except PlanRejected as original:
                 if side_window is None:raise
                 try:
@@ -779,7 +780,8 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                               minimum_speed=None if internal or strict_surface_speed or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                               short_stroke=len(poses)<=3,spray_off_leads=True,
-                                          fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side or _exterior_surface_arc(model,node,[t.row_index for t in targets]),side_window=side_window)
+                                          fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side or _exterior_surface_arc(model,node,[t.row_index for t in targets]),side_window=side_window,
+                              **({"tight_derivatives":True} if _curvature_surface_enabled(model,node,rows) else {}))
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             geometry_check(plan)
@@ -838,6 +840,13 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                         constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
                         node.check_stop,budget=18.,log=log)
                 if _curvature_surface_enabled(model,node,rows):
+                    # Task-space-first collocation is an additional, explicitly
+                    # tagged automatic-exterior recovery, not a speed override.
+                    for i,seed in enumerate(branches):
+                        log(f"Task-space surface branch {i+1}/{len(branches)}")
+                        yield from surface_dynamics_candidates(model,targets,reference,seed,
+                            constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+                            node.check_stop,budget=50.,task_space=True,log=log)
                     for i,seed in enumerate(branches):
                         log(f"Curvature-aware surface branch {i+1}/{len(branches)}")
                         yield from surface_dynamics_candidates(model,targets,reference,seed,

@@ -7,7 +7,7 @@ import numpy as np
 from Painting_Timing import (PlanRejected,retime_paint,validate_bounds,
                              validate_paint_geometry,validation_samples)
 from Fixed_X_Dynamics import (_exterior_surface_arc,surface_sample_validator,_certify_at_speed,_curvature_surface_enabled)
-from Surface_Dynamics_Recovery import chord_dynamics,surface_dynamics_candidates,curvature_clock,curvature_pose_seed
+from Surface_Dynamics_Recovery import chord_dynamics,surface_dynamics_candidates,curvature_clock,curvature_pose_seed,task_space_surface_guide
 from Waypoint_Alternatives import SurfaceConstraint
 
 
@@ -116,6 +116,45 @@ class SurfaceDynamicsTests(unittest.TestCase):
         self.assertTrue(np.all(axis[:,2]>=np.cos(np.radians(45.))))
         self.assertGreater(np.linalg.norm(p-pts),1e-5)
 
+    def test_task_space_guide_preserves_every_hit_and_standoff(self):
+        pts=np.c_[np.r_[np.arange(12),np.full(12,11.)],
+                  np.r_[np.zeros(12),np.arange(1,13)],np.zeros(24)]*.005
+        r=np.repeat(np.eye(3)[None],len(pts),axis=0)
+        d=np.full(len(pts),.05)
+        hits=pts+d[:,None]*r[:,:,2]
+        clock,_=curvature_clock(hits,gain=3.)
+        p,axis=task_space_surface_guide(hits,r,d,clock,.0936,45.)
+        np.testing.assert_allclose(p+d[:,None]*axis,hits,atol=1e-12)
+        np.testing.assert_allclose(np.linalg.norm(axis,axis=1),1.,atol=1e-12)
+        np.testing.assert_allclose(p[[0,-1]],pts[[0,-1]],atol=1e-9)
+        self.assertTrue(np.all(axis[:,2]>=np.cos(np.radians(45.))))
+        self.assertGreater(np.linalg.norm(p-pts),1e-5)
+        original=np.linalg.norm(np.diff(pts,axis=0),axis=1)
+        revised=np.linalg.norm(np.diff(p,axis=0),axis=1)
+        self.assertLess(np.linalg.norm(revised-clock),np.linalg.norm(original-clock))
+        self.assertGreater(revised[10],original[10])
+        self.assertGreater(revised[11],original[11])
+
+    def test_opt_in_derivative_bounds_do_not_change_default_route(self):
+        import Painting_Timing as timing
+        _,_,_,q=source(12)
+        m=Model();v=np.full(7,5.);a=np.full(7,10.)
+        real=timing.validate_bounds
+        calls=[]
+        def checked(*args,subdivide_derivatives=False,**kwargs):
+            calls.append(subdivide_derivatives)
+            return real(*args,subdivide_derivatives=subdivide_derivatives,**kwargs)
+        with patch("Painting_Timing.validate_bounds",side_effect=checked):
+            old=retime_paint(q,m,v,a,paint_speed=.0936)
+            self.assertTrue(calls)
+            self.assertFalse(any(calls))
+            calls.clear()
+            new=retime_paint(q,m,v,a,paint_speed=.0936,tight_derivatives=True)
+            self.assertTrue(calls and all(calls))
+        self.assertEqual(new["cruise_speed"],old["cruise_speed"])
+        np.testing.assert_array_equal(new["positions"],old["positions"])
+        np.testing.assert_array_equal(new["times"],old["times"])
+
     def test_curvature_candidate_passes_constant_speed_dense_surface_certificate(self):
         from dataclasses import replace
         targets,p,constraints,q=source(12)
@@ -193,6 +232,33 @@ class SurfaceDynamicsTests(unittest.TestCase):
             node.fixed_x_internal_rows={2}
             self.assertFalse(_exterior_surface_arc(model,node,[1,2]))
             node.fixed_x_internal_rows=set()
+
+    def test_task_space_fallback_dispatch_is_tagged_and_failure_closed(self):
+        from types import ModuleType
+        legacy=ModuleType("Reachability_Search")
+        legacy.left_positions=lambda _:np.zeros(7)
+        targets,poses,constraints,q=source(6)
+        limits=(Model(),np.full(7,5.),np.full(7,10.),np.full(7,np.inf))
+        result=(None,[],[0.]*len(q),"FAST")
+        section={"poses":poses,"segments":[{"positions":q}],"source_rows":list(constraints)}
+        for tagged in (False,True):
+            node=NS(args=NS(fixed_x_paint_speed_mm_s=93.6,fixed_x_max_tilt_deg=45.,orientation_limit_deg=180.),
+                    alternative_constraints=constraints,check_stop=lambda:None,
+                    fixed_x_curvature_rows=set(constraints) if tagged else set(),
+                    get_logger=lambda:NS(info=lambda _:None),_fixed_x_live_limits=limits)
+            with patch.dict("sys.modules",{"Reachability_Search":legacy}), \
+                 patch("Fixed_X_Dynamics.capture_section",return_value=section), \
+                 patch("Fixed_X_Dynamics.certify",side_effect=PlanRejected("initial acceleration")), \
+                 patch("Fixed_X_Dynamics.source_seeds",return_value=q), \
+                 patch("Fixed_X_Dynamics.optimize_configurations",side_effect=PlanRejected("legacy optimizer")), \
+                 patch("Surface_Dynamics_Recovery.surface_dynamics_candidates",side_effect=lambda *a,**k:iter(())) as sparse:
+                checked,method,error=_certify_at_speed(node,None,targets,result)
+            self.assertIs(checked,result)
+            self.assertIn("not certified",error)
+            task=[c for c in sparse.call_args_list if c.kwargs.get("task_space")]
+            self.assertEqual(len(task),1 if tagged else 0)
+            if task:
+                self.assertAlmostEqual(task[0].args[7],.0936)
 
     def test_sparse_fallback_never_certifies_rejected_live_candidate(self):
         from types import ModuleType

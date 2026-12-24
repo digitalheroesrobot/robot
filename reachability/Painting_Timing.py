@@ -190,7 +190,7 @@ def _bounded_joint_path(s,q):
 
 
 def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None,
-           _bounded_path=False):
+           _bounded_path=False, tight_derivatives=False):
     """Fit the selected geometry; validate exact quintic controller interpolation.
 
     For painting use measured TCP chord lengths, then verify actual TCP speed
@@ -257,7 +257,7 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
         pos,vel,acc,spline=_controller_spline(path,times,u,v,a,length)
         try:
             validate_bounds(spline, model.lower,model.upper,velocity,acceleration,jerk,
-                            subdivide_derivatives=paint_speed is not None and paint_speed>STANDARD_PAINT_SPEED_M_S)
+                            subdivide_derivatives=paint_speed is not None and (tight_derivatives or paint_speed>STANDARD_PAINT_SPEED_M_S))
         except PlanRejected as exc:
             last_error=str(exc)
             if last_error.startswith("Position limit exceeded"):
@@ -276,7 +276,7 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
     if paint_speed is not None and position_failed and not _bounded_path:
         try:
             return retime(q,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk,
-                          _bounded_path=True)
+                          _bounded_path=True,tight_derivatives=tight_derivatives)
         except PlanRejected as exc:
             last_error+=f"; bounded C2 interpolation rejected: {exc}"
     if paint_speed is not None and paint_speed <= STANDARD_PAINT_SPEED_M_S and not _bounded_path:
@@ -610,7 +610,7 @@ def retime_side_window(points, model, velocity, acceleration, *, paint_speed, wi
 
 def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None, surface_distance_m=None,
                  minimum_speed=None, geometry_check=None, short_stroke=False, spray_off_leads=False, lead_check=None, fixed_adaptive_speed=False,
-                 actual_tcp_arc=False, side_window=None):
+                 actual_tcp_arc=False, side_window=None, tight_derivatives=False):
     """Strict legacy path first, then opt-in adaptive timing on identical knots.
 
     geometry_check must check the same reference pose corridor for each candidate.
@@ -629,7 +629,8 @@ def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=Non
     # their original timing policy.
     short_stroke=bool(short_stroke and (minimum_speed is not None or fixed_adaptive_speed))
     try:
-        candidate=retime(points,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk)
+        candidate=retime(points,model,velocity,acceleration,paint_speed=paint_speed,jerk=jerk,
+                         **({"tight_derivatives":True} if tight_derivatives else {}))
         if (actual_tcp_arc or side_window is not None) and candidate is not None and geometry_check is not None:
             geometry_check(candidate)
         return candidate

@@ -117,9 +117,85 @@ def curvature_pose_seed(hits, rotations, distances, reference, desired, tilt_deg
     return p,axis
 
 
+def task_space_surface_guide(hits, rotations, distances, desired, speed, tilt_deg,
+                             stop=lambda:None, *, budget=5.):
+    """Task-space arc allocation on exact standoff spheres.
+
+    The two tangent coordinates per source hit describe nozzle tilt, not a
+    modified hit point. Fit the geometric arc allocation and smooth both
+    TCP and spray-axis derivatives before solving the arm. This is a
+    numerical initializer only; the source geometry and motion validators
+    remain authoritative.
+    """
+    n=len(hits)
+    hits=np.asarray(hits,float); rotations=np.asarray(rotations,float)
+    distances=np.asarray(distances,float); desired=np.asarray(desired,float)
+    if (n<4 or desired.shape!=(n-1,) or np.min(desired)<=1e-8 or
+            not np.isfinite(desired).all() or not np.isfinite(speed) or speed<=0):
+        raise PlanRejected("Invalid task-space guide clock")
+    dt=desired/speed
+    h=.5*(dt[:-1]+dt[1:])
+    # Nonuniform clock differentiation operators. Sparse block products
+    # provide exact derivatives of the nozzle/axis residuals.
+    i=np.arange(n-2)
+    a=1./(dt[:-1]*h); c=1./(dt[1:]*h)
+    D=csr_matrix((np.r_[a,-a-c,c],(np.tile(i,3),np.r_[i,i+1,i+2])),shape=(n-2,n))
+    D3=kron(D,eye(3),format="csr")
+    limit=np.tan(np.radians(max(0.,tilt_deg-.1)))/np.sqrt(2.)
+    zero=np.zeros((n,2))
+    if limit<=1e-8:
+        axis=rotations[:,:,2]
+        return hits-distances[:,None]*axis,axis
+    lo=np.full(n*2,-limit);hi=np.full(n*2,limit)
+    # Keep original start/end tilt (a conservative initializer constraint).
+    lo[:2]=lo[-2:]=-1e-8;hi[:2]=hi[-2:]=1e-8
+    deadline=time.monotonic()+budget
+    cache={}
+    def evaluate(flat):
+        stop()
+        if time.monotonic()>deadline:raise TimeoutError("Task-space guide budget")
+        if 'x' in cache and np.array_equal(flat,cache['x']):return cache['r'],cache['j']
+        u=np.c_[flat.reshape(n,2),np.ones(n)]
+        norm=np.linalg.norm(u,axis=1)
+        local=u/norm[:,None]
+        axis=np.einsum("nij,nj->ni",rotations,local)
+        # d(normalize(u))/du for the two tangent coordinates.
+        jac_local=(np.eye(3)[None,:,:]-local[:,:,None]*local[:,None,:])/norm[:,None,None]
+        ja=rotations@jac_local[:,:,:2]
+        p=hits-distances[:,None]*axis
+        jp=-distances[:,None,None]*ja
+        edge=np.diff(p,axis=0); length=np.linalg.norm(edge,axis=1)
+        if np.min(length)<1e-10:raise PlanRejected("Degenerate task-space guide")
+        directed=edge/length[:,None]
+        jl=-np.einsum('ni,nij->nj',directed,jp[:-1])
+        jr=np.einsum('ni,nij->nj',directed,jp[1:])
+        row=np.repeat(np.arange(n-1),2);col=np.arange(2*(n-1))
+        Jlength=csr_matrix((np.r_[jl.ravel(),jr.ravel()],
+            (np.r_[row,row],np.r_[col,col+2])),shape=(n-1,2*n))
+        Jp=block_diag(list(jp),format='csr')
+        Jaxis=block_diag(list(ja),format='csr')
+        r=np.r_[4000.*(length-desired),1.5*(D@p).ravel(),
+                .08*(D@axis).ravel(),4.*flat]
+        jac=vstack((4000.*Jlength,1.5*(D3@Jp),.08*(D3@Jaxis),4.*eye(2*n)),format='csr')
+        cache.update(x=flat.copy(),r=r,j=jac)
+        return r,jac
+    x=zero.ravel()
+    try:
+        fit=least_squares(lambda z:evaluate(z)[0],x,jac=lambda z:evaluate(z)[1],
+            bounds=(lo,hi),max_nfev=150,ftol=1e-7,gtol=1e-7,xtol=1e-7,x_scale='jac')
+        x=fit.x
+    except TimeoutError:
+        stop()  # Propagate external cancellation; only the guide budget is recoverable.
+        x=cache.get('x',x)
+    u=np.c_[x.reshape(n,2),np.ones(n)]
+    u/=np.linalg.norm(u,axis=1)[:,None]
+    axis=np.einsum("nij,nj->ni",rotations,u)
+    return hits-distances[:,None]*axis,axis
+
+
 def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocity,
                                 acceleration,speed,tilt_deg,roll_limit,stop=lambda:None,
-                                *,budget=18.,interior=True,curvature=False,log=lambda _:None):
+                                *,budget=18.,interior=True,curvature=False,task_space=False,log=lambda _:None):
     """Generate whole-stroke alternatives without the dense 80-row SLSQP cap.
 
     Optimize original hits at source knots and between knots, minimize
@@ -129,6 +205,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     live collisions, and the approach before admitting any candidate.
     """
     reference=np.asarray(reference,float); seed=np.asarray(seed,float)
+    curvature=curvature or task_space
     n=len(targets)
     v,a=np.asarray(velocity,float),np.asarray(acceleration,float)
     if (not 4<=n<=512 or reference.shape!=(n,7) or seed.shape!=(n,7)
@@ -174,7 +251,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     ref_len=float(np.linalg.norm(np.diff(reference[:,:3],axis=0),axis=1).sum())
     if ref_len<=1e-8:return
     if curvature:
-        desired,turns=curvature_clock(hits)
+        desired,turns=curvature_clock(hits,gain=3. if task_space else 2.5)
         desired*=ref_len/desired.sum()
         if np.max(turns)<np.radians(20.):return
         log(f"Curvature-aware surface search: {np.count_nonzero(turns>=np.radians(20.))} sharp turns; fixed cruise {speed*1000:.3f} mm/s")
@@ -191,8 +268,19 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     lo=np.tile(lower+padding,n); hi=np.tile(upper-padding,n)
     x=np.clip(seed.ravel(),lo,hi)
     deadline=time.monotonic()+budget
+    guide_target=None
     if curvature and callable(getattr(model,"solve",None)):
-        guide,axis=curvature_pose_seed(hits,rotation.as_matrix(),dist,reference,desired,tilt_deg)
+        if task_space:
+            try:
+                guide,axis=task_space_surface_guide(hits,rotation.as_matrix(),dist,desired,speed,tilt_deg,
+                                                   stop,budget=min(5.,budget*.15))
+            except (PlanRejected,ValueError,np.linalg.LinAlgError) as exc:
+                log(f"Task-space guide rejected: {exc}")
+                return
+            guide_target=guide.copy()
+            log("Task-space surface guide: exact standoff spheres and curvature clock; pending arm fit")
+        else:
+            guide,axis=curvature_pose_seed(hits,rotation.as_matrix(),dist,reference,desired,tilt_deg)
         # Align the original selected frame with the new proposed spray
         # direction by the shortest rotation; leave roll to redundant IK.
         base=selected[:,:,2]
@@ -207,6 +295,8 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             stop()
             if time.monotonic()>=until:break
             result=model.solve(guide[i],guide_rotation[i],fitted[i])
+            if task_space and result is None and i:
+                result=model.solve(guide[i],guide_rotation[i],fitted[i-1])
             if result is not None:
                 fitted[i]=result[0];count+=1
         if count==n:
@@ -282,10 +372,14 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             # Retain a smooth low-demand branch with headroom for the exact
             # spline and ramps. Saturation is never permitted by the validator.
             vn=vv/v; an=aa/a
+            # Feasibility restoration: unlike the original headroom-biased
+            # objective, only penalize approaching the true limit heavily.
+            # The independent exact polynomial checks are not relaxed.
+            threshold=.70 if task_space else .35
             def penalty(z,soft,gain):
-                return soft*z+gain*np.sign(z)*np.maximum(np.abs(z)-.35,0.)
+                return soft*z+gain*np.sign(z)*np.maximum(np.abs(z)-threshold,0.)
             def grad(z,soft,gain,limit):
-                return ((soft+gain*(np.abs(z)>.35))/limit).ravel()[:,None]
+                return ((soft+gain*(np.abs(z)>threshold))/limit).ravel()[:,None]
             Jv=Jv.multiply(grad(vn,.15,20.,v))
             Ja=Ja.multiply(grad(an,.5,120.,a))
             # Prefer the already approved direction and seed, without fixing
@@ -303,11 +397,18 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             rr=np.r_[geom,penalty(vn,.15,20.).ravel(),penalty(an,.5,120.).ravel(),
                      orient.ravel(),length_err,.02*(flat-seed.ravel())]
             jac=vstack((geom_j,Jv,Ja,orient_j,csr_matrix(gl.ravel()[None,:]*100.),reg),format='csr')
+            if task_space and guide_target is not None:
+                # Keep the new Cartesian allocation present while fitting
+                # redundant joints, rather than immediately collapsing back
+                # to the original sharp polyline.
+                g=1500. if trial==0 else 500.
+                rr=np.r_[rr,((p0-guide_target)*g).ravel()]
+                jac=vstack((jac,block_diag(list(jp0*g),format='csr')),format='csr')
             if curvature:
                 # Redistribute geometric TCP arc length, not painting speed.
                 # Every original hit stays in the optimization and the sum
                 # is constrained separately to retain the original slot.
-                k=12000. if trial==0 else 6000.
+                k=(16000. if trial==0 else 10000.) if task_space else (12000. if trial==0 else 6000.)
                 edge_rows=np.repeat(np.arange(n-1),7)
                 col_l=np.arange((n-1)*7)
                 jl=-np.einsum('ni,nij->nj',direction,jp0[:-1])
