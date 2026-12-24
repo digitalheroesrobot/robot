@@ -40,5 +40,12 @@ class AdminPasswordDialog(QDialog):
         layout.addLayout(buttons)
         self.password.setFocus()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent is not None:
+            center = parent.mapToGlobal(parent.rect().center())
+            self.move(center - self.rect().center())
+
     def value(self):
         return self.password.text()
