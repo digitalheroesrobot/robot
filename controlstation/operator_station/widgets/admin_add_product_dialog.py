@@ -21,6 +21,9 @@ class AdminAddProductDialog(QDialog):
         self.pose_data = None
         self.path_value = None
         self._camera_host = None
+        self._camera_original_height = (
+            self.megapose_widget.height() if self.megapose_widget is not None else None
+        )
 
         root = QVBoxLayout(self)
         body = QHBoxLayout()
@@ -72,6 +75,8 @@ class AdminAddProductDialog(QDialog):
                 self._camera_host.layout() if self._camera_host is not None else None
             )
             self.megapose_widget.setParent(self.camera_host)
+            self.megapose_widget.setMinimumHeight(360)
+            self.megapose_widget.setMaximumHeight(16777215)
             self.camera_layout.addWidget(self.megapose_widget)
             self.megapose_widget.show()
             self.megapose_widget.pose_updated.connect(self._on_pose)
@@ -168,4 +173,6 @@ class AdminAddProductDialog(QDialog):
                 self._camera_layout.insertWidget(0, self.megapose_widget, 1)
             else:
                 self.megapose_widget.setParent(self._camera_host)
+            if self._camera_original_height:
+                self.megapose_widget.setFixedHeight(self._camera_original_height)
         super().done(result)
