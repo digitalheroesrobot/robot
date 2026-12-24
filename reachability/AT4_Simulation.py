@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 import sys
 import threading
+import time
 import numpy as np
 
 from AT3_Scene import FRAME, JOINTS
-from AT4_Scene import MovingScene, AnalysisBudget
+from AT4_Scene import MovingScene, AnalysisBudget, scoped_at4_scene_class
 from Axial_IK import AxialIK
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Plan import model_signature
@@ -125,9 +126,7 @@ def _run(directory,log,progress):
         else:
             from Robot3_Analysis import BASE as frame
             from Robot3_ATX_Scene import Robot3Scene as ScopedScene
-        class ScopedAT4Scene(ScopedScene):
-            call=MovingScene.call
-        scene_type=ScopedAT4Scene
+        scene_type=scoped_at4_scene_class(ScopedScene)
     joints=LEFT_JOINTS
     if robot in ("robot2","robot3") and any(g["validated_job"]["plan"].get("frame")!=frame or
             g["validated_job"]["plan"].get("joint_names")!=list(joints) for g in groups):
@@ -178,24 +177,39 @@ def _run(directory,log,progress):
             velocity=finite_limits(limits[0]),acceleration=finite_limits(limits[1]),
             jerk=finite_limits(limits[2]),live_acceleration=finite_limits(live_acceleration)),
             allow_nan=False),encoding="utf-8")
+        collision_timing={"place":0.,"validity":0.,"verify":0.,"samples":0}
         def collision_at_x(x,q):
             stop()
             target=session.base.copy()
             target[:3,3]+=np.asarray(settings["axis"])*(x-settings["current_x"])
             progress.detail(f"placing/verifying product at X={x:.6f}m")
+            begin=time.monotonic()
             session.place(target)
+            collision_timing["place"]+=time.monotonic()-begin
             check=GetStateValidity.Request()
             check.group_name=GROUP_NAME
             check.robot_state=set_left_positions(session.original.robot_state,q.tolist())
             progress.detail(f"waiting for /check_state_validity at X={x:.6f}m")
+            begin=time.monotonic()
             valid=session.call(validity,check).valid
+            collision_timing["validity"]+=time.monotonic()-begin
             progress.detail(f"re-verifying planning scene at X={x:.6f}m")
+            begin=time.monotonic()
             session.verify()
+            collision_timing["verify"]+=time.monotonic()-begin
+            collision_timing["samples"]+=1
             return valid
         log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; approved painting max={settings['paint_speed']*1000:.3f} mm/s")
         with progress.stage("Preparing ATX/AT2 source geometry"):
             prepared=prepare(groups,model,limits,settings,stop,log)
+        started=time.monotonic()
         phases,selected=schedule_paint_only(prepared,model,limits,settings,collision_at_x,stop,log,progress=progress,collision_budget=budget.reserve_collision_samples,search_budget=budget.reserve_moving_side_search)
+        collision_seconds=sum(collision_timing[k] for k in ("place","validity","verify"))
+        log(f"[AT4 PERFORMANCE] completed {collision_timing['samples']} collision samples; "
+            f"scene placement + precheck={collision_timing['place']:.2f}s; "
+            f"MoveIt state validity={collision_timing['validity']:.2f}s; "
+            f"postcheck={collision_timing['verify']:.2f}s; "
+            f"numerical planning + other={max(0.,time.monotonic()-started-collision_seconds):.2f}s")
         settings=selected
         stop()
         with progress.stage("Final live model and limits verification"):

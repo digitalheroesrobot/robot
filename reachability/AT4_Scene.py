@@ -243,3 +243,71 @@ class MovingScene(Session):
                     self.target=self.previous_target
         return super().restore()
 
+
+
+def _read_live_descriptions(session,names):
+    """Read every model fresh; only independent ROS requests are overlapped.
+
+    Startup created and fully verified these clients and model strings. Never
+    reuse a service response between checks or modify any ROS parameter.
+    """
+    import rclpy
+    from rcl_interfaces.srv import GetParameters
+    from rcl_interfaces.msg import ParameterType
+    calls=[]
+    for name in names:
+        client=session.model_clients[name]
+        if not client.wait_for_service(timeout_sec=min(6.,session.budget.remaining())):
+            session.budget.check()
+            raise RuntimeError(f"Service unavailable: {client.srv_name}")
+        req=GetParameters.Request()
+        req.names=["robot_description"]
+        calls.append((client,client.call_async(req)))
+    models=[]
+    for client,future in calls:
+        rclpy.spin_until_future_complete(session.node,future,timeout_sec=min(15.,session.budget.remaining()))
+        session.budget.check()
+        response=future.result() if future.done() else None
+        if response is None:
+            raise RuntimeError(f"Service timeout: {client.srv_name}")
+        values=response.values
+        if len(values)!=1 or values[0].type!=ParameterType.PARAMETER_STRING:
+            raise RuntimeError(f"AT4 cannot verify live robot_description: {client.srv_name}")
+        models.append(values[0].string_value)
+    return models
+
+
+def scoped_at4_scene_class(scoped):
+    """AT4-only fast adapter for the existing dedicated Robot 2/3 scene.
+
+    Retain exact graph scans before and after each model verification,
+    full live scene reads, every mesh/pose comparison, all collision samples,
+    and the same restoration transaction. ATX/AT2/AT3 keep their own class.
+    """
+    class ScopedAT4Scene(scoped):
+        call=MovingScene.call
+
+        # The original fingerprint serializes the complete product only to
+        # discard its digest. The same AT4 Robot 1 helper retains every
+        # unrelated scene component and product metadata; the existing
+        # check_product independently checks every vertex/triangle and pose
+        # from each of the same fresh scene reads.
+        fingerprint=staticmethod(background_fingerprint)
+
+        def verify_fake(self):
+            if self.runtime_mode is None:
+                # Original full XML, model identity, frames and topology
+                # verification before any scene mutation or fast path.
+                return super().verify_fake()
+            if self.runtime_mode!="hardware_free" or self.discover_graph_mode()!="hardware_free":
+                raise RuntimeError(f"Dedicated {self.robot_name} hardware-free runtime unavailable")
+            # Exact string equality with the fully parsed startup URDFs
+            # proves the same model and identity frames. A changed string
+            # is rejected even if it would still describe a valid robot.
+            models=_read_live_descriptions(self,("move_group",*self.publishers))
+            if models!=self.offline_models:
+                raise RuntimeError(f"{self.robot_name} model changed during AT4")
+            if self.discover_graph_mode(allow_missing=False)!="hardware_free":
+                raise RuntimeError(f"{self.robot_name} graph changed during AT4")
+
+    return ScopedAT4Scene
