@@ -234,8 +234,8 @@ class AlarmHistoryDialog(QDialog):
         self.setWindowTitle("ALARM HISTORY")
         self.resize(1280, 760)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(22, 20, 22, 20)
+        layout.setSpacing(16)
 
         title = QLabel("ALARM HISTORY")
         title.setObjectName("AnalysisDialogTitle")
@@ -399,8 +399,6 @@ class RobotStatusCard(QFrame):
 
         body.addWidget(joint_panel, 1)
         layout.addLayout(body, 1)
-
-
 
 
 class AnalysisDashboard(QWidget):
