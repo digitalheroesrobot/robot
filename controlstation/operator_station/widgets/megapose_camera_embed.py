@@ -39,6 +39,10 @@ class MegaPoseCameraWidget(QWidget):
         self._mtime = 0
         self._pose = None
         self._pose_alert_active = False
+        self._pose_alert_visible = False
+        self._pose_alert_blink = QTimer(self)
+        self._pose_alert_blink.setInterval(100)
+        self._pose_alert_blink.timeout.connect(self._toggle_pose_alert_visibility)
         self._pose_mtime = 0
         self._last_pose_terminal_time = 0.0
         self._announced = False
@@ -434,6 +438,20 @@ class MegaPoseCameraWidget(QWidget):
         if self._pose_alert_active == active:
             return
         self._pose_alert_active = active
+        if active:
+            self._pose_alert_visible = True
+            self._pose_alert_blink.start()
+        else:
+            self._pose_alert_blink.stop()
+            self._pose_alert_visible = False
+        self.update()
+
+    def _toggle_pose_alert_visibility(self):
+        if not self._pose_alert_active:
+            self._pose_alert_blink.stop()
+            self._pose_alert_visible = False
+            return
+        self._pose_alert_visible = not self._pose_alert_visible
         self.update()
 
     def paintEvent(self, event):
@@ -473,7 +491,7 @@ class MegaPoseCameraWidget(QWidget):
             if self._drag_start is not None and self._drag_end is not None:
                 painter.setPen(QPen(Qt.GlobalColor.green, 2))
                 painter.drawRect(QRect(self._drag_start, self._drag_end).normalized())
-        if self._pose_alert_active:
+        if self._pose_alert_active and self._pose_alert_visible:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor("#B00020"), 5))
             painter.drawRect(self.rect().adjusted(2, 2, -3, -3))
