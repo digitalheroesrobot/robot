@@ -57,7 +57,7 @@ def chord_dynamics(q, xyz, jp, speed):
 
 def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocity,
                                 acceleration,speed,tilt_deg,roll_limit,stop=lambda:None,
-                                *,budget=18.,log=lambda _:None):
+                                *,budget=18.,interior=True,log=lambda _:None):
     """Generate whole-stroke alternatives without the dense 80-row SLSQP cap.
 
     Optimize original hits at source knots and between knots, minimize
@@ -101,7 +101,17 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     ref_axis=selected[:,:,2]
     ref_len=float(np.linalg.norm(np.diff(reference[:,:3],axis=0),axis=1).sum())
     if ref_len<=1e-8:return
-    lo=np.tile(model.lower,n); hi=np.tile(model.upper,n)
+    lower=np.asarray(model.lower,float); upper=np.asarray(model.upper,float)
+    # A knot exactly on a limit can be legal, but even very small cubic
+    # excursions then fail. Move the *search* away from active limits,
+    # not the authoritative limits or the accepted source geometry.
+    margin=np.minimum(.01,.005*(upper-lower))
+    active=np.min(np.minimum(seed-lower,upper-seed),axis=0)<2.*margin
+    padding=margin*active if interior else np.zeros(7)
+    if np.any(padding):
+        log("Sparse surface search: interior clearance on joints "+
+            ", ".join(str(i+1) for i in np.flatnonzero(active)))
+    lo=np.tile(lower+padding,n); hi=np.tile(upper-padding,n)
     x=np.clip(seed.ravel(),lo,hi)
     deadline=time.monotonic()+budget
     backend=get_backend()

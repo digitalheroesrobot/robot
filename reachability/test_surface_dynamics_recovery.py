@@ -73,6 +73,26 @@ class SurfaceDynamicsTests(unittest.TestCase):
             np.testing.assert_allclose(p3[:,:3],poses[:,:3],atol=.0001)
             np.testing.assert_allclose(d3,.05)
 
+    def test_joint_limit_clearance_is_only_a_search_constraint(self):
+        targets,poses,constraints,q=source(12)
+        m=Model()
+        q[:,5]=m.upper[5]
+        v=np.full(7,5.);a=np.full(7,10.)
+        messages=[]
+        cand=surface_dynamics_candidates(m,targets,poses,q,constraints,v,a,.0936,
+                                         45.,180.,budget=6.,log=messages.append)
+        recovered,p,d=next(cand)
+        self.assertTrue(any("clearance on joints 6" in msg for msg in messages))
+        self.assertLessEqual(np.max(recovered[:,5]),m.upper[5]-.01+1e-9)
+        self.assertEqual(m.upper[5],2.)
+        np.testing.assert_allclose(p[:,:3],poses[:,:3],atol=1e-5)
+        np.testing.assert_allclose(d,.05)
+        # Exact-limit solutions are still possible if the interior search
+        # would exclude a physically necessary configuration.
+        q2,_,_=next(surface_dynamics_candidates(m,targets,poses,q,constraints,
+            v,a,.0936,45.,180.,budget=6.,interior=False))
+        np.testing.assert_allclose(q2[:,5],m.upper[5],atol=1e-6)
+
     def test_exterior_exact_arc_all_real_robot_joint_names(self):
         node=NS(alternative_constraints={1:object(),2:object()})
         for prefix in ['openarmx','openarmx_robot2','openarmx_robot3']:

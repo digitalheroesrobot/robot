@@ -813,9 +813,31 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             log(f"Sparse surface recovery: {len(targets)} original rows at {speed*1000:.3f} mm/s")
             source_length=float(np.linalg.norm(np.diff(
                 np.asarray([[t.x,t.y,t.z] for t in targets],float),axis=0),axis=1).sum())
-            for q,poses,distance in surface_dynamics_candidates(model,targets,reference,seeds,
-                    constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
-                    node.check_stop,budget=18.,log=log):
+            def sparse_hypotheses():
+                branches=[seeds]
+                if alternate_seed is not None and np.max(np.abs(alternate_seed-seeds))>=1e-5:
+                    branches.append(alternate_seed)
+                # Prefer the branch with more interior room. Preserve the
+                # existing selected route as a second hypothesis, not a hard
+                # dependency on whichever IK branch happened to be recorded.
+                def clearance(q):
+                    return float(np.min(np.minimum(q-model.lower,model.upper-q)))
+                branches.sort(key=clearance,reverse=True)
+                for i,seed in enumerate(branches):
+                    log(f"Sparse surface branch {i+1}/{len(branches)}")
+                    yield from surface_dynamics_candidates(model,targets,reference,seed,
+                        constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+                        node.check_stop,budget=18.,log=log)
+                # An exact boundary knot may be necessary for a valid pose;
+                # don't make the interior heuristic a new acceptance gate.
+                for seed in branches:
+                    if clearance(seed)<.02:
+                        log("Sparse surface recovery: retry without interior search padding")
+                        yield from surface_dynamics_candidates(model,targets,reference,seed,
+                            constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+                            node.check_stop,budget=9.,interior=False,log=log)
+                        break
+            for q,poses,distance in sparse_hypotheses():
                 try:
                     selected_length=float(np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1).sum())
                     # Match AT4's existing fixed-window length/speed tolerance.
