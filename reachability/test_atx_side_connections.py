@@ -63,17 +63,26 @@ class CrossFaceTests(unittest.TestCase):
     def test_unselected_gap_does_not_become_spray_on_bridge(self):
         c,context=self.fixture(excluded=True)
         result=select_sampled_groups(c,side_context=context)
+        self.assertFalse(result["groups"])
+        self.assertTrue(result["failed_groups"])
         for route in result["groups"]:
             for part in route["side_partials"]:
                 self.assertFalse({1,2}&set(part["pose_ids"]) and {3,4}&set(part["pose_ids"]))
 
-    def test_unknown_station_breaks_cross_face_availability(self):
+    def test_sequential_availability_is_checked_at_each_anchor_arrival(self):
         c,context=self.fixture()
         for st in c["stations"]:
             st["solutions"]=[dict(pose_index=j) for j in (range(2) if st["index"]<6 else (2,3))]
         route=select_sampled_groups(c,side_context=context)["groups"][0]
-        for part in route["side_partials"]:
-            self.assertFalse({1,2}&set(part["pose_ids"]) and {3,4}&set(part["pose_ids"]))
+        self.assertEqual(len(route["side_partials"]),1)
+        part=route["side_partials"][0]
+        self.assertEqual(part["pose_ids"],[1,2,3,4])
+        self.assertFalse(part["stationary_start_checked"])
+        from core.atx_side_continuous import verify_chain
+        verify_chain(part,part["connected_points"],.03)
+        for w in part["continuous_anchor_windows"]:
+            if w["pose_id"]<=2:self.assertLessEqual(w["bracket_x_m"][1],c["world_x_m"][5])
+            else:self.assertGreaterEqual(w["bracket_x_m"][0],c["world_x_m"][6])
 
 
 if __name__=="__main__":unittest.main()

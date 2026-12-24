@@ -13,17 +13,17 @@ from core.atx_side_continuous import (
 from core.atx_side_surface import vertical_slice_ok, vertical_segment_prefix
 
 
-def _brackets(ids, grid, passed, lo, hi):
+def _brackets(ids, grid, passed, lo, hi, *, single=False):
     indices=set(ids)
     mask=np.asarray([indices<=passed.get(i,set()) for i in range(lo,hi+1)],bool)
     edges=np.flatnonzero(np.diff(np.r_[False,mask,False]))
-    return [(float(grid[lo+a]),float(grid[lo+b-1])) for a,b in zip(edges[::2],edges[1::2]) if b-a>=2]
+    return [(float(grid[lo+a]),float(grid[lo+b-1])) for a,b in zip(edges[::2],edges[1::2]) if b-a>=(1 if single else 2)]
 
 
 def full_vertical_parts(tracks, poses, grid, passed, lo, hi, rotation, stop):
     """Maximal adjacent vertical runs, not constrained by old transfer slots."""
     parts=[]
-    at_start=passed.get(lo,set())
+    available=set().union(*(passed.get(i,set()) for i in range(lo,hi+1)))
     for si,items,xyz,arc in tracks:
         stop()
         if si<0:continue
@@ -32,14 +32,13 @@ def full_vertical_parts(tracks, poses, grid, passed, lo, hi, rotation, stop):
         while a<len(items)-1:
             stop()
             idx,p=items[a]
-            if idx not in at_start:
+            if idx not in available:
                 a+=1;continue
             b=a
             j0=p["standard_point_index"]
             for k in range(a+1,len(items)):
                 idx2,p2=items[k]
-                if idx2 not in at_start or not vertical_slice_ok(prefix,j0,p2["standard_point_index"]):break
-                if not _brackets([i for i,_ in items[a:k+1]],grid,passed,lo,hi):break
+                if idx2 not in available or not vertical_slice_ok(prefix,j0,p2["standard_point_index"]):break
                 b=k
             if b==a:
                 a+=1;continue
@@ -97,6 +96,27 @@ def _orders(points, product, distance, stop, width=10):
                                      bridge_sum+gap,mn,mx,arr[-1]))
             beam=sorted(children,key=lambda p:(p[0],p[1],p[2]))[:width]
         for p in beam:add(p[2])
+    # Some vertically offset or uneven adjoining faces require the same
+    # direction twice to make a smooth turn. Explore both directions instead
+    # of imposing alternation as a hard rejection.
+    beam=[(0.,0.,(),0.,0.,float("inf"),-float("inf"),None)]
+    for j in range(n):
+        stop();children=[]
+        for _,_,path,elapsed,bridge_sum,low,high,last in beam:
+            used={i for i,_ in path}
+            for i,row in enumerate(world):
+                if i in used:continue
+                for rev in (False,True):
+                    arr=row[::-1] if rev else row
+                    gap=0. if last is None else float(np.linalg.norm(arr[0]-last))
+                    now=elapsed+gap;arc=arcs[i]
+                    if rev:arc=arc[-1]-arc[::-1]
+                    projection=arr[:,0]+distance*(now+arc)/total
+                    mn=min(low,float(projection.min()));mx=max(high,float(projection.max()))
+                    children.append((mx-mn,bridge_sum+gap,path+((i,rev),),now+lengths[i],
+                                     bridge_sum+gap,mn,mx,arr[-1]))
+        beam=sorted(children,key=lambda p:(p[0],p[1],p[2]))[:width]
+    for p in beam:add(p[2])
     return out
 
 
@@ -126,9 +146,10 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
         if not parts or len(parts)>32:continue
         ids={k for p in parts for k in p["pose_ids"]}
         if not required_ids<=ids:continue
-        # Stationary AT2 still needs to preflight the whole path at selected X.
-        # Do not claim a known failed/missing start pose is stationary reachable.
-        if not {pose_index[k] for k in ids}<=passed.get(lo,set()):continue
+        # A moving route can reach an anchor after the selected start.
+        # Stationary AT2 must independently solve ALL poses before export;
+        # distinguish an unchecked stationary start from moving arrival data.
+        stationary_checked={pose_index[k] for k in ids}<=passed.get(lo,set())
         points=[part_points(p,guides,by_id) for p in parts]
         if any(not p for p in points):continue
         if not required<={point_key(p) for row in points for p in row}:continue
@@ -137,8 +158,8 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
         if signature in tested:continue
         tested.add(signature)
         if not all(check_points(p,search,stop) for p in points):continue
-        brackets=[_brackets([pose_index[k] for k in part["pose_ids"]],grid,passed,lo,hi) for part in parts]
-        if any(not b for b in brackets):continue
+        brackets={k:_brackets([pose_index[k]],grid,passed,lo,hi,single=True) for k in ids}
+        if any(not b for b in brackets.values()):continue
         turns={}
         for order in _orders(points,product,distance,stop):
             stop()
@@ -163,11 +184,14 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                 if length<=1e-8 or speed>maximum+1e-7 or np.any(np.diff(arc)<=1e-8):continue
                 actual=start+conveyor*arc/speed
                 checked=[]
-                for i,a,b in spans:
-                    bracket=next((br for br in brackets[i] if br[0]-1e-9<=actual[a]<actual[b]<=br[1]+1e-9),None)
-                    if bracket is None:break
-                    checked.append(dict(indices=[a,b],bracket_x_m=list(bracket)))
-                else:
+                valid=True
+                for i,point in enumerate(chain):
+                    for k in point.get("atx_pose_ids",[]):
+                        bracket=next((br for br in brackets[k] if br[0]-1e-9<=actual[i]<=br[1]+1e-9),None)
+                        if bracket is None:valid=False;break
+                        checked.append(dict(index=i,pose_id=k,bracket_x_m=list(bracket)))
+                    if not valid:break
+                if valid:
                     anchors=[k for p in chain for k in p.get("atx_pose_ids",[])]
                     if set(anchors)!=ids:continue
                     # Actual moving TCP envelope, NOT a virtual translation of
@@ -180,7 +204,8 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                     candidate=dict(pose_ids=anchors,connected_points=chain,standard_stroke_index=-1,
                         reverse=False,start_x_m=start,end_x_m=end,checked_bracket_x_m=[start,end],
                         length_mm=length,speed_mm_s=speed,window_s=duration,painting_time_s=duration,
-                        reserved_until_x_m=end,continuous_subpaths=checked,
+                        reserved_until_x_m=end,continuous_anchor_windows=checked,
+                        stationary_start_checked=stationary_checked,
                         connected_stroke_count=len(parts),baseline_first=True)
                     verify_chain(candidate,chain,conveyor)
                     best=(quality,candidate)

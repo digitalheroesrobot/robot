@@ -351,7 +351,11 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             reserved=[(r["start_x_m"],r["end_x_m"]) for r in ready],stop=stop,connection_context=side_context)
         ready.extend(side_ready);failed.extend(side_failed)
     geometry=catalogue.get("_standard_geometry")
-    for route in ready:
+    # Unresolved continuous-only side groups still need their local guides
+    # for display, but must never be materialized as separate motion jobs.
+    previews=[r["preview_route"] for r in failed
+              if r.get("preview_route",{}).get("side_partials")]
+    for route in [*ready,*previews]:
         if catalogue.get("manual_controls") is True:route["manual_controls"]=True
         if catalogue.get("status")=="ATX_HOLE_IK_PROVISIONAL":route["collision_validation"]="DEFERRED_TO_AT2"
         if geometry is not None:
@@ -366,6 +370,8 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
 
 def sparse_group_records(route,factor,actor,reference_speed,signature):
     """Register just the independently passed sparse controls, not a dense guide."""
+    if route.get("preview_only"):
+        raise ValueError("ATX group is preview-only; no checked continuous route is available.")
     from core.standard_waypoints import route_records
     from core.confirmed_world_x import confirm_strokes
     points=[]
@@ -650,6 +656,10 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # endpoint passes, not a new geometric reachability claim.
         side_parts=route.get("side_partials")
         if side_parts:
+            if route.get("continuous_only") and (route.get("preview_only") or len(side_parts)!=1 or
+                    not math.isclose(side_parts[0]["start_x_m"],route["start_x_m"],abs_tol=1e-9,rel_tol=0) or
+                    not math.isclose(side_parts[0]["end_x_m"],route["end_x_m"],abs_tol=1e-9,rel_tol=0)):
+                raise ValueError("Side-surface group requires one full-window spray-on run; optimize again.")
             if route.get("explicit_window") and not math.isclose(side_parts[0]["start_x_m"],route["start_x_m"],abs_tol=1e-9,rel_tol=0):
                 raise ValueError("First side stroke must start at the selected X; reoptimize.")
             # Separate vertical strokes are already scheduled, not one
@@ -680,7 +690,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                             raise ValueError(f"Group {gid}: cross-face spray geometry no longer valid.")
                     if seen!=part["pose_ids"] or any(cross_search.segment(a,b) is None for a,b in zip(points,points[1:])):
                         raise ValueError(f"Group {gid}: cross-face connection changed or blocked.")
-                    if part.get("continuous_subpaths"):
+                    if part.get("continuous_subpaths") or part.get("continuous_anchor_windows"):
                         from core.atx_side_continuous import verify_chain
                         verify_chain(part,points,conveyor)
                     strokes.append(dict(points=points,surface=points[0]["surface_id"],internal=False))
@@ -817,7 +827,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                              _atx_side_area_start_x_m=float(route["start_x_m"]),
                              _atx_side_area_end_x_m=float(route["end_x_m"]),
                              _atx_side_baseline_status=route.get("baseline_first_status","NO_CAD_CONTEXT"))
-                    if part.get("continuous_subpaths"):
+                    if part.get("continuous_subpaths") or part.get("continuous_anchor_windows"):
                         r["_atx_side_continuous"]=True
                     if part.get("baseline_first"):
                         r["_atx_side_baseline_first"]=True
@@ -830,7 +840,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                                      _atx_side_area_start_x_m=float(route["start_x_m"]),
                                      _atx_side_area_end_x_m=float(route["end_x_m"]),
                                      _atx_side_baseline_status=route.get("baseline_first_status","NO_CAD_CONTEXT"))
-                        if part.get("continuous_subpaths"):
+                        if part.get("continuous_subpaths") or part.get("continuous_anchor_windows"):
                             guide["_atx_side_continuous"]=True
                         if part.get("baseline_first"):
                             guide["_atx_side_baseline_first"]=True

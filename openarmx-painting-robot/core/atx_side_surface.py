@@ -595,6 +595,18 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                             or joined[0]["speed_mm_s"]<partials[0]["speed_mm_s"]-1e-7):
                         partials,used_edges,baseline=joined,edges,metrics
                         previous_ids=ids
+        # The explicit CAD optimiser is now continuous-only. A disconnected
+        # trial remains visible for diagnosis, never becomes separate jobs.
+        # A legacy fallback is acceptable ONLY if it really is one complete
+        # full-window run with the original selected anchor coverage.
+        continuous_only=connection_context is not None
+        if continuous_only and len(partials)==1:
+            part=partials[0]
+            if (abs(part["start_x_m"]-grid[lo])<=1e-9 and abs(part["end_x_m"]-grid[hi])<=1e-9
+                    and previous_ids<=set(part["pose_ids"])):
+                baseline_first_status="FULL_WINDOW_SINGLE_RUN"
+                part["baseline_first"]=True
+        continuous_ready=(not continuous_only or baseline_first_status=="FULL_WINDOW_SINGLE_RUN")
         # Store the exact common clock, including idle gaps. It is not a
         # fabricated inter-stroke robot transfer. Preserve the selected origin.
         cursor=float(grid[lo])
@@ -604,7 +616,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                         end_time_s=(end-grid[lo])/conveyor,
                         spray_off_gap_before_s=max(0.,(start-cursor)/conveyor))
             cursor=end
-        for part in partials:
+        for part in partials if continuous_ready else []:
             occupied |= ((grid[:-1]<part["reserved_until_x_m"]-1e-10)
                          &(grid[1:]>part["start_x_m"]+1e-10))
         if not partials:
@@ -625,7 +637,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             available_time_s=available_s, requested_guide_length_mm=target_length,
             spray_off_time_s=max(0.,available_s-sum(p["painting_time_s"] for p in partials)),
             continuous_connection_count=sum(p.get("connected_stroke_count",1)-1 for p in partials),
-            baseline_first_status=baseline_first_status,
+            baseline_first_status=baseline_first_status,continuous_only=continuous_only,
             side_baseline=dict(baseline,corridor_mm=min(500.,max(corridor_mm,baseline["span_mm"]/2.+1.)),target_corridor_mm=corridor_mm,
                 max_vertical_angle_deg=MAX_VERTICAL_ANGLE_DEG,search_limited=limited,
                 original_span_mm=original_baseline["span_mm"] if original_baseline else None),
@@ -640,6 +652,12 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             uncovered_surface_ids=sorted(set(patches)-{p["surface_id"] for p in selected}),
             surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p and a["pose_id"] in chosen for a in source),
                 total=sum(a["surface_id"]==p for a in source)) for p in patches]))
+        if not continuous_ready:
+            preview=ready.pop()
+            preview.update(preview_only=True,baseline_first_status="CONTINUOUS_ROUTE_UNRESOLVED")
+            failed.append(dict(group=gid,
+                reason="No single CAD-checked spray-on route fits the complete selected conveyor window. All separate stroke trials are preview-only; change X area or geometry and retry.",
+                preview_route=preview))
     return ready,failed
 
 

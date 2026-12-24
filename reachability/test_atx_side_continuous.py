@@ -56,12 +56,16 @@ class ContinuousTests(unittest.TestCase):
         self.cat["reach_bound_counts"]=[9]*len(self.cat["stations"])
         self.context=(*self.f.mesh,self.f.profile,5.,45.)
 
-    def run_select(self,robot,search):
+    def run_select(self,robot,search,*,expect_success=True):
         cat=copy.deepcopy(self.cat);cat["robot_name"]=robot
         with patch("core.atx_group_connection.ConnectionSearch",return_value=search):
             result=select_sampled_groups(cat,selected_windows={1:(0,18)},side_context=self.context)
-        self.assertEqual(result["failed_groups"],[])
-        return result["groups"][0]
+        if expect_success:
+            self.assertEqual(result["failed_groups"],[])
+            return result["groups"][0]
+        self.assertEqual(result["groups"],[])
+        self.assertEqual(len(result["failed_groups"]),1)
+        return result["failed_groups"][0]["preview_route"]
 
     def test_both_robots_keep_all_anchors_and_dense_points_and_use_exact_time(self):
         for name in ("robot1","robot3"):
@@ -97,11 +101,19 @@ class ContinuousTests(unittest.TestCase):
                 self.assertAlmostEqual(dense[0]["_atx_target_speed_mm_s"],length/route["available_time_s"])
                 self.assertEqual(dense[0][FIELD],route["start_x_m"])
 
-    def test_disconnected_face_keeps_gap_and_anchors(self):
-        route=self.run_select("robot1",PlaneSearch(blocked=True))
+    def test_disconnected_face_keeps_anchors_in_preview_not_separate_jobs(self):
+        route=self.run_select("robot1",PlaneSearch(blocked=True),expect_success=False)
         self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
         self.assertGreaterEqual(len(route["side_partials"]),2)
-        self.assertEqual(route["baseline_first_status"],"DISCONNECTED_FALLBACK")
+        self.assertEqual(route["baseline_first_status"],"CONTINUOUS_ROUTE_UNRESOLVED")
+        self.assertTrue(route["preview_only"])
+        self.assertTrue(route["_standard_strokes"])
+        from core.atx_side_surface import side_part_points
+        for part in route["side_partials"]:
+            self.assertTrue(side_part_points(part,route["_standard_strokes"],
+                {p["pose_id"]:p for p in route["poses"]})[0])
+        with self.assertRaisesRegex(ValueError,"preview-only"):
+            sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.context))
         self.assertGreater(route["spray_off_time_s"],0.)
         for a,b in zip(route["side_partials"],route["side_partials"][1:]):
             self.assertLess(a["end_x_m"],b["start_x_m"])
@@ -111,8 +123,40 @@ class ContinuousTests(unittest.TestCase):
         self.cat=old.cat
         route=self.run_select("robot3",PlaneSearch())
         self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
-        self.assertEqual(len(route["side_partials"]),3)
-        self.assertEqual(route["continuous_connection_count"],0)
+        self.assertEqual(len(route["side_partials"]),1)
+        self.assertEqual(route["continuous_connection_count"],2)
+        p=route["side_partials"][0]
+        self.assertFalse(p["stationary_start_checked"])
+        self.assertAlmostEqual(route["spray_off_time_s"],0.)
+        self.assertEqual(len(p["continuous_anchor_windows"]),9)
+        verify_chain(p,p["connected_points"],.03)
+        invalid=copy.deepcopy(p)
+        invalid["continuous_anchor_windows"][0]["bracket_x_m"]=[.6,.68]
+        with self.assertRaisesRegex(ValueError,"arrival window"):
+            verify_chain(invalid,invalid["connected_points"],.03)
+        invalid=copy.deepcopy(p)
+        invalid["continuous_anchor_windows"].pop()
+        with self.assertRaisesRegex(ValueError,"Incomplete continuous side anchor timing"):
+            verify_chain(invalid,invalid["connected_points"],.03)
+
+    def test_surface_detour_is_smoothed_and_rechecked(self):
+        from core.atx_side_continuous import rounded_connector
+        class DetourSearch(PlaneSearch):
+            def witness(self,p,q):
+                if 25<p[0]<45 and p[2]<82:return None
+                return super().witness(p,q)
+            def connect(self,a,b):
+                q=a["quat_xyzw"]
+                return [self.witness([x,-50.,z],q) for x,z in
+                        [(10,70),(13,84),(24,92),(35,94),(46,92),(57,84),(60,70)]]
+        search=DetourSearch()
+        q=self.cat["poses"][0]["quat_xyzw"]
+        left=[search.witness([10,-50.,z],q) for z in (30,50)]
+        right=[search.witness([60,-50.,z],q) for z in (50,30)]
+        points=rounded_connector(left,right,search,lambda:None)
+        self.assertIsNotNone(points)
+        self.assertTrue(all(search.witness(p["nozzle_mm"],p["quat_xyzw"]) is not None for p in points))
+        self.assertGreater(max(p["nozzle_mm"][2] for p in points),82.)
 
     def test_three_second_area_uses_full_window_without_transfers(self):
         self.cat["world_x_m"]=np.linspace(.960,1.050,19).tolist()

@@ -103,6 +103,48 @@ def rounded_connector(left,right,search,stop):
             points.append(w);previous=w
         else:
             if search.segment(previous,b) is not None:return points
+    # Curved straight-line interpolation can fail at a CAD corner even
+    # when a paintable surface detour exists. Smooth that CAD path rather
+    # than inserting a spray-off transfer or an unchecked free-air chord.
+    if not hasattr(search,"connect"):return None
+    guide=search.connect(a,b)
+    if guide is None:return None
+    return smooth_detour(a,b,va,vb,guide,search,stop)
+
+
+def smooth_detour(a,b,va,vb,guide,search,stop):
+    """Tangent-continuous interpolation of a checked surface detour."""
+    from scipy.interpolate import CubicHermiteSpline
+    controls=[a,*guide,b]
+    xyz=np.asarray([p["nozzle_mm"] for p in controls],float)
+    chord=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    if np.any(chord<1e-8) or len(controls)>4000:return None
+    arc=np.r_[0.,np.cumsum(chord)]
+    rotations=Rotation.from_quat([p["quat_xyzw"] for p in controls])
+    interp=Slerp(arc,rotations)
+    tangent=np.empty_like(xyz);tangent[0]=va;tangent[-1]=vb
+    if len(xyz)>2:
+        tangent[1:-1]=(xyz[2:]-xyz[:-2])/(arc[2:]-arc[:-2])[:,None]
+    for scale in (1.,.7,.4):
+        stop()
+        spline=CubicHermiteSpline(arc,xyz,tangent*scale,axis=0)
+        divisions=[max(4,math.ceil(2*d/min(5.,search.spacing)),
+                       math.ceil(math.degrees((r.inv()*q).magnitude())/5.))
+                   for d,r,q in zip(chord,rotations[:-1],rotations[1:])]
+        if sum(divisions)>4000:continue
+        t=np.r_[np.concatenate([np.linspace(l,r,n+1)[:-1] for l,r,n in zip(arc,arc[1:],divisions)]),arc[-1]]
+        pos=spline(t);delta=np.diff(pos,axis=0);lens=np.linalg.norm(delta,axis=1)
+        if np.min(lens)<1e-6:continue
+        directions=np.vstack((va,delta/lens[:,None],vb))
+        if np.any(np.sum(directions[:-1]*directions[1:],axis=1)<math.cos(math.radians(30.))):continue
+        out=[];previous=a
+        for x,q in zip(pos[1:-1],interp(t[1:-1]).as_quat()):
+            stop()
+            w=search.witness(x,q)
+            if w is None or search.segment(previous,w) is None:break
+            out.append(w);previous=w
+        else:
+            if search.segment(previous,b) is not None:return out
     return None
 
 
@@ -148,9 +190,24 @@ def checked_chain_timing(points,spans,start,upper,conveyor,maximum):
 def verify_chain(part,points,conveyor):
     """Recheck materialized geometry and the exact ordered subpath timing."""
     spans=part.get("continuous_subpaths")
-    if not spans:return
+    windows=part.get("continuous_anchor_windows")
+    if not spans and not windows:return
     arc=_arc(points)
     if len(points)<2 or np.any(np.diff(arc)<=1e-8):raise ValueError("Degenerate continuous side route")
+    if windows:
+        required={(i,k) for i,p in enumerate(points) for k in p.get("atx_pose_ids",[])}
+        seen=set()
+        for w in windows:
+            i,k=w["index"],w["pose_id"]
+            lo,hi=w["bracket_x_m"]
+            if (i,k) not in required or (i,k) in seen:
+                raise ValueError("Invalid continuous side anchor window")
+            x=part["start_x_m"]+conveyor*arc[i]/part["speed_mm_s"]
+            if not lo-1e-9<=x<=hi+1e-9:
+                raise ValueError("Continuous side anchor moved outside its checked arrival window")
+            seen.add((i,k))
+        if seen!=required:raise ValueError("Incomplete continuous side anchor timing")
+    if not spans:return
     previous=-1
     for span in spans:
         i,j=span["indices"];lo,hi=span["bracket_x_m"]
