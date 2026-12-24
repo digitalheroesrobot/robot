@@ -63,6 +63,9 @@ class AdminAddProductDialog(QDialog):
         self.camera_layout.setContentsMargins(0, 0, 0, 0)
         if self.megapose_widget is not None:
             self._camera_host = self.megapose_widget.parentWidget()
+            self._camera_layout = (
+                self._camera_host.layout() if self._camera_host is not None else None
+            )
             self.megapose_widget.setParent(self.camera_host)
             self.camera_layout.addWidget(self.megapose_widget)
             self.megapose_widget.show()
@@ -148,5 +151,8 @@ class AdminAddProductDialog(QDialog):
                 self.megapose_widget.pose_updated.disconnect(self._on_pose)
             except (RuntimeError, TypeError):
                 pass
-            self.megapose_widget.setParent(self._camera_host)
+            if self._camera_layout is not None:
+                self._camera_layout.addWidget(self.megapose_widget, 0)
+            else:
+                self.megapose_widget.setParent(self._camera_host)
         super().done(result)
