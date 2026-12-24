@@ -134,7 +134,7 @@ class SideRecoveryTests(unittest.TestCase):
                     bridge.analyze_interactive_trajectory(rows,np.eye(4),"mm",directory,
                         robot_product_transform=np.eye(4),working_distance_mm=50.,
                         product_world_x_m=.845,world_x_robot_direction=[1.,0.,0.],
-                        fixed_x_filter=True)
+                        fixed_x_filter=True,ros_python_environment=(sys.executable,{}))
 
     def test_no_fallback_for_legacy_or_mixed_surface_strokes(self):
         self.node.fixed_x_side_windows={}

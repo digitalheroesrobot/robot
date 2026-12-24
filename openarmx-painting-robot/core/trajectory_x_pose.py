@@ -249,9 +249,11 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         np.savez(mesh,vertices=vertices,faces=faces)
         script=[directory/"ATX_Pose_Feasibility.py",req,mesh,output,cancel]
         if robot_name in ("robot2","robot3"): script.insert(0,directory/f"{robot_name.capitalize()}_Analysis.py")
-        cmd=Robot1ReachabilityRuntime(directory.parent).sourced_command(
-            ["/usr/bin/python3","-u",*script])
-        env=os.environ.copy()
+        from core.robot3_stationary import stationary_environment
+        runtime=Robot1ReachabilityRuntime(directory.parent)
+        python,env=stationary_environment(runtime,directory,progress_callback,stage="ATX",robot_name=robot_name)
+        stop()
+        cmd=runtime.sourced_command([python,"-u",*script])
         env.update(OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
         with open(root/"log","w",encoding="utf-8") as log, open(root/"log","r",encoding="utf-8",errors="replace") as reader:
             proc=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,env=env)

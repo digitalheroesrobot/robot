@@ -14,13 +14,29 @@ def json_default(value):
     raise TypeError(f"Unsupported stationary metadata: {type(value).__name__}")
 
 
-def stationary_environment(runtime,directory,log,*,runner=subprocess.run):
+def stationary_environment(runtime,directory,log,*,runner=subprocess.run,stage="AT2",robot_name=None):
     """Choose an ABI-compatible ROS interpreter, preferring working CUDA.
 
-    This is local to scoped Robot 2/3 workers; never install packages, alter
-    the editor environment, or change the user's Robot 1 runtime. Sourcing
+    Shared by all three robots and analysis stages. Never install packages,
+    change the editor environment, or alter the ROS domain/scene. Sourcing
     the workspace restores ROS PYTHONPATH after removing editor overlays.
     """
+    directory=Path(directory).resolve()
+    tag=f"[{stage} PYTHON]"
+    if robot_name is not None:
+        tag+=f" {robot_name.upper()}"
+    # Match Compute_Backend.configured_mode without importing CUDA or
+    # modifying the editor interpreter.
+    mode=os.environ.get("OPENARMX_COMPUTE_BACKEND")
+    if mode is None:
+        try:
+            mode=json.loads((directory.parent/"openarmx-painting-robot/config/robot_settings.json").read_text(encoding="utf-8")).get("compute_backend","auto")
+            if mode not in ("auto","cpu","gpu"):mode="cpu"
+        except (OSError,ValueError,TypeError,AttributeError):
+            mode="auto"
+    else:
+        mode=mode.lower()
+        if mode not in ("auto","cpu","gpu"):mode="cpu"
     code = (
         "import sys; "
         f"sys.path.insert(0, {str(directory.parent / 'openarmx-painting-robot')!r}); "
@@ -31,7 +47,8 @@ def stationary_environment(runtime,directory,log,*,runner=subprocess.run):
         "import rclpy, moveit_msgs; "
         "import core.trajectory_x_search, core.trajectory_reachability; "
         "import Fixed_X_Dynamics, Cartesian_Analysis, AT3_Ranking; "
-        "print('OPENARMX_ABI_OK', numpy.__version__, numpy.__file__, scipy.__version__, scipy.__file__, flush=True); "
+        + ("import AT4_Simulation; " if stage=="AT4" else "import ATX_Pose_Feasibility; " if stage=="ATX" else "")
+        + "print('OPENARMX_ABI_OK', numpy.__version__, numpy.__file__, scipy.__version__, scipy.__file__, flush=True); "
         "from Compute_Backend import ComputeBackend, configured_mode; "
         "backend=ComputeBackend(configured_mode(), log=lambda _:None); "
         "print('OPENARMX_COMPUTE', backend.requested, backend.name, backend.reason, flush=True)"
@@ -48,13 +65,24 @@ def stationary_environment(runtime,directory,log,*,runner=subprocess.run):
     # Enable user packages without reintroducing editor Python overlays.
     user=dict(clean)
     user.pop("PYTHONNOUSERSITE",None)
-    candidates.append(("clean ROS system Python","/usr/bin/python3",clean))
-    candidates.append(("ROS Python with user packages","/usr/bin/python3",user))
+    system=("clean ROS system Python","/usr/bin/python3",clean)
+    with_user=("ROS Python with user packages","/usr/bin/python3",user)
+    # Auto/GPU: prefer the ordinary system interpreter with its installed
+    # user packages (including CuPy). Explicit CPU: retain clean priority.
+    candidates.extend((system,with_user) if mode=="cpu" else (with_user,system))
     if inherited not in (clean,user):
         candidates.append(("existing ROS Python","/usr/bin/python3",inherited))
     failures=[]
     fallback=None
     crashed_gpu_fallback=None
+    gpu_failures=[]
+    def prefer(old,candidate):
+        # If CUDA cannot run, prefer a verified workspace environment or
+        # the clean system ABI over an environment with extra overlays.
+        priority={"workspace ROS virtual environment":0,
+                  "clean ROS system Python":1,"ROS Python with user packages":2,
+                  "existing ROS Python":3}
+        return candidate if old is None or priority[candidate[0]]<priority[old[0]] else old
     for name,python,env in candidates:
         command=runtime.sourced_command([python,"-u","-c",code])
         try:
@@ -77,25 +105,29 @@ def stationary_environment(runtime,directory,log,*,runner=subprocess.run):
             _,requested,active,reason=fields
             candidate=(name,python,env,abi,compute)
             if requested=="cpu" or active=="GPU":
-                log(f"[AT2 PYTHON] {name}: {abi}; {compute}")
+                log(f"{tag} SELECTED {name}: {abi}; {compute}")
                 return python,env
-            if fallback is None:
-                fallback=candidate
-            log(f"[AT2 PYTHON] {name}: ABI passed; GPU unavailable: {reason}")
+            fallback=prefer(fallback,candidate)
+            gpu_failures.append(f"{name}: {reason}")
             continue
         # If CUDA crashes after the ABI probe, keep a CPU-only option. Never
         # select that environment with CUDA enabled unless a fresh probe passes.
-        if abi and crashed_gpu_fallback is None:
-            crashed_gpu_fallback=(name,python,dict(env,OPENARMX_COMPUTE_BACKEND="cpu"),abi,
-                                  "OPENARMX_COMPUTE cpu CPU CUDA probe exited unexpectedly")
+        if abi:
+            crashed_gpu_fallback=prefer(crashed_gpu_fallback,
+                (name,python,env,abi,"OPENARMX_COMPUTE cpu CPU CUDA probe exited unexpectedly"))
+            gpu_failures.append(f"{name}: CUDA probe exited unexpectedly")
         failures.append(f"{name}: {output[-3500:]}")
-        log(f"[AT2 PYTHON] {name}: probe failed: {output[-1200:].strip()}")
+        # A rejected test environment is not the final active backend.
+        # Retain the reason for a final fallback/failure, not an apparent
+        # error on a successful GPU selection.
     if fallback is not None or crashed_gpu_fallback is not None:
         name,python,env,abi,compute=fallback or crashed_gpu_fallback
-        log(f"[AT2 PYTHON] {name}: {abi}; {compute}; CPU fallback")
+        env=dict(env,OPENARMX_COMPUTE_BACKEND="cpu")
+        detail="; ".join(dict.fromkeys(gpu_failures+failures))[-2200:]
+        log(f"{tag} SELECTED {name}: {abi}; CPU fallback (no compatible CUDA environment): {detail}")
         return python,env
-    raise RuntimeError("No compatible Robot 2/3 ROS Python environment; check the NumPy/SciPy "
-                       "binary versions and module paths. No MoveIt launched.\n"+"\n".join(failures))
+    raise RuntimeError("No compatible Robot 1/2/3 ROS Python environment; check the NumPy/SciPy "
+                       "binary versions and module paths. No analysis worker launched.\n"+"\n".join(failures))
 
 
 def run_stationary(records,product_transform,source_unit,reachability_dir, *,
@@ -113,7 +145,9 @@ def run_stationary(records,product_transform,source_unit,reachability_dir, *,
                      search_context=context,kwargs=kwargs)
         (root/"request.json").write_text(json.dumps(request,default=json_default,allow_nan=False))
         runtime=Robot1ReachabilityRuntime(directory.parent)
-        python,env=stationary_environment(runtime,directory,log)
+        python,env=stationary_environment(runtime,directory,log,stage="AT2" if kwargs.get("confirmed_only") else "AT3",robot_name=robot)
+        if stop_event is not None and stop_event.is_set():
+            return dict(trajectory_x_search=True,stopped=True,groups=[])
         command=runtime.sourced_command(
             [python,"-u",str(directory/f"{robot.capitalize()}_Analysis.py"),str(directory/f"{robot.capitalize()}_Stationary.py"),str(root)])
         done=threading.Event()

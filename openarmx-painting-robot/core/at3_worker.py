@@ -90,7 +90,7 @@ def main(directory):
                     result=analyze_interactive_trajectory(rows,np.asarray(job["product_transform"]),
                         job["source_unit"],reachability_dir,robot_product_transform=target,
                         product_world_x_m=x,world_x_robot_direction=axis,progress_callback=print,
-                        stop_event=stop,at3_complete_only=True,**kwargs)
+                        stop_event=stop,at3_complete_only=True,ros_python_environment=scene.python_env,**kwargs)
                     analysed=time.perf_counter()
                     if not same_context(scene.parallel_context(),job["context"]):
                         raise RuntimeError("Worker context changed during validation")

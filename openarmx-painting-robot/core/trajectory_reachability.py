@@ -212,6 +212,7 @@ def analyze_interactive_trajectory(
     fixed_x_acceleration_scale=.8,
     fixed_x_candidate_cache=None,
     at3_complete_only=False,
+    ros_python_environment=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
     if at3_complete_only and (robot_name not in ("robot1","robot2","robot3") or not fixed_x_filter):
@@ -471,7 +472,14 @@ def analyze_interactive_trajectory(
         # The painting editor can be started without sourcing ROS. Ensure
         # the actual analysis client uses the same setup/domain as readiness.
         from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
-        command = Robot1ReachabilityRuntime(Path(reachability_dir).parent).sourced_command(command)
+        runtime=Robot1ReachabilityRuntime(Path(reachability_dir).parent)
+        if ros_python_environment is None:
+            from core.robot3_stationary import stationary_environment
+            ros_python_environment=stationary_environment(runtime,Path(reachability_dir),progress_callback or print,
+                stage="AT3" if at3_complete_only else "AT2",robot_name=robot_name)
+        python,env=ros_python_environment
+        command[0]=python
+        command=runtime.sourced_command(command)
         process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),
@@ -480,7 +488,7 @@ def analyze_interactive_trajectory(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=1,
-            env={**os.environ, "PYTHONUNBUFFERED": "1",
+            env={**env, "PYTHONUNBUFFERED": "1",
                  "OPENARMX_AT3_COMPLETE_ONLY": "1" if at3_complete_only else "0"},
         )
         output_text = ""

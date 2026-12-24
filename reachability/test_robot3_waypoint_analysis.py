@@ -66,7 +66,7 @@ class StationaryPythonTests(unittest.TestCase):
         def runner(command,**kwargs):
             calls.append(kwargs["env"])
             return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK 1.26.4 /system/numpy 1.11.4 /system/scipy\nOPENARMX_COMPUTE cpu CPU CPU explicitly selected")
-        with patch.dict(os.environ,{"PYTHONPATH":"/incompatible/editor","VIRTUAL_ENV":"/editor"}):
+        with patch.dict(os.environ,{"PYTHONPATH":"/incompatible/editor","VIRTUAL_ENV":"/editor","OPENARMX_COMPUTE_BACKEND":"cpu"}):
             python,env=stationary_environment(runtime,Path("/example/reachability"),logs.append,runner=runner)
             self.assertEqual(os.environ["PYTHONPATH"],"/incompatible/editor")
         self.assertEqual(python,"/usr/bin/python3")
@@ -88,13 +88,57 @@ class StationaryPythonTests(unittest.TestCase):
             gpu="OPENARMX_COMPUTE auto GPU CUDA self-test passed"
             cpu="OPENARMX_COMPUTE auto CPU ModuleNotFoundError: No module named 'cupy'"
             return SimpleNamespace(returncode=0,stdout=abi+(cpu if env.get("PYTHONNOUSERSITE") else gpu))
-        with patch.dict(os.environ,{"PYTHONPATH":"/editor","PYTHONNOUSERSITE":"1"}):
+        with patch.dict(os.environ,{"PYTHONPATH":"/editor","PYTHONNOUSERSITE":"1","OPENARMX_COMPUTE_BACKEND":"auto"}):
             _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),logs.append,runner=runner)
             self.assertEqual(os.environ["PYTHONNOUSERSITE"],"1")
-        self.assertEqual(len(calls),2)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(len(logs),1)
+        self.assertNotIn("GPU unavailable",logs[0])
         self.assertNotIn("PYTHONNOUSERSITE",env)
         self.assertNotIn("PYTHONPATH",env)
         self.assertIn("GPU CUDA self-test passed",logs[-1])
+
+    def test_all_robots_and_analysis_stages_use_successful_gpu_environment(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from core.robot3_stationary import stationary_environment
+        import os
+        runtime=SimpleNamespace(sourced_command=lambda c:c)
+        for robot in ("robot1","robot2","robot3"):
+            for stage in ("ATX","AT2","AT3","AT4"):
+                logs=[];calls=[]
+                def runner(command,**kwargs):
+                    e=kwargs["env"];calls.append(e)
+                    self.assertEqual(e["ROS_DOMAIN_ID"],"25")
+                    self.assertEqual(e["ROS_LOCALHOST_ONLY"],"0")
+                    self.assertNotIn("PYTHONHOME",e)
+                    self.assertNotIn("PYTHONPATH",e)
+                    self.assertNotIn("PYTHONNOUSERSITE",e)
+                    return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK numpy /user/numpy scipy /user/scipy\nOPENARMX_COMPUTE auto GPU CUDA self-test passed")
+                with patch.dict(os.environ,{"PYTHONNOUSERSITE":"1","PYTHONHOME":"/gui","PYTHONPATH":"/editor","ROS_DOMAIN_ID":"25","ROS_LOCALHOST_ONLY":"0"},clear=True):
+                    python,env=stationary_environment(runtime,Path("/example/reachability"),logs.append,runner=runner,stage=stage,robot_name=robot)
+                    self.assertEqual(os.environ["PYTHONNOUSERSITE"],"1")
+                self.assertEqual(python,"/usr/bin/python3")
+                self.assertEqual(len(calls),1)
+                self.assertEqual(len(logs),1)
+                self.assertIn(f"[{stage} PYTHON] {robot.upper()} SELECTED",logs[0])
+                self.assertIn("GPU CUDA self-test passed",logs[0])
+
+    def test_rejected_candidate_not_reported_as_failure_when_gpu_works(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from core.robot3_stationary import stationary_environment
+        import os
+        logs=[]
+        def runner(command,**kwargs):
+            if not kwargs["env"].get("PYTHONNOUSERSITE"):
+                return SimpleNamespace(returncode=1,stdout="ValueError: numpy.dtype size changed")
+            return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK numpy /system/numpy scipy /system/scipy\nOPENARMX_COMPUTE auto GPU CUDA self-test passed")
+        with patch.dict(os.environ,{},clear=True):
+            _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),logs.append,runner=runner)
+        self.assertEqual(env["PYTHONNOUSERSITE"],"1")
+        self.assertEqual(len(logs),1)
+        self.assertNotIn("probe failed",logs[0])
 
     def test_cpu_fallback_preserves_clean_environment_if_user_abi_fails(self):
         from pathlib import Path
@@ -109,6 +153,7 @@ class StationaryPythonTests(unittest.TestCase):
         with patch.dict(os.environ,{},clear=True):
             _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),logs.append,runner=runner)
         self.assertEqual(env["PYTHONNOUSERSITE"],"1")
+        self.assertEqual(env["OPENARMX_COMPUTE_BACKEND"],"cpu")
         self.assertIn("CPU fallback",logs[-1])
 
     def test_cuda_crash_or_timeout_after_abi_uses_cpu_only(self):
@@ -134,7 +179,7 @@ class StationaryPythonTests(unittest.TestCase):
         runtime=SimpleNamespace(sourced_command=lambda command:command)
         def runner(*args,**kwargs):
             return SimpleNamespace(returncode=1,stdout="ValueError: numpy.dtype size changed")
-        with self.assertRaisesRegex(RuntimeError,"No compatible Robot 2/3 ROS Python environment") as error:
+        with self.assertRaisesRegex(RuntimeError,"No compatible Robot 1/2/3 ROS Python environment") as error:
             stationary_environment(runtime,Path("/example/reachability"),lambda _:None,runner=runner)
         self.assertIn("numpy.dtype size changed",str(error.exception))
 

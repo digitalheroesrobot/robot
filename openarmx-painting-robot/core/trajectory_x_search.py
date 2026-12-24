@@ -216,7 +216,13 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     if stopped():
         return {"trajectory_x_search":True,"stopped":True,"groups":[],"product_world_x_m":current}
     with ExitStack() as stack:
-        scene=stack.enter_context(scene_factory(reachability_dir,vertices,faces,base))
+        scene_context=scene_factory(reachability_dir,vertices,faces,base)
+        if hasattr(scene_context,"progress_callback"):
+            scene_context.progress_callback=log
+        scene=stack.enter_context(scene_context)
+        if production and getattr(scene,"python_env",None) is not None:
+            from functools import partial
+            analyse=partial(analyse,ros_python_environment=scene.python_env)
         pool=None
         parallel_attempted=False
         log(f"[AT3] Planning runtime verified: {getattr(scene,'runtime_mode','test')}")
@@ -476,8 +482,10 @@ def search(records, product_transform, source_unit, reachability_dir, *,
 
 class SceneSession:
     """Persistent ROS helper; verified hardware-free or fake-hardware planning only."""
-    def __init__(self, reachability_dir, vertices, faces, base):
+    def __init__(self, reachability_dir, vertices, faces, base, *, progress_callback=None):
         self.directory=Path(reachability_dir)
+        self.progress_callback=progress_callback or print
+        self.python_env=None
         self.vertices=vertices; self.faces=faces; self.base=base
         self.process=None
 
@@ -487,12 +495,18 @@ class SceneSession:
         try:
             mesh=Path(self.temp.name)/"mesh.npz"
             np.savez(mesh,vertices=self.vertices,faces=self.faces,base=self.base)
-            command=Robot1ReachabilityRuntime(self.directory.parent).sourced_command(
-                [sys.executable if os.environ.get("OPENARMX_ANALYSIS_ROBOT") in ("robot2","robot3")
-                 else "/usr/bin/python3","-u",str(self.directory/"AT3_Scene.py"),str(mesh)])
+            runtime=Robot1ReachabilityRuntime(self.directory.parent)
+            if os.environ.get("OPENARMX_ANALYSIS_ROBOT") in ("robot2","robot3"):
+                # The isolated parent selected and probed this interpreter.
+                self.python_env=(sys.executable,os.environ.copy())
+            else:
+                from core.robot3_stationary import stationary_environment
+                self.python_env=stationary_environment(runtime,self.directory,self.progress_callback,stage="AT2/AT3",robot_name="robot1")
+            python,env=self.python_env
+            command=runtime.sourced_command([python,"-u",str(self.directory/"AT3_Scene.py"),str(mesh)])
             self.log=open(Path(self.temp.name)/"stderr.log","w+",encoding="utf-8")
             self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                stderr=self.log)
+                stderr=self.log,env=env)
             self._stdout_buffer=b""
             self.runtime_mode=self._response().get("mode")
             return self

@@ -82,8 +82,11 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
         (root/"request.json").write_text(json.dumps(dict(groups=jobs,settings=settings,robot_name=robot_name),default=encode,allow_nan=False),encoding="utf-8")
         scripts=[str(directory/"AT4_Simulation.py"),str(root)]
         if robot_name in ("robot2","robot3"): scripts.insert(0,str(directory/f"{robot_name.capitalize()}_Analysis.py"))
-        command=Robot1ReachabilityRuntime(directory.parent).sourced_command(
-            ["/usr/bin/python3","-u",*scripts])
+        from core.robot3_stationary import stationary_environment
+        runtime=Robot1ReachabilityRuntime(directory.parent)
+        python,env=stationary_environment(runtime,directory,log,stage="AT4",robot_name=robot_name)
+        if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
+        command=runtime.sourced_command([python,"-u",*scripts])
         done=threading.Event()
         def watch():
             while not done.wait(.1):
@@ -91,7 +94,7 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
                     (root/"stop").touch()
                     return
         with subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                              text=True,encoding="utf-8",errors="replace",bufsize=1) as process:
+                              text=True,encoding="utf-8",errors="replace",bufsize=1,env=env) as process:
             thread=threading.Thread(target=watch,daemon=True); thread.start()
             last=""
             try:
