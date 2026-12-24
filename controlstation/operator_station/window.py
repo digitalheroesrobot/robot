@@ -867,7 +867,9 @@ class OperatorHMI(QMainWindow):
             self._last_robot_mode = page
 
         self.active_page = page
-        self.page_selected.emit(page)
+        # Analysis is an observer page; keep the active Real/Simulation environment running.
+        if page != "ANALYSIS":
+            self.page_selected.emit(page)
         for name, button in self.menu_buttons.items():
             button.setChecked(name == page)
         if page == "ANALYSIS":
