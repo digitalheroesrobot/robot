@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSizePolicy
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea, QFrame,
     QLabel, QPushButton, QMessageBox,
@@ -38,10 +38,12 @@ class AdminTabProduct(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.content = QWidget()
+        self.content.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.grid = QGridLayout(self.content)
         self.grid.setContentsMargins(4, 4, 4, 4)
-        self.grid.setHorizontalSpacing(18)
-        self.grid.setVerticalSpacing(18)
+        self.grid.setHorizontalSpacing(12)
+        self.grid.setVerticalSpacing(14)
+        self.grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         scroll.setWidget(self.content)
         root.addWidget(scroll, 1)
         self._refresh()
@@ -54,16 +56,18 @@ class AdminTabProduct(QWidget):
         self.cards.clear()
         self.selected_names.clear()
         products = self.catalog.products()
-        columns = 3
+        columns = 6
         for index, product in enumerate(products):
             name = product.get("name", "")
             card = QFrame()
             card.setObjectName("AdminProductCard")
+            card.setFixedWidth(184)
+            card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             card.setProperty("selected", False)
             card_layout = QVBoxLayout(card)
             card_layout.setContentsMargins(10, 10, 10, 10)
             preview = STLPreview(interactive=False)
-            preview.setMinimumHeight(170)
+            preview.setFixedSize(160, 132)
             mesh_path = Path(self.catalog.products_dir) / product.get("stl_file", "")
             try:
                 if mesh_path.is_file():
@@ -75,16 +79,15 @@ class AdminTabProduct(QWidget):
             card_layout.addWidget(preview, 1)
             button = QPushButton(name)
             button.setCheckable(True)
-            button.setMinimumHeight(44)
+            button.setFixedSize(160, 40)
             button.toggled.connect(
                 lambda checked, product_name=name, product_card=card:
                     self._toggle_product(product_name, product_card, checked)
             )
             card_layout.addWidget(button)
             self.cards[name] = (card, button)
-            self.grid.addWidget(card, index // columns, index % columns)
+            self.grid.addWidget(card, index // columns, index % columns, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.delete_button.setEnabled(False)
-        self.grid.setRowStretch((len(products) + columns - 1) // columns, 1)
 
     def _toggle_product(self, name, card, checked):
         if checked:
