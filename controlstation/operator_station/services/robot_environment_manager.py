@@ -9,6 +9,13 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..config import ACTIVE_ROBOTS
+from .log_manager import log_path as daily_log_path, start_timestamped_reader, write_log
+
+
+class _ReaderManagedLog:
+    @staticmethod
+    def close():
+        return
 
 
 class RobotEnvironmentManager(QObject):
@@ -59,13 +66,10 @@ class RobotEnvironmentManager(QObject):
     def _diag(event, **details):
         """Write environment-state diagnostics without cluttering the operator UI."""
         try:
-            timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
             detail_text = " ".join(
                 f"{key}={value!r}" for key, value in details.items()
             )
-            with open("/tmp/operator_station_hmi_diagnostics.log", "a", encoding="utf-8") as stream:
-                stream.write(f"{timestamp} {event} {detail_text}\n")
-                stream.flush()
+            write_log("hmi_diagnostics", event, detail_text, source="environment_manager")
         except OSError:
             pass
 
@@ -149,18 +153,21 @@ class RobotEnvironmentManager(QObject):
             "export OPENARMX_EMBEDDED_RVIZ=1 && "
             f"cd {str(self.MOVEIT_DIR)!r} && exec bash {str(script)!r}"
         )
-        log_path = Path("/tmp") / f"operator_station_{mode.lower()}.log"
+        log_key = mode.lower()
+        log_file_path = daily_log_path(log_key)
         try:
-            log = open(log_path, "ab", buffering=0)
             self._process = subprocess.Popen(
                 ["/bin/bash", "-lc", command],
                 cwd=str(self.MOVEIT_DIR),
                 stdin=subprocess.DEVNULL,
-                stdout=log,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
-            self._log_file = log
+            start_timestamped_reader(
+                self._process.stdout, log_key, f"{mode.lower()}_environment"
+            )
+            self._log_file = _ReaderManagedLog()
         except OSError as exc:
             try:
                 log.close()
@@ -222,9 +229,9 @@ class RobotEnvironmentManager(QObject):
                 rviz_embedded=self.rviz.is_embedded,
             )
             if self._mode is not None:
-                log_path = f"/tmp/operator_station_{self._mode.lower()}.log"
+                log_file_path = daily_log_path(self._mode.lower())
                 self._fail(
-                    f"{self._mode} environment exited (code {code}). Check {log_path}."
+                    f"{self._mode} environment exited (code {code}). Check {log_file_path}."
                 )
             return
 
