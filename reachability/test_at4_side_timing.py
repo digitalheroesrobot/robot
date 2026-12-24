@@ -63,7 +63,7 @@ class SideTimingTests(unittest.TestCase):
         budget=AnalysisBudget(clock=lambda:now[0])
         self.assertEqual(budget.remaining(),270.)
         before,after=budget.reserve_moving_side_search(150)
-        self.assertEqual(before,270.);self.assertEqual(after,360.)
+        self.assertEqual(before,270.);self.assertEqual(after,470.)
         for i in range(1,6):
             now[0]=min(i*300.,budget.end-1.)
             budget.reserve_moving_side_search(500)

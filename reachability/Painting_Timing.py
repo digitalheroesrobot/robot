@@ -1092,7 +1092,7 @@ def validation_samples(plan):
 
 
 def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
-                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None, maximum_speed=None, source_times=None, surface_distance_m=None):
+                            orientation_tol=math.radians(.5), speed_tol=.05, sample_validator=None, maximum_speed=None, source_times=None, surface_distance_m=None, axial_roll_free=False):
     """Require ordered coverage, full pose corridor and cruise TCP speed.
 
     Match every source waypoint to a monotonically ordered sample, then validate
@@ -1113,13 +1113,23 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
             raise PlanRejected("Missing exact paint-window boundaries")
     xyz=poses[:,:3]
     orientations=Rotation.from_quat(poses[:,3:])
+    side_adaptive=plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE
+    # Explicitly scoped to conveyor-aware side-surface painting. A caller
+    # cannot enable this policy on a circle, edge, hole or stationary plan.
+    if axial_roll_free and (not side_adaptive or not plan.get("_at4_moving_side")):
+        raise PlanRejected("Axial roll freedom requires a moving side profile")
+    def orientation_error(expected,actual):
+        if not axial_roll_free:
+            return (expected.inv()*actual).magnitude()
+        a,b=expected.as_matrix()[...,2],actual.as_matrix()[...,2]
+        return np.arctan2(np.linalg.norm(np.cross(a,b),axis=-1),np.sum(a*b,axis=-1))
     fk=[model.fk(q) for _,q in samples]
     points=np.array([x[0] for x in fk])
     rotations=Rotation.from_matrix(np.array([x[1] for x in fk]))
     matched=[0]
     def match(index, sample):
         return (np.linalg.norm(points[sample]-xyz[index])<=position_tol and
-                (orientations[index].inv()*rotations[sample]).magnitude()<=orientation_tol)
+                orientation_error(orientations[index],rotations[sample])<=orientation_tol)
     if not match(0,0) or not match(len(xyz)-1,len(points)-1):
         raise PlanRejected("Painting endpoints do not match selected poses")
     # AT4 knows the original arc-time correspondence. Prefer these distinct
@@ -1140,7 +1150,6 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
                 and np.allclose(actual[indices],requested,rtol=0,atol=1e-12)
                 and all(match(i,j) for i,j in enumerate(indices))):
             matched=indices.tolist()
-    side_adaptive=plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE
     if side_adaptive and explicit_source_clock and len(matched)==1:
         raise PlanRejected("Missing exact adaptive side source-time witnesses")
     if len(matched)==1:
@@ -1165,9 +1174,19 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
             raise PlanRejected("Degenerate source segment")
         sl=Slerp([0.,1.],orientations[i:i+2])
         fractions=np.clip((points[a:b+1]-xyz[i])@edge/norm,0.,1.)
-        if (np.any(np.diff(fractions)<-.05) or
-            np.max(np.linalg.norm(points[a:b+1]-(xyz[i]+fractions[:,None]*edge),axis=1))>position_tol or
-            np.max((sl(fractions).inv()*rotations[a:b+1]).magnitude())>orientation_tol):
+        if side_adaptive:
+            position_error=float(np.max(np.linalg.norm(
+                points[a:b+1]-(xyz[i]+fractions[:,None]*edge),axis=1)))
+            angle_error=float(np.max(orientation_error(sl(fractions),rotations[a:b+1])))
+            backward=float(max(0.,-np.min(np.diff(fractions))))
+            if backward>.05 or position_error>position_tol or angle_error>orientation_tol:
+                raise PlanRejected(f"TCP corridor deviation on source segment {i+1}: "
+                    f"position {position_error*1000:.3f}/{position_tol*1000:.3f} mm; "
+                    f"{'spray axis' if axial_roll_free else 'orientation'} {math.degrees(angle_error):.3f}/{math.degrees(orientation_tol):.3f} deg; "
+                    f"backward phase {backward:.4f}/0.0500")
+        elif (np.any(np.diff(fractions)<-.05) or
+              np.max(np.linalg.norm(points[a:b+1]-(xyz[i]+fractions[:,None]*edge),axis=1))>position_tol or
+              np.max((sl(fractions).inv()*rotations[a:b+1]).magnitude())>orientation_tol):
             raise PlanRejected(f"TCP corridor deviation on source segment {i+1}")
         if sample_validator is not None:
             for j,alpha in enumerate(fractions,a):

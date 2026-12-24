@@ -457,6 +457,12 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
     progress=progress if progress is not None else NullProgress()
     # AT2 solved joints and the original retimed C2 stroke are the reference.
     ts=np.asarray(ref["times"])
+    # User-approved freedom of roll about the nozzle axis, exclusively for
+    # the moving-side profile. TCP position and original spray direction,
+    # surface witnesses, joint dynamics and live collisions remain mandatory.
+    side_roll_free=bool(ref.get("_at4_moving_side") and
+        ref.get("speed_profile")==SIDE_ADAPTIVE_PROFILE and
+        getattr(check,"at4_allow_axial_roll",False))
     def certify(spline, source_times=None, revised_poses=None):
         with progress.stage("Candidate joint dynamics validation"):
             check_bounds(spline,model,limits)
@@ -475,7 +481,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             validate_paint_geometry(relative,RelativeModel(model,offset,velocity,progress),poses if revised_poses is None else revised_poses,samples,
                 sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
                 surface_distance_m=ref.get("paint_surface_distance_m"),
-                source_times=source_times)
+                source_times=source_times,axial_roll_free=side_roll_free)
         if ref.get("_at4_moving_side"):
             for key in ("side_source_times_s","min_cruise_speed","max_cruise_speed"):
                 plan[key]=relative[key]
@@ -609,18 +615,16 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         # The moving side clock is an adaptive profile, not a constant-speed
         # cruise. Allocate local time before attempting expensive spline fits.
         from AT4_Side_Timing import adaptive_clock_candidates
+        from AT4_Side_Geometry import geometry_guided_candidates
         from AT4_Constrained_Recovery import constrained_spline_candidates
         best=[(float("inf"),ts,stationary)]
+        geometry_seed=None
         deadline=time.monotonic()+120.
         def certify_side(spline,clock):
             try:
-                # Roll freedom is allowed only by the existing surface policy.
-                revised=None
-                if getattr(check,"at4_allow_axial_roll",False):
-                    revised,_=axial_recovery_reference(poses,clock,spline,model)
-                plan=certify(spline,clock,revised)
-                if revised is not None:plan["_at4_revised_poses"]=revised
-                return plan
+                # Validate against the original spray axis interpolation;
+                # do not substitute the solved roll at the source witnesses.
+                return certify(spline,clock)
             except PlanRejected as exc:
                 errors.append(str(exc))
                 log(f"[AT4 SIDE CLOCK] candidate rejected: {exc}")
@@ -635,13 +639,28 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                            _bounded_joint_path(clock,q)):
                 plan=certify_side(spline,clock)
                 if plan is not None:return plan
+            if score<=.98 and getattr(check,"at4_surface_fit",None) is not None:
+                # Stop retiming an already dynamically viable source spline.
+                # Its remaining failure is between the original witnesses.
+                geometry_seed=(clock,q)
+                break
+        if geometry_seed is None:
+            geometry_seed=best[0][1:]
+        if getattr(check,"at4_allow_axial_roll",False):
+            clock,q=geometry_seed
+            for spline,witnesses in geometry_guided_candidates(model,poses,clock,q,limits,
+                    velocity,offset,ref["side_max_speed"],ref.get("side_corridor"),
+                    getattr(check,"at4_surface_fit",None),stop,log,time.monotonic()+230.,
+                    axial_roll_free=side_roll_free):
+                plan=certify_side(spline,witnesses)
+                if plan is not None:return plan
         # Fit the best time allocations using a speed CAP objective rather
         # than pulling every sample back to the original mean cruise.
         for _,clock,q in best:
             stop()
             fit_targets=[(p+offset+velocity*t,r) for (p,r),t in zip(reference_fk,clock)]
             for spline in constrained_spline_candidates(clock,fit_targets,q,model,limits,
-                    velocity,offset,ref["cruise_speed"],stop,log,time.monotonic()+90.,
+                    velocity,offset,ref["cruise_speed"],stop,log,time.monotonic()+45.,
                     source_times=clock,surface=getattr(check,"at4_surface_fit",None),
                     axial=getattr(check,"at4_allow_axial_roll",False),
                     adaptive_speed_cap=ref["side_max_speed"]):

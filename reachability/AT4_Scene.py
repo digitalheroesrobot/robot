@@ -28,7 +28,7 @@ class AnalysisBudget:
         if self.cleanup or not isinstance(count,int) or count<2:
             raise ValueError("Invalid AT4 moving side search reservation")
         original=self.remaining()
-        self.end=max(self.end,min(self.started+1800.,self.clock()+max(350.,min(600.,2.*count+60.))))
+        self.end=max(self.end,min(self.started+1800.,self.clock()+max(470.,min(600.,2.*count+60.))))
         return original,self.remaining()
 
     def reserve_collision_samples(self,count):
