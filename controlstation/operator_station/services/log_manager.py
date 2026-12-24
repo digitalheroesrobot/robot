@@ -75,7 +75,7 @@ def start_timestamped_reader(pipe, log_key, source, on_line=None):
                 raw = pipe.readline()
                 if not raw:
                     break
-                line = raw.decode("utf-8", errors="replace").rstrip("\\r\\n")
+                line = raw.decode("utf-8", errors="replace").rstrip(chr(13) + chr(10))
                 write_log(log_key, "PROCESS_OUTPUT", line, source=source)
                 if on_line is not None:
                     on_line(line)
