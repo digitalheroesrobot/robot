@@ -74,14 +74,16 @@ def main():
         QDialog#AdminAddProductDialog QPushButton { color:#55E6D2; background:#10232D; border:1px solid #31515E; border-radius:4px; padding:8px 16px; }
         QDialog#AdminAddProductDialog QPushButton:hover { background:#173744; }
         #AdminPage { color:#D8E2EA; background:#0B1118; }
-        QTabWidget#AdminTabs, QTabWidget#AdminTabs::pane { background:#0B1118; }
+        QTabWidget#AdminTabs { background:#0B1118; border:0; }
+        QTabWidget#AdminTabs::pane { background:#0B1118; border:1px solid #24404C; top:-1px; }
         QTabWidget#AdminTabs>QWidget { background:#0B1118; }
-        #AdminTabs::pane { border:1px solid #24404C; background:#0B1118; }
-        #AdminTabs QTabBar::tab { color:#AFC2CD; background:#0B1C26; border:1px solid #24404C; padding:12px 30px; min-width:130px; font-size:16px; font-weight:800; }
-        #AdminTabs QTabBar::tab:selected { color:#55E6D2; background:#102A35; border-bottom:3px solid #36D9D0; }
-        #AdminProductCard { background:#0C202A; border:1px solid #31515E; border-radius:6px; }
+        #AdminTabs QTabBar { background:#0B1118; border:0; }
+        #AdminTabs QTabBar::tab { color:#AFC2CD; background:#0B1C26; border:1px solid #31515E; border-radius:0px; padding:12px 30px; min-width:130px; font-size:16px; font-weight:800; }
+        #AdminTabs QTabBar::tab:selected { color:#55E6D2; background:#102A35; border:1px solid #36D9D0; }
+        #AdminProductCard { background:#0C202A; border:1px solid #31515E; border-radius:0px; }
         #AdminProductCard QWidget { background:transparent; }
-        #AdminProductCard QPushButton { color:#D8E6EB; background:#10232D; border:1px solid #31515E; border-radius:3px; padding:6px 4px; }
+        #AdminProductCard QPushButton { color:#D8E6EB; background:#10232D; border:1px solid #31515E; border-radius:0px; padding:6px 4px; font-weight:700; }
+        #AdminProductCard QPushButton:checked { color:#F0FFFD; background:#174451; border:2px solid #55E6D2; }
         #AdminProductCard[selected="true"] { border:2px solid #55E6D2; background:#12313D; }
         #AdminPasswordDialog { background:#0B1118; border:1px solid #286071; }
         #AdminPasswordDialog QPushButton, #AdminPage QPushButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:10px 22px; font-weight:800; }
