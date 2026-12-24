@@ -1,8 +1,8 @@
 """Static, lightweight Analysis dashboard and history dialogs."""
 
-from PySide6.QtCore import Qt, QByteArray
+from PySide6.QtCore import Qt, QByteArray, QUrl
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtGui import QColor, QPainter, QPixmap
-from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QPushButton, QProgressBar, QTabWidget, QTableWidget,
@@ -327,12 +327,21 @@ class RobotStatusCard(QFrame):
         model.setFixedWidth(148)
         model.setFixedHeight(330)
         model.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
-        pixmap = QPixmap(138, 178)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
+        fallback = QPixmap(138, 178)
+        fallback.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(fallback)
         QSvgRenderer(QByteArray(_robot_svg())).render(painter)
         painter.end()
-        model.setPixmap(pixmap.scaled(138, 178, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        model.setPixmap(fallback.scaled(
+            138, 178, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        ))
+        self._robot_image_network = QNetworkAccessManager(self)
+        image_request = QNetworkRequest(QUrl(
+            "https://www.iwatani.co.jp/jpn/business/machinery/robot-system/use/images/img06.png"
+        ))
+        reply = self._robot_image_network.get(image_request)
+        reply.finished.connect(lambda: self._set_robot_image(reply, model))
         body.addWidget(model)
 
         joint_panel = QWidget()
@@ -534,6 +543,19 @@ class AnalysisDashboard(QWidget):
         cell_layout.addWidget(name)
         cell_layout.addLayout(value_row)
         layout.addWidget(cell, row, column)
+
+    @staticmethod
+    def _set_robot_image(reply, label):
+        if reply.error():
+            reply.deleteLater()
+            return
+        image = QPixmap()
+        if image.loadFromData(reply.readAll()):
+            label.setPixmap(image.scaled(
+                148, 330, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ))
+        reply.deleteLater()
 
     def _show_production_history(self):
         ProductionHistoryDialog(self).exec()
