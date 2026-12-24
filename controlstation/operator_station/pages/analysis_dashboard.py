@@ -137,8 +137,8 @@ def _panel(title, parent=None):
     frame = QFrame(parent)
     frame.setObjectName("AnalysisPanel")
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(14, 11, 14, 12)
-    layout.setSpacing(8)
+    layout.setContentsMargins(18, 15, 18, 16)
+    layout.setSpacing(12)
     heading = QHBoxLayout()
     label = QLabel(title.upper())
     label.setObjectName("AnalysisSectionTitle")
@@ -156,12 +156,14 @@ def _format_table(table):
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    table.verticalHeader().setDefaultSectionSize(46)
+    table.horizontalHeader().setMinimumHeight(46)
     table.setStyleSheet(
         "QTableWidget { color:#D8E6EB; background:#07121A; alternate-background-color:#0C202A; "
-        "border:1px solid #24404C; gridline-color:#24404C; font-size:13px; }"
+        "border:1px solid #24404C; gridline-color:#24404C; font-size:16px; }"
         "QHeaderView::section { color:#83E9F4; background:#10232D; border:0; "
-        "border-bottom:1px solid #31515E; padding:9px 7px; font-weight:800; }"
-        "QTableWidget::item { padding:7px; }"
+        "border-bottom:1px solid #31515E; padding:12px 10px; font-size:16px; font-weight:800; }"
+        "QTableWidget::item { padding:10px; }"
         "QTableWidget::item:selected { background:#174454; color:#FFFFFF; }"
     )
 
@@ -185,10 +187,10 @@ class ProductionHistoryDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("PRODUCTION HISTORY")
-        self.resize(940, 620)
+        self.resize(1120, 760)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(22, 20, 22, 20)
+        layout.setSpacing(16)
 
         title = QLabel("PRODUCTION HISTORY")
         title.setObjectName("AnalysisDialogTitle")
@@ -230,7 +232,7 @@ class AlarmHistoryDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("ALARM HISTORY")
-        self.resize(1080, 620)
+        self.resize(1280, 760)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(12)
@@ -264,13 +266,13 @@ class AlarmHistoryDialog(QDialog):
 def _dialog_stylesheet():
     return """
         QDialog { background:#0B1118; color:#E5F0F4; }
-        QLabel#AnalysisDialogTitle { color:#55E6D2; font-size:22px; font-weight:900; letter-spacing:1px; }
-        QLabel#AnalysisMuted { color:#8199A5; font-size:11px; }
+        QLabel#AnalysisDialogTitle { color:#55E6D2; font-size:28px; font-weight:900; letter-spacing:1px; }
+        QLabel#AnalysisMuted { color:#8199A5; font-size:14px; }
         QTabWidget::pane { border:1px solid #24404C; background:#07121A; }
-        QTabBar::tab { color:#AFC2CD; background:#10202A; padding:10px 20px; margin-right:3px; }
+        QTabBar::tab { color:#AFC2CD; background:#10202A; padding:14px 24px; margin-right:4px; font-size:16px; font-weight:700; }
         QTabBar::tab:selected { color:#55E6D2; background:#173744; border-bottom:2px solid #16C7D9; }
         QPushButton#AnalysisSecondaryButton { color:#55E6D2; background:#10202A; border:1px solid #286071;
-            border-radius:4px; padding:8px 24px; font-weight:800; }
+            border-radius:6px; padding:11px 28px; font-size:15px; font-weight:800; }
         QPushButton#AnalysisSecondaryButton:hover { background:#173744; }
     """
 
@@ -282,17 +284,36 @@ class RobotStatusCard(QFrame):
         super().__init__(parent)
         self.setObjectName("RobotStatusCard")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(7)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(11)
 
         header = QHBoxLayout()
         name = QLabel(robot_data["name"])
         name.setObjectName("RobotCardTitle")
         header.addWidget(name)
         header.addStretch(1)
+        status_color = {
+            "Running": COLORS["green"],
+            "Idle": "#8799A3",
+            "Stopped": COLORS["yellow"],
+            "Faulted": COLORS["red"],
+        }.get(robot_data["status"], "#8799A3")
+        status_widget = QWidget()
+        status_layout = QHBoxLayout(status_widget)
+        status_layout.setContentsMargins(10, 6, 10, 6)
+        status_layout.setSpacing(9)
+        lamp = QLabel()
+        lamp.setObjectName("RobotStatusLamp")
+        lamp.setFixedSize(16, 16)
+        lamp.setStyleSheet(
+            f"background:{status_color}; border:2px solid #D7E3E8; border-radius:8px;"
+        )
+        status_layout.addWidget(lamp)
         self.status_label = QLabel(robot_data["status"].upper())
         self.status_label.setObjectName("RobotState")
-        header.addWidget(self.status_label)
+        self.status_label.setStyleSheet(f"color:{status_color};")
+        status_layout.addWidget(self.status_label)
+        header.addWidget(status_widget)
         layout.addLayout(header)
 
         body = QHBoxLayout()
@@ -302,29 +323,33 @@ class RobotStatusCard(QFrame):
         model = QLabel()
         model.setObjectName("RobotIllustration")
         model.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        model.setFixedWidth(112)
-        model.setMinimumHeight(164)
-        pixmap = QPixmap(110, 150)
+        model.setFixedWidth(148)
+        model.setMinimumHeight(190)
+        pixmap = QPixmap(138, 178)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
         QSvgRenderer(QByteArray(_robot_svg())).render(painter)
         painter.end()
-        model.setPixmap(pixmap)
+        model.setPixmap(pixmap.scaled(138, 178, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         body.addWidget(model)
 
         joint_panel = QWidget()
         joint_layout = QVBoxLayout(joint_panel)
         joint_layout.setContentsMargins(0, 0, 0, 0)
-        joint_layout.setSpacing(4)
+        joint_layout.setSpacing(9)
 
         column_header = QHBoxLayout()
         column_header.setSpacing(5)
-        for text, width in (("JOINT", 25), ("ANGLE", 49), ("TEMP", 43)):
+        joint_label_header = QLabel("JOINT")
+        joint_label_header.setObjectName("JointColumnHeader")
+        joint_label_header.setFixedWidth(38)
+        column_header.addWidget(joint_label_header)
+        column_header.addStretch(1)
+        for text in ("ANGLE", "TEMP"):
             label = QLabel(text)
             label.setObjectName("JointColumnHeader")
-            label.setFixedWidth(width)
-            if text != "JOINT":
-                label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            label.setFixedWidth(76)
+            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             column_header.addWidget(label)
         joint_layout.addLayout(column_header)
 
@@ -333,7 +358,7 @@ class RobotStatusCard(QFrame):
             row.setSpacing(5)
             joint_label = QLabel(joint)
             joint_label.setObjectName("JointName")
-            joint_label.setFixedWidth(25)
+            joint_label.setFixedWidth(38)
             row.addWidget(joint_label)
 
             bar = QProgressBar()
@@ -341,8 +366,8 @@ class RobotStatusCard(QFrame):
             bar.setRange(0, 100)
             bar.setValue(bar_value)
             bar.setTextVisible(False)
-            bar.setFixedHeight(9)
-            bar.setFixedWidth(66)
+            bar.setFixedHeight(17)
+            bar.setMinimumWidth(90)
             bar.setStyleSheet(
                 "QProgressBar { background:#172630; border:1px solid #304955; border-radius:3px; }"
                 f"QProgressBar::chunk {{ background:{COLORS['red'] if bar_value >= 98 else COLORS['cyan']}; border-radius:2px; }}"
@@ -351,7 +376,7 @@ class RobotStatusCard(QFrame):
 
             angle_label = QLabel(angle)
             angle_label.setObjectName("JointAngle")
-            angle_label.setFixedWidth(49)
+            angle_label.setFixedWidth(76)
             angle_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             row.addWidget(angle_label)
 
@@ -367,7 +392,7 @@ class RobotStatusCard(QFrame):
             temp_label = QLabel(temperature)
             temp_label.setObjectName("JointTemperature")
             temp_label.setStyleSheet(f"color:{temp_color}; font-weight:800;")
-            temp_label.setFixedWidth(43)
+            temp_label.setFixedWidth(76)
             temp_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             row.addWidget(temp_label)
             joint_layout.addLayout(row)
@@ -375,25 +400,7 @@ class RobotStatusCard(QFrame):
         body.addWidget(joint_panel, 1)
         layout.addLayout(body, 1)
 
-        status_row = QHBoxLayout()
-        status_row.addStretch(1)
-        lamp = QLabel()
-        lamp.setObjectName("RobotStatusLamp")
-        lamp.setFixedSize(11, 11)
-        status_color = {
-            "Running": COLORS["green"],
-            "Idle": "#8799A3",
-            "Stopped": COLORS["yellow"],
-            "Faulted": COLORS["red"],
-        }.get(robot_data["status"], "#8799A3")
-        lamp.setStyleSheet(f"background:{status_color}; border:1px solid #B9C9D0; border-radius:6px;")
-        status_row.addWidget(lamp)
-        state_text = QLabel(robot_data["status"].upper())
-        state_text.setObjectName("RobotStatusText")
-        state_text.setStyleSheet(f"color:{status_color};")
-        status_row.addWidget(state_text)
-        status_row.addStretch(1)
-        layout.addLayout(status_row)
+
 
 
 class AnalysisDashboard(QWidget):
@@ -407,29 +414,28 @@ class AnalysisDashboard(QWidget):
             QFrame#RobotStatusCard, QFrame#AnalysisPanel {
                 background:#07121A; border:1px solid #31515E; border-radius:15px;
             }
-            QLabel#RobotCardTitle { color:#F0F6FA; font-size:15px; font-weight:900; letter-spacing:1px; }
-            QLabel#RobotState { color:#83E9F4; background:#10232D; border:1px solid #31515E;
-                border-radius:4px; padding:4px 7px; font-size:10px; font-weight:900; }
+            QLabel#RobotCardTitle { color:#F0F6FA; font-size:19px; font-weight:900; letter-spacing:1px; }
+            QLabel#RobotState { color:#F0F6FA; background:transparent; border:0; padding:0; font-size:15px; font-weight:900; }
             QLabel#RobotIllustration { background:#091720; border:1px solid #203A46; border-radius:9px; }
-            QLabel#JointColumnHeader { color:#8199A5; font-size:9px; font-weight:900; }
-            QLabel#JointName { color:#C5D5DC; font-size:10px; font-weight:800; }
-            QLabel#JointAngle { color:#E5F0F4; font-size:10px; font-family:monospace; }
-            QLabel#JointTemperature { font-size:10px; font-family:monospace; }
-            QLabel#RobotStatusText { font-size:10px; font-weight:900; letter-spacing:1px; }
-            QLabel#AnalysisSectionTitle { color:#C4F4F0; font-size:16px; font-weight:900; letter-spacing:1px; }
-            QLabel#ProductionMetricLabel { color:#9FB6C9; font-size:12px; font-weight:700; }
-            QLabel#ProductionMetricValue { color:#83E9F4; font-size:27px; font-weight:900; font-family:monospace; }
-            QLabel#ProductionMetricUnit { color:#8199A5; font-size:11px; }
-            QLabel#AlarmText { color:#D8E6EB; font-size:12px; font-weight:700; }
-            QLabel#AlarmTime { color:#8199A5; font-size:10px; font-family:monospace; }
+            QLabel#JointColumnHeader { color:#8199A5; font-size:13px; font-weight:900; }
+            QLabel#JointName { color:#C5D5DC; font-size:14px; font-weight:800; }
+            QLabel#JointAngle { color:#E5F0F4; font-size:14px; font-family:monospace; }
+            QLabel#JointTemperature { font-size:14px; font-family:monospace; }
+            QLabel#RobotStatusText { font-size:15px; font-weight:900; letter-spacing:1px; }
+            QLabel#AnalysisSectionTitle { color:#C4F4F0; font-size:20px; font-weight:900; letter-spacing:1px; }
+            QLabel#ProductionMetricLabel { color:#9FB6C9; font-size:15px; font-weight:700; }
+            QLabel#ProductionMetricValue { color:#83E9F4; font-size:34px; font-weight:900; font-family:monospace; }
+            QLabel#ProductionMetricUnit { color:#8199A5; font-size:13px; }
+            QLabel#AlarmText { color:#D8E6EB; font-size:15px; font-weight:700; }
+            QLabel#AlarmTime { color:#8199A5; font-size:13px; font-family:monospace; }
             QPushButton#AnalysisViewAll { color:#55E6D2; background:#0B1C26; border:1px solid #286071;
-                border-radius:4px; padding:5px 13px; font-size:11px; font-weight:900; }
+                border-radius:5px; padding:9px 17px; font-size:14px; font-weight:900; }
             QPushButton#AnalysisViewAll:hover { background:#173744; }
         """)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 13, 14, 14)
-        root.setSpacing(12)
+        root.setContentsMargins(10, 9, 10, 10)
+        root.setSpacing(9)
 
         top_row = QHBoxLayout()
         top_row.setSpacing(12)
@@ -451,7 +457,7 @@ class AnalysisDashboard(QWidget):
         metrics = QGridLayout()
         metrics.setHorizontalSpacing(22)
         metrics.setVerticalSpacing(12)
-        self._add_metric(metrics, 0, 0, "TODAY'S PAINTED UNITS", PRODUCTION_SAMPLE["painted_today"], "units")
+        self._add_metric(metrics, 0, 0, "TODAY'S PAINTED UNITS", PRODUCTION_SAMPLE["painted_today"], "")
         self._add_metric(metrics, 0, 1, "TODAY'S OPERATING TIME", PRODUCTION_SAMPLE["today_time"], "")
         self._add_metric(metrics, 1, 0, "WEEKLY OPERATING TIME", PRODUCTION_SAMPLE["week_time"], "")
         self._add_metric(metrics, 1, 1, "MONTHLY OPERATING TIME", PRODUCTION_SAMPLE["month_time"], "")
