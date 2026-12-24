@@ -8,7 +8,7 @@ import math
 import time
 
 import numpy as np
-from scipy.interpolate import BSpline, BPoly, CubicHermiteSpline
+from scipy.interpolate import BSpline, BPoly, CubicHermiteSpline, CubicSpline
 from scipy.optimize import least_squares
 from scipy.sparse import bsr_matrix, csr_matrix, diags, eye, kron, vstack
 from scipy.spatial.transform import Rotation, Slerp
@@ -107,7 +107,7 @@ def warp_clock(times, fraction):
 
 def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
                                   offset, speed, stop, log, deadline, *,
-                                  source_times=None, surface=None, axial=False):
+                                  source_times=None, surface=None, axial=False, adaptive_speed_cap=None):
     """Optimize all joints against paint pose, original aim and relative speed.
 
     The source clock is immutable. Evaluate every source knot, intermediate
@@ -119,6 +119,9 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
     if len(ts)<4 or len(ts)>1500 or ts[-1]<=0 or speed<=0:
         return
     duration = ts[-1]
+    if adaptive_speed_cap is not None and (not np.isfinite(adaptive_speed_cap)
+            or not 0<speed<=adaptive_speed_cap<=.350):
+        return
     anchors = ts if source_times is None else np.asarray(source_times, float)
     if len(anchors)<2 or anchors[0]!=0 or abs(anchors[-1]-duration)>1e-10:
         return
@@ -151,12 +154,23 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
     pos_scale[[0,-1]]=.000002
     rot_scale=np.full((len(grid),1),.003)
     rot_scale[[0,-1]]=.00005
-    for stage,count in enumerate(counts):
+    if adaptive_speed_cap is not None and len(ts)<=512:
+        # Begin with the existing nonuniform source clock: a cubic basis with
+        # the original knots can represent the dynamically feasible seed
+        # exactly. Uniform resampling alone loses short, high-curvature edges.
+        # Subsequent midpoints improve the geometry without moving a witness.
+        midpoint=(ts[:-1]+ts[1:])*.5
+        break_sets=[ts,np.sort(np.r_[ts,midpoint[np.diff(ts)>.025]]),
+                    np.linspace(0.,duration,counts[-1]-2)]
+        seed_grid=CubicSpline(ts,seed,axis=0)(grid)
+    else:
+        break_sets=[np.linspace(0.,duration,count-2) for count in counts]
+    for stage,breaks in enumerate(break_sets):
+        count=len(breaks)+2
         stop()
         if time.monotonic()>=deadline:
             return
-        stage_deadline=min(deadline,time.monotonic()+max(4.,(deadline-time.monotonic())/(len(counts)-stage)))
-        breaks=np.linspace(0.,duration,count-2)
+        stage_deadline=min(deadline,time.monotonic()+max(4.,(deadline-time.monotonic())/(len(break_sets)-stage)))
         knots=np.r_[[0.]*4,breaks[1:-1],[duration]*4]
         basis=BSpline(knots,np.eye(count),3)
         B=csr_matrix(basis(grid)); D=csr_matrix(basis(grid,1))
@@ -179,9 +193,12 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
             norm=np.linalg.norm(vp,axis=1)
             orientation=(r[:,:,2]-target_r[:,:,2]) if axial else (r-target_r).reshape(-1,9)
             orientation_jac=jr[:,[2,5,8],:] if axial else jr
+            speed_scale=.04*speed if adaptive_speed_cap is None else .04*adaptive_speed_cap
+            speed_residual=(norm-speed)/speed_scale if adaptive_speed_cap is None else np.maximum(norm-adaptive_speed_cap*.98,0.)/speed_scale
+            speed_active=np.ones_like(norm) if adaptive_speed_cap is None else (norm>adaptive_speed_cap*.98).astype(float)
             residues=[((p-target_p)/pos_scale).ravel(),
                       (orientation/rot_scale).ravel(),
-                      (norm-speed)/(.04*speed)]
+                      speed_residual]
             jacobians=[]
             if with_jac:
                 jacobians.extend([_block_jacobian(B,jp/pos_scale[:,:,None]),
@@ -193,8 +210,8 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
                 _,_,jp_minus,_=optimizer_fk_batch(model,q-h*qd,backend,stop)
                 jdot=(jp_plus-jp_minus)/(2*h)
                 direction=vp/np.maximum(norm,1e-10)[:,None]
-                local_q=np.einsum("ni,nij->nj",direction,jdot)[:,None,:]/(.04*speed)
-                local_v=np.einsum("ni,nij->nj",direction,jp)[:,None,:]/(.04*speed)
+                local_q=np.einsum("ni,nij->nj",direction,jdot)[:,None,:]/speed_scale*speed_active[:,None,None]
+                local_v=np.einsum("ni,nij->nj",direction,jp)[:,None,:]/speed_scale*speed_active[:,None,None]
                 jacobians.append(_block_jacobian(B,local_q)+_block_jacobian(D,local_v))
             if surface is not None:
                 residues.append(((p+distance[:,None]*r[:,:,2]-aim)/.00005).ravel())

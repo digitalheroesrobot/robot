@@ -476,6 +476,9 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
                 surface_distance_m=ref.get("paint_surface_distance_m"),
                 source_times=source_times)
+        if ref.get("_at4_moving_side"):
+            for key in ("side_source_times_s","min_cruise_speed","max_cruise_speed"):
+                plan[key]=relative[key]
         if candidate_validator is not None:
             candidate_validator(plan)
         return plan
@@ -603,6 +606,49 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             except PlanRejected as exc:
                 errors.append(str(exc))
                 log(f"[AT4 MOVING SIDE] Initial seed spline rejected: {exc}")
+        # The moving side clock is an adaptive profile, not a constant-speed
+        # cruise. Allocate local time before attempting expensive spline fits.
+        from AT4_Side_Timing import adaptive_clock_candidates
+        from AT4_Constrained_Recovery import constrained_spline_candidates
+        best=[(float("inf"),ts,stationary)]
+        deadline=time.monotonic()+120.
+        def certify_side(spline,clock):
+            try:
+                # Roll freedom is allowed only by the existing surface policy.
+                revised=None
+                if getattr(check,"at4_allow_axial_roll",False):
+                    revised,_=axial_recovery_reference(poses,clock,spline,model)
+                plan=certify(spline,clock,revised)
+                if revised is not None:plan["_at4_revised_poses"]=revised
+                return plan
+            except PlanRejected as exc:
+                errors.append(str(exc))
+                log(f"[AT4 SIDE CLOCK] candidate rejected: {exc}")
+                return None
+        for clock,q,score in adaptive_clock_candidates(model,poses,ts,stationary,
+                limits,velocity,offset,ref["side_max_speed"],ref.get("side_corridor"),
+                stop,log,deadline):
+            best.append((score,clock,q))
+            best.sort(key=lambda entry:entry[0])
+            best=best[:2]
+            for spline in (BPoly.from_power_basis(CubicSpline(clock,q,axis=0)),
+                           _bounded_joint_path(clock,q)):
+                plan=certify_side(spline,clock)
+                if plan is not None:return plan
+        # Fit the best time allocations using a speed CAP objective rather
+        # than pulling every sample back to the original mean cruise.
+        for _,clock,q in best:
+            stop()
+            fit_targets=[(p+offset+velocity*t,r) for (p,r),t in zip(reference_fk,clock)]
+            for spline in constrained_spline_candidates(clock,fit_targets,q,model,limits,
+                    velocity,offset,ref["cruise_speed"],stop,log,time.monotonic()+90.,
+                    source_times=clock,surface=getattr(check,"at4_surface_fit",None),
+                    axial=getattr(check,"at4_allow_axial_roll",False),
+                    adaptive_speed_cap=ref["side_max_speed"]):
+                plan=certify_side(spline,clock)
+                if plan is not None:return plan
+        raise PlanRejected("Moving side adaptive search could not certify every source witness "
+            "inside the selected window: "+"; ".join(dict.fromkeys(errors[-8:])))
     for reverse in (False,True):
         optimization_deadline=None
         previous=None; old=None; q=np.empty_like(stationary)
@@ -981,6 +1027,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             if not math.isclose(section["painting_speed_mm_s"],timing["speed"]*1000.,abs_tol=1e-7):
                 raise PlanRejected("Moving side AT2 speed or timing changed")
             ref=moving_side_reference(section,source,transform,x,settings,model,timing,stop)
+            ref["side_corridor"]=corridor
             poses=np.asarray(section["poses"],float)
             check=surface_check(section,source,transform,settings["scale"],settings["nominal_mm"],
                                 float(job["approved_tilt_deg"]),model,stop)
@@ -1200,7 +1247,7 @@ def schedule_atx(prepared,model,limits,initial,settings,collision_at_x,
 
 
 def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
-                        stop=lambda:None,log=lambda _:None,ik=full_pose_ik, *, progress=None, collision_budget=None):
+                        stop=lambda:None,log=lambda _:None,ik=full_pose_ik, *, progress=None, collision_budget=None, search_budget=None):
     """Validate only actual conveyor-compensated spray strokes.
 
     Each group is an independent painting certificate, NOT a connected robot
@@ -1256,6 +1303,9 @@ def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
                     if not valid:
                         raise PlanRejected(f"Moving scene rejected painting state at X={position:.6f}m, t={start+sample:.4f}s")
         try:
+            if item["ref"].get("_at4_moving_side") and search_budget is not None:
+                before,after=search_budget(item["rows"])
+                log(f"[AT4 BUDGET] Moving side numerical search: {before:.1f}s → {after:.1f}s (bounded)")
             with progress.stage(f"{label}: moving IK and trajectory optimization"):
                 paint=paint_candidate(item["ref"],item["poses"],item["check"],model,limits,
                     axis*(x-item["x"]),velocity,stop,ik,log,
@@ -1263,6 +1313,10 @@ def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
         except PlanRejected as exc:
             raise PlanRejected(f"{label}: compensated painting trajectory rejected: {exc}; fixed ATX timing preserved") from exc
         phases.append((start,paint,item))
+        if item["ref"].get("_at4_moving_side"):
+            log(f"[AT4 MOVING SIDE] certified relative TCP speed "
+                f"{paint['min_cruise_speed']*1000:.2f}–{paint['max_cruise_speed']*1000:.2f} mm/s; "
+                f"mean target {item['speed']*1000:.2f} mm/s, unchanged conveyor window")
         log(f"[AT4 PAINT ONLY] {label}: PASS X={x:.6f}..{x+conveyor*paint['duration']:.6f}m, "
             f"{paint['duration']:.3f}s, {item['speed']*1000:.3f} mm/s")
     stop()
