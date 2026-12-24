@@ -712,6 +712,7 @@ class PaintingOrchestrator(QObject):
                 f"HOME return failed for robot(s): {failed}. Check the individual HOME logs, then retry RESET.",
             )
         else:
+            self._finish_production_session()
             self._armed = False
             self._product = None
             self._objects.clear()
