@@ -389,7 +389,7 @@ class MegaPoseCameraWidget(QWidget):
 
     def _on_process_log_line(self, line):
         self._log_buffer.append(line)
-        self.log_output.emit(line + "\\n")
+        self.log_output.emit(line + "\n")
 
     def _forward_log_output(self):
         return
@@ -436,7 +436,7 @@ class MegaPoseCameraWidget(QWidget):
     def _detect_camera_disconnect(self):
         if self._stop_requested:
             return False
-        recent_log = "\\n".join(self._log_buffer).lower()
+        recent_log = "\n".join(self._log_buffer).lower()
         camera_errors = (
             "frame didn't arrive",
             "no device connected",
