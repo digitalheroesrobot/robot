@@ -41,8 +41,13 @@ class AdminAddProductDialog(QDialog):
         form.addRow("STL", stl_row)
         left.addLayout(form)
 
+        self.model_show_button = QPushButton("3D MODEL SHOW")
+        self.model_show_button.setMinimumHeight(92)
+        self.model_show_button.clicked.connect(self._show_model)
+        left.addWidget(self.model_show_button)
         self.preview = STLPreview(interactive=False)
         self.preview.setMinimumSize(300, 250)
+        self.preview.hide()
         left.addWidget(self.preview, 1)
 
         path_row = QHBoxLayout()
@@ -100,6 +105,13 @@ class AdminAddProductDialog(QDialog):
         footer.addWidget(ok)
         root.addLayout(footer)
 
+    def _show_model(self):
+        if not self.stl_edit.text():
+            QMessageBox.information(self, "3D MODEL", "Select an STL file first.")
+            return
+        self.model_show_button.hide()
+        self.preview.show()
+
     def _choose_stl(self):
         filename, _ = QFileDialog.getOpenFileName(
             self, "Select STL", str(Path.home()), "STL files (*.stl *.STL)"
@@ -108,6 +120,7 @@ class AdminAddProductDialog(QDialog):
             self.stl_edit.setText(filename)
             try:
                 self.preview.set_path(filename)
+                self.model_show_button.setText("3D MODEL SHOW")
             except Exception as exc:
                 QMessageBox.warning(self, "STL PREVIEW", str(exc))
 
