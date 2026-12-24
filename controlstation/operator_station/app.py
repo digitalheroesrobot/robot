@@ -80,11 +80,13 @@ def main():
         #AdminTabs QTabBar { background:#0B1118; border:0; }
         #AdminTabs QTabBar::tab { color:#AFC2CD; background:#0B1C26; border:1px solid #31515E; border-radius:0px; padding:12px 30px; min-width:130px; font-size:16px; font-weight:800; }
         #AdminTabs QTabBar::tab:selected { color:#55E6D2; background:#102A35; border:1px solid #36D9D0; }
+        QFrame#AdminActionFrame { background:#0B1C26; border:1px solid #31515E; }
+        QFrame#AdminProductsFrame { background:#07121A; border:1px solid #31515E; }
         #AdminProductCard { background:#0C202A; border:1px solid #31515E; border-radius:0px; }
         #AdminProductCard QWidget { background:transparent; }
         #AdminProductCard QPushButton { color:#D8E6EB; background:#10232D; border:1px solid #31515E; border-radius:0px; padding:6px 4px; font-weight:700; }
-        #AdminProductCard QPushButton:checked { color:#F0FFFD; background:#174451; border:2px solid #55E6D2; }
-        #AdminProductCard[selected="true"] { border:2px solid #55E6D2; background:#12313D; }
+        #AdminProductCard QPushButton:checked { color:#FFFFFF; background:#087F86; border:3px solid #83FFF0; font-weight:900; }
+        #AdminProductCard[selected="true"] { border:3px solid #83FFF0; background:#16414B; }
         #AdminPasswordDialog { background:#0B1118; border:1px solid #286071; }
         #AdminPasswordDialog QPushButton, #AdminPage QPushButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:10px 22px; font-weight:800; }
         #AdminPage QPushButton:checked { color:#07121A; background:#55E6D2; border:1px solid #83E9F4; }
