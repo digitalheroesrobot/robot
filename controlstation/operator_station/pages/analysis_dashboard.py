@@ -1,8 +1,9 @@
 """Static, lightweight Analysis dashboard and history dialogs."""
 
-from PySide6.QtCore import Qt, QByteArray, QUrl
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
@@ -325,24 +326,22 @@ class RobotStatusCard(QFrame):
         model = QLabel()
         model.setObjectName("RobotIllustration")
         model.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        model.setFixedWidth(148)
-        model.setFixedHeight(330)
+        model.setFixedWidth(190)
+        model.setFixedHeight(300)
         model.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
-        fallback = QPixmap(138, 178)
-        fallback.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(fallback)
-        QSvgRenderer(QByteArray(_robot_svg())).render(painter)
-        painter.end()
-        model.setPixmap(fallback.scaled(
-            138, 178, Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        ))
-        self._robot_image_network = QNetworkAccessManager(self)
-        image_request = QNetworkRequest(QUrl(
-            "https://www.iwatani.co.jp/jpn/business/machinery/robot-system/use/images/img06.png"
-        ))
-        reply = self._robot_image_network.get(image_request)
-        reply.finished.connect(lambda: self._set_robot_image(reply, model))
+        image_path = Path(__file__).resolve().parent / "assets" / "industrial_robot.svg"
+        renderer = QSvgRenderer(str(image_path))
+        image = QPixmap(190, 280)
+        image.fill(Qt.GlobalColor.transparent)
+        if renderer.isValid():
+            from PySide6.QtGui import QPainter
+            painter = QPainter(image)
+            renderer.render(painter)
+            painter.end()
+            model.setPixmap(image)
+        else:
+            model.setText("ROBOT IMAGE\nNOT FOUND")
+            model.setStyleSheet("color:#91A9B5; font-size:13px; font-weight:800;")
         body.addWidget(model)
 
         joint_panel = QWidget()
@@ -544,19 +543,6 @@ class AnalysisDashboard(QWidget):
         cell_layout.addWidget(name)
         cell_layout.addLayout(value_row)
         layout.addWidget(cell, row, column)
-
-    @staticmethod
-    def _set_robot_image(reply, label):
-        if reply.error():
-            reply.deleteLater()
-            return
-        image = QPixmap()
-        if image.loadFromData(reply.readAll()):
-            label.setPixmap(image.scaled(
-                148, 330, Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            ))
-        reply.deleteLater()
 
     def _show_production_history(self):
         ProductionHistoryDialog(self).exec()
