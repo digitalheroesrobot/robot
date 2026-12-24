@@ -517,9 +517,9 @@ class MegaPoseCameraWidget(QWidget):
                 painter.drawPixmap(ox, oy, pix)
             if self._message:
                 banner = QRect(
-                    ox + 8,
-                    oy + pix.height() - 42,
-                    max(0, pix.width() - 16),
+                    8,
+                    max(0, self.height() - 42),
+                    max(0, self.width() - 16),
                     34,
                 )
                 painter.fillRect(banner, Qt.GlobalColor.black)
@@ -528,17 +528,17 @@ class MegaPoseCameraWidget(QWidget):
                     Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                     self._message)
             if self._pending_bbox is not None:
-                area = self._image_rect()
-                if not area.isEmpty():
-                    sx = area.width() / self._pixmap.width()
-                    sy = area.height() / self._pixmap.height()
+                scaled_pixmap, source_x, source_y = self._display_geometry()
+                if not scaled_pixmap.isNull():
+                    sx = scaled_pixmap.width() / self._pixmap.width()
+                    sy = scaled_pixmap.height() / self._pixmap.height()
                     x, y, w, h = self._pending_bbox
                     preview_rect = QRect(
-                        round(area.x() + x * sx),
-                        round(area.y() + y * sy),
+                        round(x * sx - source_x),
+                        round(y * sy - source_y),
                         round(w * sx),
                         round(h * sy),
-                    )
+                    ).intersected(self.rect())
                     painter.setPen(QPen(Qt.GlobalColor.green, 2))
                     painter.drawRect(preview_rect)
             if self._drag_start is not None and self._drag_end is not None:
@@ -549,12 +549,22 @@ class MegaPoseCameraWidget(QWidget):
             painter.setPen(QPen(QColor("#B00020"), 5))
             painter.drawRect(self.rect().adjusted(2, 2, -3, -3))
 
+    def _display_geometry(self):
+        if self._pixmap.isNull() or self.width() <= 0 or self.height() <= 0:
+            return QPixmap(), 0, 0
+        pix = self._pixmap.scaled(
+            self.size(),
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        source_x = max(0, (pix.width() - self.width()) // 2)
+        source_y = max(0, (pix.height() - self.height()) // 2)
+        return pix, source_x, source_y
+
     def _image_rect(self):
         if self._pixmap.isNull():
             return QRect()
-        scale = min(self.width()/self._pixmap.width(), self.height()/self._pixmap.height())
-        w, h = int(self._pixmap.width()*scale), int(self._pixmap.height()*scale)
-        return QRect((self.width()-w)//2, (self.height()-h)//2, w, h)
+        return self.rect()
 
     def mousePressEvent(self, event):
         self.setFocus()
@@ -578,10 +588,16 @@ class MegaPoseCameraWidget(QWidget):
             area = self._image_rect()
             rect = rect.intersected(area)
             if rect.width() >= 5 and rect.height() >= 5 and not area.isEmpty():
-                sx, sy = self._pixmap.width()/area.width(), self._pixmap.height()/area.height()
+                scaled_pixmap, source_x, source_y = self._display_geometry()
+                if scaled_pixmap.isNull():
+                    return
+                sx = self._pixmap.width() / scaled_pixmap.width()
+                sy = self._pixmap.height() / scaled_pixmap.height()
                 self._pending_bbox = [
-                    round((rect.x()-area.x())*sx), round((rect.y()-area.y())*sy),
-                    round(rect.width()*sx), round(rect.height()*sy),
+                    max(0, round((rect.x() + source_x) * sx)),
+                    max(0, round((rect.y() + source_y) * sy)),
+                    round(rect.width() * sx),
+                    round(rect.height() * sy),
                 ]
                 self._message = "ROI READY. Press ENTER to confirm or ESC to cancel."
             self._drag_start = self._drag_end = None
