@@ -475,7 +475,7 @@ class MegaPoseCameraWidget(QWidget):
                 painter.drawRect(QRect(self._drag_start, self._drag_end).normalized())
         if self._pose_alert_active:
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor("#FF4057"), 5))
+            painter.setPen(QPen(QColor("#B00020"), 5))
             painter.drawRect(self.rect().adjusted(2, 2, -3, -3))
 
     def _image_rect(self):
