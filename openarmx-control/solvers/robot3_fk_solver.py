@@ -21,8 +21,6 @@ JOINT_NAMES = [f"openarmx_robot3_left_joint{index}" for index in range(1, 8)]
 REQUEST_TOPIC = "/openarmx_fk_solver/robot3/request"
 RESPONSE_TOPIC = "/openarmx_fk_solver/robot3/response"
 
-WORLD_TRANSLATION = (1.7, -0.45, 0.8)
-WORLD_RPY = (0.0, 0.0, math.radians(90))
 
 
 def build_robot_description():
@@ -75,8 +73,7 @@ class Robot3KdlFkSolver(Node):
         self.response_pub = self.create_publisher(String, RESPONSE_TOPIC, 10)
         self.get_logger().info(
             "READY: Robot 3 KDL chain loaded from the MoveIt Xacro model; "
-            f"{self.chain.getNrOfJoints()} joints, TCP={TCP_LINK}, "
-            "output frame=world (static launch world pose)."
+            f"{self.chain.getNrOfJoints()} joints, TCP={TCP_LINK}."
         )
 
     def _calculate_pose(self, positions):
@@ -94,12 +91,6 @@ class Robot3KdlFkSolver(Node):
         result = self.fk_solver.JntToCart(joints, frame)
         if result < 0:
             raise RuntimeError(f"KDL FK failed with status {result}.")
-
-        world_transform = PyKDL.Frame(
-            PyKDL.Rotation.RPY(*WORLD_RPY),
-            PyKDL.Vector(*WORLD_TRANSLATION),
-        )
-        frame = world_transform * frame
 
         qx, qy, qz, qw = frame.M.GetQuaternion()
         return [
