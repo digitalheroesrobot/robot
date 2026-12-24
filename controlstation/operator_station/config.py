@@ -8,7 +8,7 @@ ACTIVE_ROBOTS = (1,)
 PAINTING_SPEED_UPDATE_HZ = 2.0
 
 ROBOT_START_X = {
-    1: 0.590,
+    1: 0.410,
     2: 0.254,
     3: 0.950,
 }
