@@ -32,11 +32,11 @@ class AdminAddProductDialog(QDialog):
         self.setObjectName("AdminAddProductDialog")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(8)
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(12)
+        body.setSpacing(16)
 
         left_panel = QVBoxLayout()
         left_panel.setSpacing(4)
@@ -143,6 +143,7 @@ class AdminAddProductDialog(QDialog):
             self._camera_host = self.megapose_widget.parentWidget()
             self._camera_layout = self._camera_host.layout() if self._camera_host is not None else None
             self.megapose_widget.setParent(self.camera_frame)
+            self.megapose_widget.setProperty('admin_fill_camera', True)
             self.megapose_widget.setMinimumSize(558, 418)
             self.megapose_widget.setMaximumSize(558, 418)
             self.megapose_widget.setFixedSize(558, 418)
@@ -310,6 +311,7 @@ class AdminAddProductDialog(QDialog):
                 self._camera_layout.insertWidget(0, self.megapose_widget, 1)
             else:
                 self.megapose_widget.setParent(self._camera_host)
+            self.megapose_widget.setProperty('admin_fill_camera', False)
             if self._camera_original_height:
                 self.megapose_widget.setFixedHeight(self._camera_original_height)
         super().done(result)
