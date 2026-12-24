@@ -1,5 +1,40 @@
 """Global Operator Station painting-cell configuration."""
 
+from pathlib import Path
+
+OPERATOR_STATION_DIR = Path(__file__).resolve().parent
+LOG_DIRECTORY = OPERATOR_STATION_DIR / "logs"
+
+LOG_FILENAMES = {
+    "robot1_painting": "robot1_painting.log",
+    "robot2_painting": "robot2_painting.log",
+    "robot3_painting": "robot3_painting.log",
+    "robot1_home": "robot1_home.log",
+    "robot2_home": "robot2_home.log",
+    "robot3_home": "robot3_home.log",
+    "real": "real.log",
+    "simulation": "simulation.log",
+    "robot1_fk_solver": "robot1_fk_solver.log",
+    "robot2_fk_solver": "robot2_fk_solver.log",
+    "robot3_fk_solver": "robot3_fk_solver.log",
+    "work_orchestrator": "work_orchestrator.log",
+    "hmi_diagnostics": "hmi_diagnostics.log",
+    "megapose_camera": "megapose_camera.log",
+    "production_summary": "production_summary.log",
+}
+
+ROBOT_PAINTING_LOG_KEYS = {
+    1: "robot1_painting",
+    2: "robot2_painting",
+    3: "robot3_painting",
+}
+ROBOT_HOME_LOG_KEYS = {
+    1: "robot1_home",
+    2: "robot2_home",
+    3: "robot3_home",
+}
+
+
 # Robots listed here are the only robots required and scheduled by the HMI.
 # Robot 2 and 3 controller filenames are reserved for the planned scripts.
 ACTIVE_ROBOTS = (1,2,3)
