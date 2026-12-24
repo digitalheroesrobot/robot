@@ -75,7 +75,7 @@ class AdminAddProductDialog(QDialog):
 
         self.preview_frame = QFrame()
         self.preview_frame.setObjectName("AdminPreviewFrame")
-        self.preview_frame.setFixedSize(369, 224)
+        self.preview_frame.setFixedSize(357, 224)
         self.preview_frame.setStyleSheet(
             "QFrame#AdminPreviewFrame { background:#07121A; border:1px solid #31515E; }"
         )
