@@ -358,7 +358,7 @@ class PaintingOrchestrator(QObject):
                 }
                 self._write_log(
                     "HOME_PROCESS_STARTED",
-                    f"robot={robot} pid={process.pid} script={script.name} log={log_path}",
+                    f"robot={robot} pid={process.pid} script={script.name} log={log_file_path}",
                 )
             except OSError as error:
                 if log is not None:
@@ -523,7 +523,8 @@ class PaintingOrchestrator(QObject):
 
         script = self.SCRIPTS_DIR / ROBOT_CONTROL_SCRIPTS[robot]
         csv_file = Path(task["csv_file"]).expanduser()
-        log_path = Path(ROBOT_LOG_FILES[robot])
+        log_key = ROBOT_PAINTING_LOG_KEYS[robot]
+        log_file_path = daily_log_path(log_key)
         command = (
             "set -eo pipefail; source /opt/ros/humble/setup.bash; "
             f"source {shlex.quote(str(self.SETUP_FILE))}; "
