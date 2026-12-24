@@ -496,10 +496,25 @@ class MegaPoseCameraWidget(QWidget):
         painter = QPainter(self)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
         if not self._pixmap.isNull():
-            pix = self._pixmap.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                      Qt.TransformationMode.SmoothTransformation)
-            ox, oy = (self.width()-pix.width())//2, (self.height()-pix.height())//2
-            painter.drawPixmap(ox, oy, pix)
+            aspect_mode = (
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding
+                if self.property("admin_fill_camera")
+                else Qt.AspectRatioMode.KeepAspectRatio
+            )
+            pix = self._pixmap.scaled(
+                self.size(), aspect_mode, Qt.TransformationMode.SmoothTransformation
+            )
+            if self.property("admin_fill_camera"):
+                source_x = max(0, (pix.width() - self.width()) // 2)
+                source_y = max(0, (pix.height() - self.height()) // 2)
+                painter.drawPixmap(
+                    self.rect(), pix,
+                    QRect(source_x, source_y, self.width(), self.height())
+                )
+                ox = oy = 0
+            else:
+                ox, oy = (self.width()-pix.width())//2, (self.height()-pix.height())//2
+                painter.drawPixmap(ox, oy, pix)
             if self._message:
                 banner = QRect(
                     ox + 8,
