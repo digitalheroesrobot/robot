@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .window import OperatorHMI
 from .config import ACTIVE_ROBOTS, USE_FAKE_MEGAPOSE
+from .services.log_manager import start_timestamped_reader
 from .services.robot_environment_manager import RobotEnvironmentManager
 from .services.robot_status_monitor import RobotStatusMonitor
 from .widgets.rviz_embed import RvizRenderPanelWidget
@@ -128,7 +129,7 @@ def main():
     painting_orchestrator = PaintingOrchestrator(window)
 
     fk_solver_processes = {}
-    fk_solver_logs = {}
+    fk_solver_log_readers = {}
 
     def start_fk_solvers():
         workspace = Path(__file__).resolve().parents[2]
@@ -143,21 +144,18 @@ def main():
                 raise FileNotFoundError(
                     f"Robot {robot_id} KDL solver not found: {solver_script}"
                 )
-            log_file = open(
-                f"/tmp/operator_station_robot{robot_id}_fk_solver.log",
-                "wb",
-                buffering=0,
-            )
             process = subprocess.Popen(
                 [sys.executable, str(solver_script)],
                 cwd=str(workspace),
                 stdin=subprocess.DEVNULL,
-                stdout=log_file,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
             fk_solver_processes[robot_id] = process
-            fk_solver_logs[robot_id] = log_file
+            fk_solver_log_readers[robot_id] = start_timestamped_reader(
+                process.stdout, f"robot{robot_id}_fk_solver", f"robot{robot_id}_fk_solver"
+            )
 
     def stop_fk_solvers():
         for robot_id, process in fk_solver_processes.items():
@@ -169,9 +167,7 @@ def main():
                     process.kill()
                     process.wait(timeout=2.0)
         fk_solver_processes.clear()
-        for log_file in fk_solver_logs.values():
-            log_file.close()
-        fk_solver_logs.clear()
+        fk_solver_log_readers.clear()
 
     start_fk_solvers()
     visualization.entry_crossed.connect(painting_orchestrator.handle_entry_crossing)
