@@ -121,7 +121,8 @@ class AdminAddProductDialog(QDialog):
         left_grid.addWidget(make_label("POSE"), 4, 0)
         left_grid.addWidget(self.pose_edit, 4, 1)
         left_panel.addLayout(left_grid)
-        body.addLayout(left_panel, 0, Qt.AlignmentFlag.AlignTop)
+        body.addLayout(left_panel, 0)
+        body.setAlignment(left_panel, Qt.AlignmentFlag.AlignTop)
 
         right_panel = QVBoxLayout()
         right_panel.setSpacing(2)
