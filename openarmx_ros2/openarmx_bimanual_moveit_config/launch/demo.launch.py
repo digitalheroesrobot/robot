@@ -524,6 +524,7 @@ def real_hardware_moveit_nodes(context, moveit_params, rviz_config):
         )
 
     parameters = dict(moveit_params)
+    parameters.pop("sensors", None)
     planning_parameters = dict(
         parameters.get("robot_description_planning", {})
     )
@@ -554,7 +555,7 @@ def real_hardware_moveit_nodes(context, moveit_params, rviz_config):
         output="screen",
         parameters=[
             parameters,
-            {"capabilities": "move_group/ExecuteTaskSolutionCapability"},
+            # {"capabilities": "move_group/ExecuteTaskSolutionCapability"},
         ],
     )
     rviz_node = Node(

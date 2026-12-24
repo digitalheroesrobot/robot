@@ -72,8 +72,8 @@ def main():
     parser = argparse.ArgumentParser(
         description="Write synthetic MegaPose poses to the live Control Station pose bridge."
     )
-    parser.add_argument("--start-x", type=float, default=-0.2)
-    parser.add_argument("--end-x", type=float, default=2.0)
+    parser.add_argument("--start-x", type=float, default=-0.5)
+    parser.add_argument("--end-x", type=float, default=1.5)
     parser.add_argument("--speed", type=float, default=0.03,
                         help="Conveyor velocity in m/s.")
     parser.add_argument("--rate", type=float, default=5.0,

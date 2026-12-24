@@ -125,6 +125,7 @@ def simulation_moveit_nodes(context, moveit_params, rviz_config):
     acceleration_limit = int(acceleration_value)
 
     parameters = dict(moveit_params)
+    parameters.pop("sensors", None)
     planning_parameters = dict(
         parameters.get("robot_description_planning", {})
     )

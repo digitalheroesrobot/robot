@@ -6,3 +6,4 @@ install/
 *.pyc
 live_data/
 roi_tracking/*
+controlstation/operator_station/products/

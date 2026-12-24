@@ -613,7 +613,7 @@ class OpenArmXCSVTcpJsonPath(Node):
 
         batch_started_at = time.monotonic()
         self.fk_request_pub.publish(request)
-        response_deadline = batch_started_at + 30.0
+        response_deadline = batch_started_at + 50.0
         while rclpy.ok() and request_id not in self._fk_responses:
             if time.monotonic() >= response_deadline:
                 raise RuntimeError(
