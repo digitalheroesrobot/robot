@@ -32,7 +32,10 @@ def write_log(log_key, event, message="", level="INFO", source="operator_station
 
 
 def append_production_session(record):
-    path = log_path("production_summary")
+    day = str(record.get("date") or datetime.now().astimezone().strftime("%Y-%m-%d"))
+    directory = LOG_DIRECTORY / day
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / LOG_FILENAMES["production_summary"]
     payload = dict(record)
     payload.setdefault("schema_version", 1)
     with path.open("a", encoding="utf-8") as stream:
