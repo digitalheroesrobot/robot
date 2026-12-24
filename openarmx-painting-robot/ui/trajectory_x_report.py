@@ -183,8 +183,8 @@ class ATXPoseReport(QDialog):
                 (f" · {len(route['side_partials'])} painting runs." if route.get("side_partials") else "")+
                 (f" PARTIAL: {len(route['uncovered_reachable_pose_ids'])} reachable controls remain unscheduled; approval required."
                  if route.get("baseline_first_status")=="PARTIAL_WINDOW_SINGLE_RUN" else "")+
-                (f" · ADAPTIVE BASELINE ±{route['side_baseline']['corridor_mm']:.1f} mm (target ±{route['side_baseline']['target_corridor_mm']:.1f} mm); approval required."
-                 if route.get("side_baseline",{}).get("adaptive_baseline") else ""))
+                (f" · Planned baseline envelope ±{route['side_baseline']['corridor_mm']:.1f} mm (coverage first)."
+                 if route.get("side_baseline",{}).get("fixed_baseline") else ""))
             self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
             if hasattr(self,"route_choice"):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
@@ -298,14 +298,10 @@ class ATXPoseReport(QDialog):
 
     def confirm_partial(self,routes):
         partial=[r["group"] for r in routes if r.get("uncovered_pose_ids") or r.get("uncovered_surface_ids") or r.get("uncovered_guide_edges")]
-        adaptive=[r for r in routes if r.get("side_baseline",{}).get("adaptive_baseline")]
-        if not partial and not self.failed_groups and not adaptive:return True
+        if not partial and not self.failed_groups:return True
         detail=("Partial groups: "+", ".join(map(str,partial))+". " if partial else "")
         detail+=("Unavailable groups: "+", ".join(str(r["group"]) for r in self.failed_groups)+". "
                  if self.failed_groups else "")
-        for r in adaptive:
-            b=r["side_baseline"]
-            detail+=f"Group {r['group']}: preferred ±{b['target_corridor_mm']:.1f} mm was not feasible; the CAD-checked recovery needs ±{b['corridor_mm']:.1f} mm (actual deviation {b['max_deviation_mm']:.1f} mm). Selected X window and zero internal transfer time are unchanged. AT2 and AT4 must still pass. "
         return QMessageBox.question(self,"Approve provisional ATX route",detail+
             "Only scheduled controls become motion rows; unscheduled side anchors remain visible as reference points. Continue?",
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
@@ -360,7 +356,7 @@ class ATXPoseReport(QDialog):
                       if status=="PARTIAL_WINDOW_SINGLE_RUN" else "Not schedulable as one checked spray-on run. Separate trial strokes are preview-only, not exportable. "
                       if status=="CONTINUOUS_ROUTE_UNRESOLVED" else "")
             if baseline and baseline.get("adaptive_baseline"):
-                strategy=f"ADAPTIVE BASELINE (approval required): preferred ±{baseline['target_corridor_mm']:.1f} mm; recovery corridor ±{baseline['corridor_mm']:.1f} mm. One continuous spray-on run. "
+                strategy+=f"Coverage-first baseline: actual planned envelope ±{baseline['corridor_mm']:.1f} mm; no preset width limit. "
             if single and not route["side_partials"][0].get("stationary_start_checked",True):
                 strategy+="Some nozzle poses are changed or reachable only later; fresh stationary AT2 and moving AT4 are required. "
             if baseline and baseline.get("fixed_baseline"):
@@ -390,7 +386,7 @@ class ATXPoseReport(QDialog):
                         if original_span is not None else "(new feasible schedule). ")
             self.route_info.setText(self.route_info.text()+"\n"+
                 f"{'Fixed' if fixed else 'Virtual'} World X baseline: {baseline['world_x_m']:.6f} m · "
-                f"actual compensated X span {baseline['span_mm']:.1f} mm · {'required' if fixed else 'preferred'} ±{baseline.get('target_corridor_mm',baseline['corridor_mm']):.1f} mm · planned envelope ±{baseline['corridor_mm']:.1f} mm. "
+                f"actual compensated X span {baseline['span_mm']:.1f} mm · planned envelope ±{baseline['corridor_mm']:.1f} mm. "
                 +comparison+
                 ("Virtual strip alignment only — not actual robot motion. " if virtual else
                  "Moving TCP preview; CAD is shown at the selected start X for reference. "

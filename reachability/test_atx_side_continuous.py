@@ -189,6 +189,30 @@ class ContinuousTests(unittest.TestCase):
                 self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],(.55-.5)/.03)
                 self.assertTrue(all(r["_atx_side_corridor_mm"]==route["side_baseline"]["corridor_mm"] for r in dense))
 
+    def test_wider_full_coverage_precedes_any_narrow_partial_search(self):
+        from core.atx_side_baseline import baseline_first_route
+        self.cat["_side_schedule"]["corridor_mm"]=20.
+        calls=[]
+        def checked(*args,**kwargs):
+            # The final positional parameter is the required anchor set;
+            # the old code searched partial candidates at width 20 first.
+            ids=args[14]
+            width=kwargs["fixed_context"][1]
+            calls.append((len(ids),width))
+            if width<=20.:
+                self.assertEqual(len(ids),9,"narrow subset must not preempt full coverage")
+                return None
+            return baseline_first_route(*args,**kwargs)
+        with patch("core.atx_side_baseline.baseline_first_route",side_effect=checked):
+            route=self.run_select("robot3",PlaneSearch())
+        self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
+        self.assertIn((9,500.),calls)
+        baseline=route["side_baseline"]
+        self.assertGreater(baseline["max_deviation_mm"],20.)
+        self.assertLess(baseline["corridor_mm"],500.)
+        self.assertAlmostEqual(route["spray_off_time_s"],0.)
+        self.assertEqual(len(route["side_partials"]),1)
+
     def test_adaptive_recovery_never_activates_unsafe_geometry(self):
         self.cat["_side_schedule"]["corridor_mm"]=4.
         search=PlaneSearch()

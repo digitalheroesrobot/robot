@@ -6582,14 +6582,9 @@ class MainWindow(QMainWindow):
         handoff=self._atx_handoff
         try:
             self._validate_atx_handoff(handoff)
-            from PySide6.QtWidgets import QInputDialog
-            from core.atx_side_surface import DEFAULT_CORRIDOR_MM
-            prefs=QSettings("DigitalHeroesRobot","OpenArmXControlStation")
-            width,ok=QInputDialog.getDouble(self,"Side Surface Coverage","Preferred baseline half-width (± mm; coverage first)",
-                float(prefs.value("atx/side_corridor_mm",DEFAULT_CORRIDOR_MM)),1.,500.,1)
-            if not ok:return
-            prefs.setValue("atx/side_corridor_mm",width)
-            handoff["catalogue"]["_side_schedule"]["corridor_mm"]=width
+            # Automatic coverage-first planning: no manual baseline-width
+            # prompt and no saved 20 mm constraint on the selected route.
+            handoff["catalogue"]["_side_schedule"].pop("corridor_mm",None)
             from core.ui_analysis_preparation import prepare_side_optimization
             from ui.standard_waypoints_dialog import StandardProgressDialog
             self._atx_stop=threading.Event()
@@ -6710,11 +6705,9 @@ class MainWindow(QMainWindow):
         routes=list(routes if routes is not None else (pending if finish else pending[:1]))
         try:
             signature=self._validate_atx_handoff(handoff)
-            adaptive=[r for r in routes if r.get("side_baseline",{}).get("adaptive_baseline")]
-            if not confirmed and (adaptive or handoff["failures"] or any(r["uncovered_pose_ids"] or r["uncovered_surface_ids"] or r.get("uncovered_guide_edges") for r in routes)):
-                detail="".join(f"Group {r['group']}: adaptive baseline ±{r['side_baseline']['corridor_mm']:.1f} mm instead of preferred ±{r['side_baseline']['target_corridor_mm']:.1f} mm. AT2/AT4 still required.\n" for r in adaptive)
+            if not confirmed and (handoff["failures"] or any(r["uncovered_pose_ids"] or r["uncovered_surface_ids"] or r.get("uncovered_guide_edges") for r in routes)):
                 if QMessageBox.question(self,"Approve provisional ATX route",
-                    detail+"Only available sparse controls will be saved. Other selected controls or surfaces "
+                    "Only available sparse controls will be saved. Other selected controls or surfaces "
                     "are not certified. Continue?",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
                     return False
             self._save_atx_groups(routes,handoff["product"],signature)

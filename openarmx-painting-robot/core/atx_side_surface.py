@@ -561,43 +561,73 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,reachable,
                 [q for row in old_points if row for q in row],
                 fixed_context=(profile,corridor_mm)) if all(row is not None for row in old_points) else None
+            # Baseline width is a preference, never an admission threshold
+            # for a full-coverage route. Search the complete existing
+            # envelope BEFORE trying a smaller set of targets. The 500 mm
+            # ceiling is the existing AT4 numerical/workspace envelope, not
+            # a user painting tolerance.
+            search_width=500.
+            all_sets=[maximal,partials,combined]
             if primary is None:
-                # A full-coverage fixed line may not exist in a narrow window.
-                # Try bounded subsets of the original vertical guides in
-                # conveyor order; never publish disconnected motion. The
-                # missing source anchors remain in the catalogue and require
-                # the existing explicit partial-coverage confirmation.
+                primary=baseline_first_route(all_sets,geometry["strokes"],by_id,pose_index,
+                    grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,reachable,
+                    fixed_context=(profile,search_width))
+            def coverage_rank(part):
+                ids=set(part["pose_ids"])
+                return (-len(ids),-len({by_id[k].get("standard_stroke_index") for k in ids}),
+                        part["fixed_baseline"]["max_deviation_mm"],part["length_mm"])
+            if primary is None:
+                # Only now try subsets, using the same unrestricted search
+                # envelope so narrow partials never displace broader full
+                # coverage. Keep remaining source anchors for reanalysis.
                 def center(part):
                     return np.mean([np.dot(by_id[k]["nozzle_mm"],product[0,:3])
                                     for k in part["pose_ids"]])
                 subsets=[];seen=set()
+                def add_subset(sub):
+                    ids={k for p in sub for k in p["pose_ids"]}
+                    key=tuple(sorted(ids))
+                    if not ids or key in seen:return
+                    seen.add(key);subsets.append((len(ids),sub,ids))
                 for pool in (maximal,partials,combined):
                     ordered=sorted(pool,key=center,reverse=True)
                     n=len(ordered)
-                    for count in sorted({1,2,3,max(1,n-1),max(1,n//2)},reverse=True):
+                    # A single incompatible middle strip should not force
+                    # loss of every subsequent strip. Try leave-one-out
+                    # candidates as well as contiguous windows.
+                    if 2<n<=32:
+                        for a in range(n):add_subset(ordered[:a]+ordered[a+1:])
+                    for count in sorted({1,2,3,max(1,n-1),max(1,n-2),max(1,n//2)},reverse=True):
                         if count>=n and n>1:continue
                         for a in range(n-count+1):
-                            sub=ordered[a:a+count]
-                            ids=set(k for p in sub for k in p["pose_ids"])
-                            key=tuple(sorted(ids))
-                            if not ids or key in seen:continue
-                            seen.add(key);subsets.append((len(ids),sub,ids))
+                            add_subset(ordered[a:a+count])
                 # Try the highest-coverage candidates, reserving attempts
                 # for individual longest guides if no multi-guide run fits.
                 ranked=sorted(subsets,key=lambda item:-item[0])
                 trials=ranked[:6]+[r for r in ranked if len(r[1])==1][:3]
                 for count,sub,ids in trials:
                     stop()
-                    if primary is not None and count<=len(set(primary["pose_ids"])):continue
+                    if primary is not None and count<len(set(primary["pose_ids"])):continue
                     candidate=baseline_first_route([sub],geometry["strokes"],by_id,pose_index,
                         grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,ids,
-                        fixed_context=(profile,corridor_mm))
-                    if candidate is not None:primary=candidate
-            if primary is None:
+                        fixed_context=(profile,search_width))
+                    if candidate is not None and (primary is None or coverage_rank(candidate)<coverage_rank(primary)):
+                        primary=candidate
+            if primary is None or not reachable<=set(primary["pose_ids"]):
                 from core.atx_side_baseline import recover_continuous_baseline
-                primary=recover_continuous_baseline([maximal,partials,combined],tracks,
+                recovery=recover_continuous_baseline(all_sets,tracks,
                     geometry["strokes"],by_id,pose_index,grid,passed,occupied,lo,hi,
                     product,conveyor,maximum,turn_search,stop,reachable,profile,corridor_mm)
+                if recovery is not None and (primary is None or coverage_rank(recovery)<coverage_rank(primary)):
+                    primary=recovery
+            if primary is not None:
+                # Record the actual envelope of the chosen route, plus a
+                # small sampling allowance. AT4 still checks this envelope
+                # and all dynamics; never use 500 mm as the final corridor.
+                meta=primary["fixed_baseline"]
+                meta["half_width_mm"]=min(500.,max(1.,float(math.ceil(meta["max_deviation_mm"]+1.))))
+                primary["adaptive_baseline"]=meta["max_deviation_mm"]>corridor_mm+1e-7
+                primary["requested_corridor_mm"]=corridor_mm
             if primary is not None:
                 # Only remove transfers WITHIN this group. Reserve the outer
                 # allowance up to the next unrelated occupied slot.
@@ -661,7 +691,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     from core.atx_side_fixed_baseline import fit_fixed_baseline
                     points=part_points(part,geometry["strokes"],by_id)
                     fitted=fit_fixed_baseline(part,points,turn_search,profile,product,conveyor,
-                        maximum,corridor_mm,stop) if points else None
+                        maximum,500.,stop) if points else None
                     if fitted is not None:
                         part=fitted;partials=[part]
                 if part.get("fixed_baseline"):
@@ -670,6 +700,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     part["baseline_first"]=True
                     baseline=_baseline_metrics(partials,geometry["strokes"],by_id,product,conveyor)
                     meta=part["fixed_baseline"]
+                    meta["half_width_mm"]=min(500.,max(1.,float(math.ceil(meta["max_deviation_mm"]+1.))))
+                    part["adaptive_baseline"]=meta["max_deviation_mm"]>corridor_mm+1e-7
                     baseline.update(world_x_m=meta["world_x_m"],max_deviation_mm=meta["max_deviation_mm"],
                                     fixed_baseline=True,max_tcp_shift_mm=meta["max_tcp_shift_mm"],
                                     compression=meta["compression"],
@@ -727,7 +759,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             preview=ready.pop()
             preview.update(preview_only=True,baseline_first_status="CONTINUOUS_ROUTE_UNRESOLVED")
             failed.append(dict(group=gid,
-                reason="No continuous CAD-checked spray-on route fits even the adaptive baseline recovery in this conveyor window. Original targets remain available for reanalysis. Check selected CAD surfaces and change X area if necessary; unsafe trial strokes remain preview-only.",
+                reason="No continuous CAD-checked spray-on route fits this conveyor window after coverage-first baseline search. Original targets remain available for reanalysis. Check selected CAD surfaces and change X area if necessary; unsafe trial strokes remain preview-only.",
                 preview_route=preview))
     return ready,failed
 
