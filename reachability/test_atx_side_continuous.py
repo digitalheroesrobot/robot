@@ -438,4 +438,20 @@ class ContinuousTests(unittest.TestCase):
             verify_chain(dict(timing,continuous_subpaths=spans,speed_mm_s=timing["speed_mm_s"]*2),points,.03)
 
 
+
+
+class StationaryProjectionRiskTests(unittest.TestCase):
+    def test_side_projection_prefers_equivalent_sampled_station(self):
+        from core.atx_side_fixed_baseline import anchor_reach_risk
+        points=[dict(atx_pose_ids=[1]),dict(atx_pose_ids=[]),dict(atx_pose_ids=[2])]
+        brackets={1:[(.9,1.1)],2:[(.94,1.15)]}
+        safe=anchor_reach_risk(brackets,points,[.96,.97,.98],[.96,1.,1.07])
+        risky=anchor_reach_risk(brackets,points,[.96,.97,.89],[.96,1.,.98])
+        self.assertEqual(safe,(0,0,0.))
+        self.assertEqual(risky[:2],(1,0))
+        self.assertLess(safe,risky)
+        edge=anchor_reach_risk(brackets,points,[.96,.97,.941],[.96,1.,1.07])
+        self.assertEqual(edge[:2],(0,0))
+        self.assertGreater(edge[2],0.)
+
 if __name__=="__main__":unittest.main()

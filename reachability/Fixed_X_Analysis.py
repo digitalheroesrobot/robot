@@ -285,6 +285,14 @@ def run_fixed_x(node, strokes, stopped_error):
                 record(targets,result,method,prevalidated=True,dynamic_error=error)
                 return
             method=UNSOLVED_STATUS
+            # If no full-stroke geometry was returned, give side-only exact
+            # continuation one opportunity before diagnostic partitioning.
+            if len(targets)==len(stroke):
+                from Fixed_X_Dynamics import recover_exact_side
+                recovered=recover_exact_side(node,current,targets)
+                if recovered:
+                    record(targets,recovered,recovered[3],prevalidated=True)
+                    return
             # A dense geometric candidate can fail before dynamics optimization
             # ever sees the complete original Hole stroke. Try a numerical seed
             # without admitting it as geometry, and require full live validation.
@@ -441,6 +449,11 @@ def run_fixed_x(node, strokes, stopped_error):
         path=Path(str(node.args.report_csv)+".geometry.json")
         path.write_text(json.dumps(geometric_rejects,allow_nan=False),encoding="utf-8")
         candidate_path = Path(str(node.args.report_csv)+".painting-plan.json")
+        side_archives=getattr(node,"_side_exact_failure_archives",{})
+        if side_archives and (plan_capture_error or not all_ok):
+            rows,archive=max(side_archives.items(),key=lambda item:len(item[0]))
+            plan_capture_error=(plan_capture_error or "Complete stationary side route not certified")+(
+                f"; Full side source diagnostic ({len(rows)} rows): {archive}")
         if plan_capture_error or not plan_sections:
             candidate_path.unlink(missing_ok=True)
         if plan_sections and plan_capture_error is None:

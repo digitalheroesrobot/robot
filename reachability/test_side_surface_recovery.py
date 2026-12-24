@@ -143,5 +143,38 @@ class SideRecoveryTests(unittest.TestCase):
             generate.assert_not_called()
 
 
-if __name__=="__main__":
-    unittest.main()
+
+
+class LongSideContinuationTests(unittest.TestCase):
+    def test_exact_continuation_retains_204_source_rows(self):
+        from Side_Surface_Recovery import exact_side_candidates,side_recovery_window
+        model=Model()
+        n=204
+        ref=np.column_stack([np.linspace(0.,.458,n),np.full(n,.2),np.full(n,.3),
+                             np.tile([0.,0.,0.,1.],(n,1))])
+        targets=[N(row_index=i,**dict(zip("x y z qx qy qz qw".split(),p))) for i,p in enumerate(ref)]
+        seed=np.array([model.solve(p[:3],np.eye(3),np.zeros(7))[0] for p in ref])
+        path=next(exact_side_candidates(model,targets,seed,seed[0],np.full(7,5.),
+                     np.full(7,10.),.458/3,180.,.26,budget=10.))
+        self.assertEqual(len(path),n)
+        np.testing.assert_allclose([model.fk(q[0])[0] for q in path],ref[:,:3])
+        node=N(args=N(fixed_x_paint_speed_mm_s=458/3,fixed_x_min_paint_speed_mm_s=458/3),
+               fixed_x_side_windows={i:3. for i in range(n)},
+               alternative_constraints={i:SurfaceConstraint((0.,0.,.05),.05,.05,"PICKED_SURFACE") for i in range(n)})
+        self.assertIsNone(side_recovery_window(node,targets))
+        self.assertEqual(side_recovery_window(node,targets,maximum_rows=2048),3.)
+        node.fixed_x_hole_rows={100}
+        self.assertIsNone(side_recovery_window(node,targets,maximum_rows=2048))
+
+    def test_exact_recovery_does_not_bridge_unreachable_source(self):
+        from Side_Surface_Recovery import exact_side_candidates
+        class RejectModel(Model):
+            def solve(self,p,r,seed):
+                if .099<p[0]<.101:return None
+                return super().solve(p,r,seed)
+        model=RejectModel()
+        targets=[N(row_index=i,x=i*.05,y=.2,z=.3,qx=0.,qy=0.,qz=0.,qw=1.) for i in range(5)]
+        self.assertEqual(list(exact_side_candidates(model,targets,None,np.zeros(7),
+                         np.full(7,5.),np.full(7,10.),.1,180.,.26,budget=2.)),[])
+
+if __name__=="__main__":unittest.main()

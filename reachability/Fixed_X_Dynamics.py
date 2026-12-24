@@ -328,6 +328,85 @@ def recover_unplanned_hole(node,start,targets):
     return None
 
 
+def recover_exact_side(node,start,targets,seeds=None,limits=None):
+    """Full-length stationary side recovery, including unplanned dense strokes.
+
+    Keep every original source TCP and spray axis. No changed conveyor slot,
+    relaxed dynamics, or detached geometric subrun can be certified here.
+    """
+    from Side_Surface_Recovery import side_recovery_window,exact_side_candidates
+    window=side_recovery_window(node,targets,maximum_rows=2048)
+    if window is None:return None
+    from Reachability_Search import left_positions
+    log=lambda msg:node.get_logger().info(f"[FIXED X SIDE EXACT] {msg}")
+    speed=node.args.fixed_x_paint_speed_mm_s/1000.
+    reference=None;last_q=None;failures=[]
+    try:
+        if limits is None:
+            if not hasattr(node,"_fixed_x_live_limits"):node._fixed_x_live_limits=get_limits(node)
+            limits=node._fixed_x_live_limits
+        model,v,a,j=limits
+        reference=np.asarray([[t.x,t.y,t.z,t.qx,t.qy,t.qz,t.qw] for t in targets],float)
+        if np.linalg.norm(np.diff(reference[:,:3],axis=0),axis=1).sum()/speed>window+1e-5:
+            return None
+        initial=np.asarray(left_positions(start))
+        # Avoid repeating the same long branch search for each retry of the
+        # same geometry and speed in this stationary analysis process.
+        key=(tuple(t.row_index for t in targets),speed,tuple(np.round(initial,6)))
+        attempts=getattr(node,"_side_exact_attempts",set())
+        if key in attempts:return None
+        attempts.add(key);node._side_exact_attempts=attempts
+        distance=np.array([node.alternative_constraints[t.row_index].tool_offset_m[2] for t in targets])
+        check=surface_sample_validator(node,targets,node.alternative_constraints,model,distance)
+        log(f"Predictive exact-axis continuation on {len(targets)} source rows; fixed {speed*1000:.3f} mm/s, {window:.3f}s moving slot")
+        for path in exact_side_candidates(model,targets,seeds,initial,v,a,speed,
+                node.args.orientation_limit_deg,node.MAX_CARTESIAN_JUMP_RAD,node.check_stop):
+            try:
+                q=np.asarray([p[0] for p in path])
+                last_q=q
+                fk=[model.fk(p) for p in q]
+                poses=np.asarray([[*p,*Rotation.from_matrix(r).as_quat()] for p,r,*_ in fk])
+                def geometry_check(plan):
+                    validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),sample_validator=check)
+                plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,
+                    geometry_check=geometry_check,fixed_adaptive_speed=True,
+                    actual_tcp_arc=_robot3_side(model,node,[t.row_index for t in targets]))
+                if plan is None:raise PlanRejected("Empty exact side timing")
+                geometry_check(plan)
+                candidate=node.sampled_axial_stroke(start,targets,path,source_knots=True)
+                if candidate is None:raise PlanRejected("Exact side live geometry or approach rejected")
+                candidate=(*candidate[:3],"SIDE_EXACT_CONTINUITY_COMPLETE")
+                certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check)
+                node._fixed_x_selected_speed_mm_s=node.args.fixed_x_paint_speed_mm_s
+                log("Complete original side stroke certified at unchanged speed")
+                return candidate
+            except (PlanRejected,TimeoutError) as exc:
+                node._fixed_x_timing_profile=None
+                failures.append(str(exc))
+                log(f"Exact candidate rejected: {exc}")
+    except (ValueError,RuntimeError,TimeoutError) as exc:
+        failures.append(str(exc))
+        log(f"Exact side continuation unavailable: {exc}")
+    node._fixed_x_timing_profile=None
+    # Preserve full source numerical evidence, not merely the last six-row
+    # diagnostic subdivision. Never place this data in an execution export.
+    if len(targets)>=24 and reference is not None and limits is not None and getattr(node.args,"report_csv",None):
+        try:
+            from AT2_Diagnostics import save_failure
+            reason="; ".join(failures) or "No complete exact TCP/axis branch found"
+            archive=save_failure(node,targets,dict(poses=reference,segments=[]),limits,seeds,last_q,
+                speed,"SIDE_EXACT_CONTINUITY_UNSOLVED","Full original stationary side route not certified",
+                "Side-only exact recovery",reason,failures)
+            paths=getattr(node,"_side_exact_failure_archives",{})
+            paths[tuple(t.row_index for t in targets)]=archive
+            node._side_exact_failure_archives=paths
+            log(f"Full source diagnostic archive: {archive}")
+        except Exception as exc:
+            log(f"Could not save full source diagnostic: {exc}")
+    log("No exact continuous branch certified; original side route retained, export blocked")
+    return None
+
+
 def recover_side_surface(node,start,targets,reference,seeds,limits,speed):
     """Keep original side hits, fixed speed and slot; certify every candidate."""
     from Side_Surface_Recovery import side_recovery_window, common_axis_candidates
@@ -428,8 +507,15 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
     try:
         model,v,a,j=limits
         constraints=node.alternative_constraints
-        seeds=source_seeds(model,section["segments"][-1]["positions"],section["poses"],
-                           node.check_stop,lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
+        try:
+            seeds=source_seeds(model,section["segments"][-1]["positions"],section["poses"],
+                               node.check_stop,lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
+        except PlanRejected:
+            exact=recover_exact_side(node,start,targets,limits=limits)
+            if exact is not None:return exact,exact[3],None
+            raise
+        exact=recover_exact_side(node,start,targets,seeds,limits)
+        if exact is not None:return exact,exact[3],None
         reference=np.asarray(section["poses"],float)
         # Explicit exterior Side Surface only; all other methods retain the
         # original optimizer and timing. The failed original fast path is

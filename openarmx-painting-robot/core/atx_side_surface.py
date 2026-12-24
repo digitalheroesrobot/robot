@@ -568,14 +568,17 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             # a user painting tolerance.
             search_width=500.
             all_sets=[maximal,partials,combined]
-            if primary is None:
-                primary=baseline_first_route(all_sets,geometry["strokes"],by_id,pose_index,
-                    grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,reachable,
-                    fixed_context=(profile,search_width))
+            from core.atx_side_fixed_baseline import baseline_risk
             def coverage_rank(part):
                 ids=set(part["pose_ids"])
                 return (-len(ids),-len({by_id[k].get("standard_stroke_index") for k in ids}),
-                        part["fixed_baseline"]["max_deviation_mm"],part["length_mm"])
+                        baseline_risk(part),part["fixed_baseline"]["max_deviation_mm"],part["length_mm"])
+            if primary is None or baseline_risk(primary)!=(0,0,0.):
+                wider=baseline_first_route(all_sets,geometry["strokes"],by_id,pose_index,
+                    grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,reachable,
+                    fixed_context=(profile,search_width))
+                if wider is not None and (primary is None or coverage_rank(wider)<coverage_rank(primary)):
+                    primary=wider
             if primary is None:
                 # Only now try subsets, using the same unrestricted search
                 # envelope so narrow partials never displace broader full

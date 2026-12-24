@@ -157,6 +157,32 @@ def footprint_centers(source, original_world, rotation, alpha, profile, corridor
     return [float(lower+(upper-lower)*f) for f in (.5,.25,.75,0.,1.)]
 
 
+def anchor_reach_risk(brackets,source,stationary_x,arrival_x):
+    """Rank equivalent world TCP stations using historical ATX hints only.
+
+    A product-relative X shift has the same world TCP pose as an original
+    anchor at a shifted product station. The mesh is not the same, so this
+    is never an IK/collision certificate for the newly projected route.
+    """
+    misses=[0,0];penalty=0.
+    for i,p in enumerate(source):
+        for k in p.get("atx_pose_ids",[]):
+            bands=brackets.get(k,[])
+            for j,x in enumerate((stationary_x[i],arrival_x[i])):
+                margins=[min(x-lo,hi-x) for lo,hi in bands if lo-1e-9<=x<=hi+1e-9]
+                if not margins:
+                    misses[j]+=1
+                else:
+                    # Prefer a 15 mm sampled buffer to the reach boundary.
+                    # It is a ranking preference, never an exclusion or proof.
+                    penalty+=max(0.,.015-max(margins))
+    return (*misses,round(penalty,8))
+
+
+def baseline_risk(part):
+    return tuple(part.get("fixed_baseline",{}).get("anchor_reach_risk",(0,0,0.)))
+
+
 def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum, corridor_mm, stop, *, compression_values=None):
     """Choose strongest feasible compression, then minimum actual deviation.
 
@@ -199,14 +225,17 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
             arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(local,axis=0),axis=1))]
             if np.any(np.diff(arc)<=1e-8) or not np.allclose(arc/length,fractions,rtol=0,atol=1e-8):continue
             shift=float(np.max(np.linalg.norm(local-xyz,axis=1)))
-            proposals.append((deviation,shift,-alpha,center,local,length,speed))
-    proposals.sort(key=lambda p:(round(p[0],7),*p[1:4]))
-    for deviation,shift,negative_alpha,center,local,length,speed in proposals:
+            equivalent=start+(x-world[:,0])/1000.
+            risk=anchor_reach_risk(part["stationary_reach_brackets"],source,equivalent,
+                equivalent+(end-start)*fractions) if part.get("stationary_reach_brackets") else (0,0,0.)
+            proposals.append((risk,deviation,shift,-alpha,center,local,length,speed))
+    proposals.sort(key=lambda p:(p[0],round(p[1],7),*p[2:5]))
+    for risk,deviation,shift,negative_alpha,center,local,length,speed in proposals:
         stop()
         result=dict(part,length_mm=length,speed_mm_s=speed,window_s=duration,painting_time_s=duration,
                     fixed_baseline=dict(world_x_m=center/1000.,half_width_mm=float(corridor_mm),
                         max_deviation_mm=deviation,max_tcp_shift_mm=shift,compression=-negative_alpha,
-                        product_rotation=rotation.tolist()),
+                        product_rotation=rotation.tolist(),anchor_reach_risk=list(risk)),
                     fixed_baseline_source_points=source)
         # Original anchor availability still describes the old poses; validate
         # their new arrival clock, and leave shifted TCP IK to fresh AT2/AT4.

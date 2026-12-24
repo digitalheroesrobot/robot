@@ -21,6 +21,14 @@ def _brackets(ids, grid, passed, lo, hi, *, single=False):
     return [(float(grid[lo+a]),float(grid[lo+b-1])) for a,b in zip(edges[::2],edges[1::2]) if b-a>=(1 if single else 2)]
 
 
+def stationary_reach_brackets(ids,pose_index,grid,passed,lo,hi):
+    # When the scan covers only the selected interval, there is no independent
+    # evidence about shifted poses outside that interval. Preserve the legacy
+    # geometric ranking. Full workspace scans provide the extra reach hints.
+    if lo==0 and hi==len(grid)-1:return {}
+    return {k:_brackets([pose_index[k]],grid,passed,0,len(grid)-1,single=True) for k in ids}
+
+
 def full_vertical_parts(tracks, poses, grid, passed, lo, hi, rotation, stop):
     """Maximal adjacent vertical runs, not constrained by old transfer slots."""
     parts=[]
@@ -290,35 +298,37 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                     else:
                         best=(quality,candidate)
     if fixed_context is not None:
-        from core.atx_side_fixed_baseline import fit_fixed_baseline
+        from core.atx_side_fixed_baseline import fit_fixed_baseline,baseline_risk
         profile,corridor=fixed_context
         # CAD coverage checks are more expensive than the geometric search.
         # Try a bounded set of best unprojected routes, including other orders.
         ranked=sorted(fixed_candidates,key=lambda p:p[0])[:12]
         for _,candidate in ranked:
             stop()
+            candidate["stationary_reach_brackets"]=stationary_reach_brackets(candidate["pose_ids"],pose_index,grid,passed,lo,hi)
             fitted=fit_fixed_baseline(candidate,candidate["connected_points"],search,profile,
                 product,conveyor,maximum,corridor,stop,compression_values=compression_values)
             if fitted is None:continue
             meta=fitted["fixed_baseline"]
-            quality=(-len(set(fitted["pose_ids"])),round(meta["max_deviation_mm"],7),
+            quality=(-len(set(fitted["pose_ids"])),baseline_risk(fitted),round(meta["max_deviation_mm"],7),
                      meta["max_tcp_shift_mm"],fitted["length_mm"])
             if best is None or quality<best[0]:best=(quality,fitted)
-            if meta["max_deviation_mm"]<1e-6 and quality[0]==ranked[0][0][0]:break
+            if baseline_risk(fitted)==(0,0,0.) and meta["max_deviation_mm"]<1e-6 and quality[0]==ranked[0][0][0]:break
         # Existing exact-arrival routes remain preferred if equally vertical.
         # The additional endpoint-first candidates do not inherit the old
         # stationary brackets for a newly shifted pose.
-        if best is None or best[0][1]>1e-6:
+        if best is None or best[0][1]!=(0,0,0.) or best[0][2]>1e-6:
             for _,candidate in sorted(endpoint_proposals,key=lambda p:p[0])[:12]:
                 stop()
+                candidate["stationary_reach_brackets"]=stationary_reach_brackets(candidate["pose_ids"],pose_index,grid,passed,lo,hi)
                 fitted=fit_fixed_baseline(candidate,candidate["connected_points"],search,profile,
                     product,conveyor,maximum,corridor,stop,compression_values=compression_values)
                 if fitted is None:continue
                 meta=fitted["fixed_baseline"]
-                quality=(-len(set(fitted["pose_ids"])),round(meta["max_deviation_mm"],7),
+                quality=(-len(set(fitted["pose_ids"])),baseline_risk(fitted),round(meta["max_deviation_mm"],7),
                          meta["max_tcp_shift_mm"],fitted["length_mm"])
                 if best is None or quality<best[0]:best=(quality,fitted)
-                if meta["max_deviation_mm"]<1e-6:break
+                if baseline_risk(fitted)==(0,0,0.) and meta["max_deviation_mm"]<1e-6:break
     return best[1] if best else None
 
 
@@ -418,14 +428,14 @@ def recover_continuous_baseline(part_sets, tracks, guides, by_id, pose_index,
     if best is None:return None
     # The verified unshifted geometry is a usable recovery. Try compression
     # ONLY for this chosen route, not hundreds of expensive candidate fits.
-    from core.atx_side_fixed_baseline import fit_fixed_baseline
+    from core.atx_side_fixed_baseline import fit_fixed_baseline,baseline_risk
     seed=dict(best)
     if seed.get("endpoint_first"):
         seed["source_anchor_brackets"]={k:_brackets([pose_index[k]],grid,passed,lo,hi,single=True)
                                         for k in best["pose_ids"]}
     refined=fit_fixed_baseline(seed,best["fixed_baseline_source_points"],search,profile,
         product,conveyor,maximum,broad,stop,compression_values=(.5,.4,.3,.2,.1,0.))
-    if refined is not None and refined["fixed_baseline"]["max_deviation_mm"]<best["fixed_baseline"]["max_deviation_mm"]:
+    if refined is not None and (baseline_risk(refined),refined["fixed_baseline"]["max_deviation_mm"])<(baseline_risk(best),best["fixed_baseline"]["max_deviation_mm"]):
         best=refined
     meta=best["fixed_baseline"]
     effective=min(500.,max(corridor,float(math.ceil(meta["max_deviation_mm"]+1.))))
@@ -446,7 +456,7 @@ def coverage_graph_route(tracks, guides, by_id, pose_index, grid, passed, occupi
     Final admission uses the same full-window fixed-baseline audit as before.
     """
     from core.atx_anchor_recovery import exact_anchor
-    from core.atx_side_fixed_baseline import fit_fixed_baseline
+    from core.atx_side_fixed_baseline import fit_fixed_baseline,baseline_risk
     if hi<=lo or not reachable or np.any(occupied[lo:hi]):return None
     start,end=float(grid[lo]),float(grid[hi])
     duration=(end-start)/conveyor
@@ -577,19 +587,20 @@ def coverage_graph_route(tracks, guides, by_id, pose_index, grid, passed, occupi
             painting_time_s=duration,reserved_until_x_m=end,
             stationary_start_checked={pose_index[k] for k in ids}<=passed.get(lo,set()),
             connected_stroke_count=len({by_id[k].get("standard_stroke_index") for k in ids}),
-            baseline_first=True,endpoint_first=True,source_anchor_brackets={k:brackets[k] for k in ids})
+            baseline_first=True,endpoint_first=True,source_anchor_brackets={k:brackets[k] for k in ids},
+            stationary_reach_brackets=stationary_reach_brackets(ids,pose_index,grid,passed,lo,hi))
         fitted=fit_fixed_baseline(part,chain,search,profile,product,conveyor,maximum,500.,stop,
                                  compression_values=(0.,))
         attempts+=1
         if fitted is not None:
-            rank=lambda p:(-len(set(p["pose_ids"])),p["fixed_baseline"]["max_deviation_mm"],p["length_mm"])
+            rank=lambda p:(-len(set(p["pose_ids"])),baseline_risk(p),p["fixed_baseline"]["max_deviation_mm"],p["length_mm"])
             if best is None or rank(fitted)<rank(best):best=fitted
         if attempts>=24:break
     if best is None:return None
     seed=dict(best,source_anchor_brackets={k:brackets[k] for k in best["pose_ids"]})
     refined=fit_fixed_baseline(seed,best["fixed_baseline_source_points"],search,profile,
         product,conveyor,maximum,500.,stop,compression_values=(1.,.8,.6,.4,.2,0.))
-    if refined is not None and refined["fixed_baseline"]["max_deviation_mm"]<best["fixed_baseline"]["max_deviation_mm"]:
+    if refined is not None and rank(refined)<rank(best):
         best=refined
     best["coverage_graph"]=True
     return best
