@@ -65,7 +65,7 @@ class StationaryPythonTests(unittest.TestCase):
         calls=[];logs=[]
         def runner(command,**kwargs):
             calls.append(kwargs["env"])
-            return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK 1.26.4 /system/numpy 1.11.4 /system/scipy")
+            return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK 1.26.4 /system/numpy 1.11.4 /system/scipy\nOPENARMX_COMPUTE cpu CPU CPU explicitly selected")
         with patch.dict(os.environ,{"PYTHONPATH":"/incompatible/editor","VIRTUAL_ENV":"/editor"}):
             python,env=stationary_environment(runtime,Path("/example/reachability"),logs.append,runner=runner)
             self.assertEqual(os.environ["PYTHONPATH"],"/incompatible/editor")
@@ -73,6 +73,60 @@ class StationaryPythonTests(unittest.TestCase):
         self.assertEqual(env["PYTHONNOUSERSITE"],"1")
         self.assertNotIn("PYTHONPATH",env)
         self.assertEqual(len(calls),1)
+
+    def test_gpu_preferred_only_after_abi_passes(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from core.robot3_stationary import stationary_environment
+        import os
+        calls=[];logs=[]
+        def runner(command,**kwargs):
+            env=kwargs["env"];calls.append(env)
+            self.assertIn("from scipy.optimize import least_squares",command[-1])
+            self.assertIn("ComputeBackend(configured_mode()",command[-1])
+            abi="OPENARMX_ABI_OK 1.26.4 /numpy 1.11.4 /scipy\n"
+            gpu="OPENARMX_COMPUTE auto GPU CUDA self-test passed"
+            cpu="OPENARMX_COMPUTE auto CPU ModuleNotFoundError: No module named 'cupy'"
+            return SimpleNamespace(returncode=0,stdout=abi+(cpu if env.get("PYTHONNOUSERSITE") else gpu))
+        with patch.dict(os.environ,{"PYTHONPATH":"/editor","PYTHONNOUSERSITE":"1"}):
+            _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),logs.append,runner=runner)
+            self.assertEqual(os.environ["PYTHONNOUSERSITE"],"1")
+        self.assertEqual(len(calls),2)
+        self.assertNotIn("PYTHONNOUSERSITE",env)
+        self.assertNotIn("PYTHONPATH",env)
+        self.assertIn("GPU CUDA self-test passed",logs[-1])
+
+    def test_cpu_fallback_preserves_clean_environment_if_user_abi_fails(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from core.robot3_stationary import stationary_environment
+        import os
+        def runner(command,**kwargs):
+            if kwargs["env"].get("PYTHONNOUSERSITE")=="1":
+                return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK 1.24 /numpy 1.10 /scipy\nOPENARMX_COMPUTE auto CPU Missing CuPy")
+            return SimpleNamespace(returncode=1,stdout="ValueError: numpy.dtype size changed")
+        logs=[]
+        with patch.dict(os.environ,{},clear=True):
+            _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),logs.append,runner=runner)
+        self.assertEqual(env["PYTHONNOUSERSITE"],"1")
+        self.assertIn("CPU fallback",logs[-1])
+
+    def test_cuda_crash_or_timeout_after_abi_uses_cpu_only(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from core.robot3_stationary import stationary_environment
+        import os,subprocess
+        for timeout in (False,True):
+            def runner(command,**kwargs):
+                if not kwargs["env"].get("PYTHONNOUSERSITE"):
+                    return SimpleNamespace(returncode=1,stdout="ValueError: numpy.dtype size changed")
+                abi="OPENARMX_ABI_OK 1.24 /numpy 1.10 /scipy\n"
+                if timeout: raise subprocess.TimeoutExpired(command,25,output=abi.encode())
+                return SimpleNamespace(returncode=-11,stdout=abi)
+            with patch.dict(os.environ,{},clear=True):
+                _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),lambda _:None,runner=runner)
+            self.assertEqual(env["OPENARMX_COMPUTE_BACKEND"],"cpu")
+            self.assertEqual(env["PYTHONNOUSERSITE"],"1")
 
     def test_incompatible_environment_fails_before_launch_with_traceback(self):
         from pathlib import Path
