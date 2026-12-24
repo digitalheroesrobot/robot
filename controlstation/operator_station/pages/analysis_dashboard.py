@@ -150,7 +150,8 @@ def _panel(title, parent=None):
 
 def _format_table(table):
     table.setAlternatingRowColors(True)
-    table.setShowGrid(False)
+    table.setShowGrid(True)
+    table.setGridStyle(Qt.PenStyle.SolidLine)
     table.setWordWrap(False)
     table.verticalHeader().setVisible(False)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
