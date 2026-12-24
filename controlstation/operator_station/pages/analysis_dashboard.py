@@ -321,17 +321,17 @@ class RobotStatusCard(QFrame):
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(9)
+        body.setSpacing(6)
 
         model = QLabel()
         model.setObjectName("RobotIllustration")
         model.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        model.setFixedWidth(190)
-        model.setFixedHeight(300)
+        model.setFixedWidth(150)
+        model.setFixedHeight(260)
         model.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         image_path = Path(__file__).resolve().parent / "assets" / "industrial_robot.svg"
         renderer = QSvgRenderer(str(image_path))
-        image = QPixmap(190, 280)
+        image = QPixmap(150, 240)
         image.fill(Qt.GlobalColor.transparent)
         if renderer.isValid():
             from PySide6.QtGui import QPainter
@@ -347,14 +347,11 @@ class RobotStatusCard(QFrame):
         joint_panel = QWidget()
         joint_layout = QVBoxLayout(joint_panel)
         joint_layout.setContentsMargins(0, 0, 0, 0)
-        joint_layout.setSpacing(12)
+        joint_layout.setSpacing(4)
 
         column_header = QHBoxLayout()
-        column_header.setSpacing(10)
-        joint_label_header = QLabel("JOINT")
-        joint_label_header.setObjectName("JointColumnHeader")
-        joint_label_header.setFixedWidth(46)
-        column_header.addWidget(joint_label_header)
+        column_header.setSpacing(6)
+        column_header.addSpacing(38)
 
         angle_header = QLabel("ANGLE")
         angle_header.setObjectName("JointColumnHeader")
@@ -363,23 +360,23 @@ class RobotStatusCard(QFrame):
 
         temp_header = QLabel("TEMP")
         temp_header.setObjectName("JointColumnHeader")
-        temp_header.setFixedWidth(82)
+        temp_header.setFixedWidth(72)
         temp_header.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         column_header.addWidget(temp_header)
         joint_layout.addLayout(column_header)
 
         for joint, angle, temperature, bar_value in robot_data["joints"]:
             row = QHBoxLayout()
-            row.setSpacing(10)
+            row.setSpacing(6)
             joint_label = QLabel(joint)
             joint_label.setObjectName("JointName")
-            joint_label.setFixedWidth(46)
+            joint_label.setFixedWidth(38)
             row.addWidget(joint_label)
 
             angle_cell = QWidget()
             angle_layout = QHBoxLayout(angle_cell)
             angle_layout.setContentsMargins(0, 0, 0, 0)
-            angle_layout.setSpacing(10)
+            angle_layout.setSpacing(6)
 
             bar = QProgressBar()
             bar.setObjectName("JointRangeBar")
@@ -387,7 +384,7 @@ class RobotStatusCard(QFrame):
             bar.setValue(bar_value)
             bar.setTextVisible(False)
             bar.setFixedHeight(21)
-            bar.setMinimumWidth(90)
+            bar.setMinimumWidth(120)
             bar.setStyleSheet(
                 "QProgressBar { background:#172630; border:1px solid #304955; border-radius:4px; }"
                 f"QProgressBar::chunk {{ background:{COLORS['red'] if bar_value >= 98 else COLORS['cyan']}; border-radius:3px; }}"
@@ -396,7 +393,7 @@ class RobotStatusCard(QFrame):
 
             angle_label = QLabel(angle)
             angle_label.setObjectName("JointAngle")
-            angle_label.setMinimumWidth(76)
+            angle_label.setMinimumWidth(70)
             angle_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             angle_layout.addWidget(angle_label)
             row.addWidget(angle_cell, 1)
@@ -413,7 +410,7 @@ class RobotStatusCard(QFrame):
             temp_label = QLabel(temperature)
             temp_label.setObjectName("JointTemperature")
             temp_label.setStyleSheet(f"color:{temp_color}; font-weight:800;")
-            temp_label.setFixedWidth(82)
+            temp_label.setFixedWidth(72)
             temp_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             row.addWidget(temp_label)
             joint_layout.addLayout(row)
