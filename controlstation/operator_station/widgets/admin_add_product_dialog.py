@@ -5,6 +5,7 @@ import csv
 import json
 
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QLineEdit,
     QPushButton, QFileDialog, QMessageBox, QWidget,
@@ -28,10 +29,17 @@ class AdminAddProductDialog(QDialog):
             self.megapose_widget.height() if self.megapose_widget is not None else None
         )
 
+        self.setObjectName("AdminAddProductDialog")
         root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(12)
         body = QHBoxLayout()
+        body.setSpacing(18)
         left = QVBoxLayout()
+        left.setSpacing(10)
         form = QFormLayout()
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(12)
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Product name")
         form.addRow("NAME", self.name_edit)
@@ -81,6 +89,8 @@ class AdminAddProductDialog(QDialog):
 
         body.addLayout(left, 4)
         right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(6)
         self.camera_host = QWidget()
         self.camera_layout = QVBoxLayout(self.camera_host)
         self.camera_layout.setContentsMargins(0, 0, 0, 0)
@@ -94,8 +104,7 @@ class AdminAddProductDialog(QDialog):
             self.megapose_widget.setMaximumHeight(248)
             self.megapose_widget.setFixedHeight(248)
             self.megapose_widget.setSizePolicy(
-                self.megapose_widget.sizePolicy().Policy.Expanding,
-                self.megapose_widget.sizePolicy().Policy.Fixed,
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
             )
             self.camera_layout.addWidget(self.megapose_widget, 0)
             self.megapose_widget.show()
