@@ -3,6 +3,7 @@
 from PySide6.QtCore import Qt, QByteArray, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QPushButton, QProgressBar, QTabWidget, QTableWidget,
