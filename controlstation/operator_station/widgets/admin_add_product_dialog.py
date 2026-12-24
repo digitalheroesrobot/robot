@@ -48,9 +48,16 @@ class AdminAddProductDialog(QDialog):
         left.addLayout(form)
 
         self.model_show_button = QPushButton("3D MODEL SHOW")
-        self.model_show_button.setMinimumHeight(92)
+        model_row = QHBoxLayout()
+        model_row.setContentsMargins(10, 0, 0, 0)
+        model_row.addWidget(self.model_show_button if hasattr(self, "model_show_button") else QPushButton())
+        model_row.addStretch(1)
+        self.model_show_button = model_row.itemAt(0).widget()
+        self.model_show_button.setText("3D MODEL SHOW")
+        self.model_show_button.setMinimumHeight(42)
+        self.model_show_button.setFixedWidth(180)
         self.model_show_button.clicked.connect(self._show_model)
-        left.addWidget(self.model_show_button)
+        left.addLayout(model_row)
         self.preview = STLPreview(interactive=False)
         self.preview.setMinimumSize(300, 250)
         self.preview.hide()
@@ -83,18 +90,25 @@ class AdminAddProductDialog(QDialog):
                 self._camera_host.layout() if self._camera_host is not None else None
             )
             self.megapose_widget.setParent(self.camera_host)
-            self.megapose_widget.setMinimumHeight(360)
-            self.megapose_widget.setMaximumHeight(16777215)
-            self.camera_layout.addWidget(self.megapose_widget)
+            self.megapose_widget.setMinimumHeight(0)
+            self.megapose_widget.setMaximumHeight(248)
+            self.megapose_widget.setFixedHeight(248)
+            self.megapose_widget.setSizePolicy(
+                self.megapose_widget.sizePolicy().Policy.Expanding,
+                self.megapose_widget.sizePolicy().Policy.Fixed,
+            )
+            self.camera_layout.addWidget(self.megapose_widget, 0)
             self.megapose_widget.show()
             self.megapose_widget.pose_updated.connect(self._on_pose)
         else:
             unavailable = QLabel("MEGAPOSE CAMERA IS NOT AVAILABLE")
             unavailable.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.camera_layout.addWidget(unavailable)
-        right.addWidget(self.camera_host, 1)
+        right.addWidget(self.camera_host, 0)
 
         controls = QHBoxLayout()
+        controls.setContentsMargins(0, 4, 0, 0)
+        controls.setSpacing(10)
         self.select_button = QPushButton("SELECT")
         self.enter_button = QPushButton("ENTER")
         self.reset_button = QPushButton("RESET")
