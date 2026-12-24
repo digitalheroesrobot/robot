@@ -722,6 +722,7 @@ class OperatorHMI(QMainWindow):
         self.megapose_view.hide()
         self.megapose_layout.insertWidget(0, widget, 1)
         widget.setFixedHeight(248)
+        widget.setProperty("admin_fill_camera", True)
         widget.set_pose_alert_active(False)
         self.megapose_camera_widget = widget
         self.megapose_status_overlay.hide()
