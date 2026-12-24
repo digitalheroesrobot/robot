@@ -1,6 +1,10 @@
 """Static, lightweight Analysis dashboard and history dialogs."""
 
 from pathlib import Path
+from datetime import datetime
+
+from ..config import LOG_DIRECTORY
+from ..services.log_manager import read_production_sessions
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPixmap
@@ -184,10 +188,34 @@ def _fill_table(table, headers, rows):
     _format_table(table)
 
 
-class ProductionHistoryDialog(QDialog):
-    """Tabbed daily, weekly and monthly painted-unit/operating-time history."""
+def _load_all_production_records():
+    records = []
+    if not LOG_DIRECTORY.is_dir():
+        return records
+    for day_directory in sorted(LOG_DIRECTORY.iterdir()):
+        if not day_directory.is_dir():
+            continue
+        records.extend(read_production_sessions(day_directory.name))
+    return sorted(records, key=lambda item: item.get("start_time", ""))
 
-    def __init__(self, parent=None):
+
+def _format_duration(seconds):
+    if seconds is None:
+        return "—"
+    total = max(0, int(float(seconds)))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours} h {minutes:02d} min"
+    if minutes:
+        return f"{minutes} min {secs:02d} sec"
+    return f"{secs} sec"
+
+
+class ProductionHistoryDialog(QDialog):
+    """Production session history read from date-based JSONL records."""
+
+    def __init__(self, records=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("PRODUCTION HISTORY")
         self.resize(1120, 760)
@@ -199,25 +227,47 @@ class ProductionHistoryDialog(QDialog):
         title.setObjectName("AnalysisDialogTitle")
         layout.addWidget(title)
 
+        records = list(records if records is not None else _load_all_production_records())
         tabs = QTabWidget()
         tabs.setObjectName("HistoryTabs")
-        daily = QTableWidget()
-        daily_rows = list(DAILY_SAMPLE_ROWS) + [("TOTAL", "Selected period", "1,480")]
-        _fill_table(daily, ("Date", "Time Period", "Painted Units"), daily_rows)
-        daily.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        tabs.addTab(daily, "Daily View")
+        sessions = QTableWidget()
+        session_rows = [
+            (
+                item.get("date", ""),
+                item.get("start_time", ""),
+                item.get("end_time", ""),
+                item.get("entry_crossing_count", 0),
+                item.get("fully_painted_count", 0),
+                _format_duration(item.get("expected_runtime_sec")),
+                _format_duration(item.get("actual_runtime_sec")),
+            )
+            for item in records
+        ]
+        _fill_table(
+            sessions,
+            ("Date", "Start", "End", "Entry", "Painted", "Expected", "Actual"),
+            session_rows,
+        )
+        sessions.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        tabs.addTab(sessions, "Sessions")
 
-        weekly = QTableWidget()
-        _fill_table(weekly, ("Week", "Painted Units", "Operating Time"), WEEKLY_SAMPLE_ROWS + [("TOTAL", "7,800", "261 h 20 min")])
-        tabs.addTab(weekly, "Weekly View")
-
-        monthly = QTableWidget()
-        _fill_table(monthly, ("Month", "Painted Units", "Operating Time"), MONTHLY_SAMPLE_ROWS + [("TOTAL", "33,090", "1,072 h 50 min")])
-        tabs.addTab(monthly, "Monthly View")
-
+        daily_totals = {}
+        for item in records:
+            day = item.get("date", "")
+            totals = daily_totals.setdefault(day, {"entry": 0, "painted": 0, "runtime": 0.0})
+            totals["entry"] += int(item.get("entry_crossing_count") or 0)
+            totals["painted"] += int(item.get("fully_painted_count") or 0)
+            totals["runtime"] += float(item.get("actual_runtime_sec") or 0.0)
+        daily_table = QTableWidget()
+        daily_rows = [
+            (day, values["entry"], values["painted"], _format_duration(values["runtime"]))
+            for day, values in sorted(daily_totals.items())
+        ]
+        _fill_table(daily_table, ("Date", "Entry Crossings", "Fully Painted", "Actual Time"), daily_rows)
+        tabs.addTab(daily_table, "Daily Totals")
         layout.addWidget(tabs, 1)
         footer = QHBoxLayout()
-        note = QLabel("Illustrative data · live production records will be connected later")
+        note = QLabel(f"{len(records)} production session(s) loaded from daily logs")
         note.setObjectName("AnalysisMuted")
         footer.addWidget(note)
         footer.addStretch(1)
@@ -425,6 +475,12 @@ class AnalysisDashboard(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("AnalysisDashboard")
+        self.production_records = _load_all_production_records()
+        today = datetime.now().astimezone().date().isoformat()
+        today_records = [item for item in self.production_records if item.get("date") == today]
+        today_entry = sum(int(item.get("entry_crossing_count") or 0) for item in today_records)
+        today_painted = sum(int(item.get("fully_painted_count") or 0) for item in today_records)
+        today_runtime = sum(float(item.get("actual_runtime_sec") or 0.0) for item in today_records)
         self.setStyleSheet("""
             QWidget#AnalysisDashboard { background:#0B1118; }
             QFrame#RobotStatusCard, QFrame#AnalysisPanel {
@@ -473,10 +529,10 @@ class AnalysisDashboard(QWidget):
         metrics = QGridLayout()
         metrics.setHorizontalSpacing(22)
         metrics.setVerticalSpacing(12)
-        self._add_metric(metrics, 0, 0, "TODAY'S PAINTED UNITS", PRODUCTION_SAMPLE["painted_today"], "")
-        self._add_metric(metrics, 0, 1, "TODAY'S OPERATING TIME", PRODUCTION_SAMPLE["today_time"], "")
-        self._add_metric(metrics, 1, 0, "WEEKLY OPERATING TIME", PRODUCTION_SAMPLE["week_time"], "")
-        self._add_metric(metrics, 1, 1, "MONTHLY OPERATING TIME", PRODUCTION_SAMPLE["month_time"], "")
+        self._add_metric(metrics, 0, 0, "TODAY'S ENTRY CROSSINGS", f"{today_entry:,}", "")
+        self._add_metric(metrics, 0, 1, "TODAY'S FULLY PAINTED", f"{today_painted:,}", "")
+        self._add_metric(metrics, 1, 0, "TODAY'S ACTUAL RUN TIME", _format_duration(today_runtime), "")
+        self._add_metric(metrics, 1, 1, "TODAY'S RUN SESSIONS", str(len(today_records)), "")
         production_layout.addLayout(metrics, 1)
         bottom_row.addWidget(production_panel, 1)
 
@@ -542,7 +598,7 @@ class AnalysisDashboard(QWidget):
         layout.addWidget(cell, row, column)
 
     def _show_production_history(self):
-        ProductionHistoryDialog(self).exec()
+        ProductionHistoryDialog(self.production_records, self).exec()
 
     def _show_alarm_history(self):
         AlarmHistoryDialog(self).exec()
