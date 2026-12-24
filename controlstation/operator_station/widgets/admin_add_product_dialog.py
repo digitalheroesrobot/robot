@@ -36,7 +36,7 @@ class AdminAddProductDialog(QDialog):
         root.setSpacing(8)
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(16)
+        body.setSpacing(12)
 
         left_panel = QVBoxLayout()
         left_panel.setSpacing(4)
@@ -126,7 +126,7 @@ class AdminAddProductDialog(QDialog):
         pose_label.setContentsMargins(0, 4, 0, 0)
         lower_form.addRow(pose_label, self.pose_edit)
         left_panel.addLayout(lower_form)
-        body.addLayout(left_panel, 6)
+        body.addLayout(left_panel, 0)
 
         right_panel = QVBoxLayout()
         right_panel.setSpacing(2)
@@ -173,7 +173,8 @@ class AdminAddProductDialog(QDialog):
         controls.addWidget(self.enter_button)
         controls.addWidget(self.reset_button)
         right_panel.addWidget(controls_host, 0, Qt.AlignmentFlag.AlignHCenter)
-        body.addLayout(right_panel, 6)
+        body.addLayout(right_panel, 0)
+        body.addStretch(1)
         root.addLayout(body, 1)
 
         footer = QHBoxLayout()
