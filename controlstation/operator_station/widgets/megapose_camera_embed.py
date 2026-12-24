@@ -90,15 +90,11 @@ class MegaPoseCameraWidget(QWidget):
         return self._process is not None and self._process.poll() is None
 
     def _write_history(self, message):
-        timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        line = f"[{timestamp}] {message}\\n"
-        try:
-            with self.LOG_PATH.open("a", encoding="utf-8") as stream:
-                stream.write(line)
-                stream.flush()
-        except OSError:
-            pass
-        self.log_output.emit(line)
+        write_log(
+            "megapose_camera", "CAMERA_EVENT", message,
+            source="megapose_camera_widget",
+        )
+        self.log_output.emit(f"{message}\n")
 
     def _center_retry_button(self):
         self.retry_button.move(
