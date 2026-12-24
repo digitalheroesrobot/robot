@@ -16,7 +16,24 @@ class ProductCatalog:
         self.meshes_dir.mkdir(parents=True, exist_ok=True)
         self.products_dir.mkdir(parents=True, exist_ok=True)
         if not self.data_file.exists():
-            self._write({"version": 1, "products": []})
+            # Seed the catalog from legacy mesh files so existing products remain visible.
+            legacy_products = []
+            for mesh in sorted(self.meshes_dir.glob("*")):
+                lower_name = mesh.stem.lower()
+                if (
+                    mesh.is_file()
+                    and mesh.suffix.lower() == ".stl"
+                    and not mesh.stem.startswith("_")
+                    and not lower_name.endswith("_collision")
+                    and "collision" not in lower_name
+                ):
+                    legacy_products.append({
+                        "name": mesh.stem,
+                        "stl_file": f"meshes/{mesh.name}",
+                        "path": None,
+                        "pose": None,
+                    })
+            self._write({"version": 1, "products": legacy_products})
 
     def _read(self):
         try:
