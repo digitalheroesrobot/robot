@@ -25,7 +25,7 @@ def write_log(log_key, event, message="", level="INFO", source="operator_station
     try:
         path = log_path(log_key)
         with path.open("a", encoding="utf-8") as stream:
-            stream.write(line + "\\n")
+            stream.write(line + "\n")
             stream.flush()
     except OSError:
         pass
@@ -36,7 +36,7 @@ def append_production_session(record):
     payload = dict(record)
     payload.setdefault("schema_version", 1)
     with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\\n")
+        stream.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
         stream.flush()
 
 
@@ -74,8 +74,8 @@ def start_timestamped_reader(pipe, log_key, source):
                 if not chunk:
                     break
                 pending += chunk
-                while b"\\n" in pending:
-                    raw, pending = pending.split(b"\\n", 1)
+                while b"\n" in pending:
+                    raw, pending = pending.split(b"\n", 1)
                     write_log(
                         log_key,
                         "PROCESS_OUTPUT",
