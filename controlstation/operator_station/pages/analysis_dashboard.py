@@ -336,49 +336,59 @@ class RobotStatusCard(QFrame):
         joint_panel = QWidget()
         joint_layout = QVBoxLayout(joint_panel)
         joint_layout.setContentsMargins(0, 0, 0, 0)
-        joint_layout.setSpacing(9)
+        joint_layout.setSpacing(12)
 
         column_header = QHBoxLayout()
-        column_header.setSpacing(5)
+        column_header.setSpacing(10)
         joint_label_header = QLabel("JOINT")
         joint_label_header.setObjectName("JointColumnHeader")
-        joint_label_header.setFixedWidth(38)
+        joint_label_header.setFixedWidth(46)
         column_header.addWidget(joint_label_header)
-        column_header.addStretch(1)
-        for text in ("ANGLE", "TEMP"):
-            label = QLabel(text)
-            label.setObjectName("JointColumnHeader")
-            label.setFixedWidth(76)
-            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            column_header.addWidget(label)
+
+        angle_header = QLabel("ANGLE")
+        angle_header.setObjectName("JointColumnHeader")
+        angle_header.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        column_header.addWidget(angle_header, 1)
+
+        temp_header = QLabel("TEMP")
+        temp_header.setObjectName("JointColumnHeader")
+        temp_header.setFixedWidth(82)
+        temp_header.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        column_header.addWidget(temp_header)
         joint_layout.addLayout(column_header)
 
         for joint, angle, temperature, bar_value in robot_data["joints"]:
             row = QHBoxLayout()
-            row.setSpacing(5)
+            row.setSpacing(10)
             joint_label = QLabel(joint)
             joint_label.setObjectName("JointName")
-            joint_label.setFixedWidth(38)
+            joint_label.setFixedWidth(46)
             row.addWidget(joint_label)
+
+            angle_cell = QWidget()
+            angle_layout = QHBoxLayout(angle_cell)
+            angle_layout.setContentsMargins(0, 0, 0, 0)
+            angle_layout.setSpacing(10)
 
             bar = QProgressBar()
             bar.setObjectName("JointRangeBar")
             bar.setRange(0, 100)
             bar.setValue(bar_value)
             bar.setTextVisible(False)
-            bar.setFixedHeight(17)
+            bar.setFixedHeight(21)
             bar.setMinimumWidth(90)
             bar.setStyleSheet(
-                "QProgressBar { background:#172630; border:1px solid #304955; border-radius:3px; }"
-                f"QProgressBar::chunk {{ background:{COLORS['red'] if bar_value >= 98 else COLORS['cyan']}; border-radius:2px; }}"
+                "QProgressBar { background:#172630; border:1px solid #304955; border-radius:4px; }"
+                f"QProgressBar::chunk {{ background:{COLORS['red'] if bar_value >= 98 else COLORS['cyan']}; border-radius:3px; }}"
             )
-            row.addWidget(bar, 1)
+            angle_layout.addWidget(bar, 1)
 
             angle_label = QLabel(angle)
             angle_label.setObjectName("JointAngle")
-            angle_label.setFixedWidth(76)
-            angle_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            row.addWidget(angle_label)
+            angle_label.setMinimumWidth(76)
+            angle_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            angle_layout.addWidget(angle_label)
+            row.addWidget(angle_cell, 1)
 
             try:
                 temp_value = float(temperature.replace("°", ""))
@@ -392,7 +402,7 @@ class RobotStatusCard(QFrame):
             temp_label = QLabel(temperature)
             temp_label.setObjectName("JointTemperature")
             temp_label.setStyleSheet(f"color:{temp_color}; font-weight:800;")
-            temp_label.setFixedWidth(76)
+            temp_label.setFixedWidth(82)
             temp_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             row.addWidget(temp_label)
             joint_layout.addLayout(row)
@@ -415,10 +425,10 @@ class AnalysisDashboard(QWidget):
             QLabel#RobotCardTitle { color:#F0F6FA; font-size:19px; font-weight:900; letter-spacing:1px; }
             QLabel#RobotState { color:#F0F6FA; background:transparent; border:0; padding:0; font-size:15px; font-weight:900; }
             QLabel#RobotIllustration { background:#091720; border:1px solid #203A46; border-radius:9px; }
-            QLabel#JointColumnHeader { color:#8199A5; font-size:13px; font-weight:900; }
-            QLabel#JointName { color:#C5D5DC; font-size:14px; font-weight:800; }
-            QLabel#JointAngle { color:#E5F0F4; font-size:14px; font-family:monospace; }
-            QLabel#JointTemperature { font-size:14px; font-family:monospace; }
+            QLabel#JointColumnHeader { color:#9BB4C0; font-size:16px; font-weight:900; letter-spacing:.5px; }
+            QLabel#JointName { color:#D7E5EA; font-size:16px; font-weight:900; }
+            QLabel#JointAngle { color:#F0F7FA; font-size:16px; font-weight:800; font-family:monospace; }
+            QLabel#JointTemperature { font-size:16px; font-weight:800; font-family:monospace; }
             QLabel#RobotStatusText { font-size:15px; font-weight:900; letter-spacing:1px; }
             QLabel#AnalysisSectionTitle { color:#C4F4F0; font-size:20px; font-weight:900; letter-spacing:1px; }
             QLabel#ProductionMetricLabel { color:#9FB6C9; font-size:15px; font-weight:700; }
