@@ -106,7 +106,7 @@ def main():
 
     def start_fk_solvers():
         workspace = Path(__file__).resolve().parents[2]
-        for robot_id in (1, 2, 3):
+        for robot_id in ACTIVE_ROBOTS:
             solver_script = (
                 workspace
                 / "openarmx-control"
