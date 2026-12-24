@@ -12,13 +12,15 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLCDNumber, QMainWindow, QPushButton,
     QToolButton, QVBoxLayout, QWidget, QSizePolicy, QScrollArea, QProgressBar,
-    QMessageBox,
+    QMessageBox, QGraphicsBlurEffect,
 )
 
-from .config import HOOK_CORRECTION_LIMIT_DEG
+from .config import HOOK_CORRECTION_LIMIT_DEG, ADMIN_PASSWORD
 from .widgets.pose_status_overlay import PoseStatusOverlay, ViewContent
 from .widgets.product_select_dialog import ObjectSelectDialog
 from .pages.analysis_dashboard import AnalysisDashboard
+from .widgets.admin_password_dialog import AdminPasswordDialog
+from .pages.admin_page import AdminPage
 
 
 class ViewPane(QFrame):
@@ -101,6 +103,7 @@ class OperatorHMI(QMainWindow):
     def _build_ui(self):
         root_widget = QWidget()
         root_widget.setObjectName("Root")
+        self.root_widget = root_widget
         self.setCentralWidget(root_widget)
         root = QVBoxLayout(root_widget)
         root.setContentsMargins(0, 0, 0, 0)
@@ -190,6 +193,7 @@ class OperatorHMI(QMainWindow):
         self.analysis_page = AnalysisDashboard(self.page_host)
         self.page_layout.addWidget(self.analysis_page, 1)
         self.analysis_page.hide()
+        self.admin_page = None
         self._select_page("REAL")
 
     def _draw_action_icon(self, name, color):
@@ -721,6 +725,8 @@ class OperatorHMI(QMainWindow):
         widget.set_pose_alert_active(False)
         self.megapose_camera_widget = widget
         self.megapose_status_overlay.hide()
+        if self.admin_page is not None:
+            self.admin_page.product_tab.megapose_widget = widget
         widget.show()
 
     def update_megapose_status(self, pose):
@@ -849,7 +855,54 @@ class OperatorHMI(QMainWindow):
     def set_reset_process_state(self, state, message=""):
         self.set_operation_state(state, message)
 
+    def _ensure_admin_page(self):
+        if self.admin_page is not None:
+            return
+        from pathlib import Path
+        products_dir = Path(__file__).resolve().parent / "products"
+        megapose_widget = getattr(self, "megapose_camera_widget", None)
+        self.admin_page = AdminPage(products_dir, megapose_widget, self.page_host)
+        self.page_layout.addWidget(self.admin_page, 1)
+        self.admin_page.hide()
+
+    def _authenticate_admin(self):
+        effect = QGraphicsBlurEffect(self.root_widget)
+        effect.setBlurRadius(9)
+        self.root_widget.setGraphicsEffect(effect)
+        try:
+            dialog = AdminPasswordDialog(self)
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            password = dialog.value()
+        finally:
+            self.root_widget.setGraphicsEffect(None)
+        if not accepted:
+            return False
+        if password != ADMIN_PASSWORD:
+            QMessageBox.warning(self, "ADMIN ACCESS", "Incorrect password.")
+            return False
+        return True
+
     def _select_page(self, page):
+        if page == "ADMIN":
+            if not self._authenticate_admin():
+                for name, button in self.menu_buttons.items():
+                    button.setChecked(name == self.active_page)
+                return
+            self._ensure_admin_page()
+            self.active_page = "ADMIN"
+            # Admin is an observer/management page; do not stop the active robot environment.
+            for name, button in self.menu_buttons.items():
+                button.setChecked(name == page)
+            self.workspace_row.hide()
+            self.bottom_line.hide()
+            for button in self.control_buttons:
+                button.hide()
+            self.analysis_page.hide()
+            if hasattr(self, "other_page"):
+                self.other_page.hide()
+            self.admin_page.show()
+            return
+
         if page in ("REAL", "SIMULATION") and page != self._last_robot_mode:
             if (
                 self._operation_started_since_reset
@@ -872,6 +925,8 @@ class OperatorHMI(QMainWindow):
             self.page_selected.emit(page)
         for name, button in self.menu_buttons.items():
             button.setChecked(name == page)
+        if self.admin_page is not None:
+            self.admin_page.hide()
         if page == "ANALYSIS":
             self.workspace_row.hide()
             self.bottom_line.hide()
@@ -902,7 +957,7 @@ class OperatorHMI(QMainWindow):
             self.other_page.setObjectName("OtherPage")
             self.other_page.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.page_layout.insertWidget(0, self.other_page, 1)
-        self.other_page.setText(f"{page}\n\nWORKSPACE TO BE DESIGNED")
+        self.other_page.setText(f"{page}\\n\\nWORKSPACE TO BE DESIGNED")
         self.other_page.show()
 
     def _update_clock(self):
