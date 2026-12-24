@@ -61,21 +61,28 @@ class CrossFaceTests(unittest.TestCase):
         self.assertTrue(all(np.isclose(r["_atx_target_speed_mm_s"],100./5.5) for r in dense))
         self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],5.5)
 
-    def test_unselected_gap_does_not_become_spray_on_bridge(self):
+    def test_unselected_gap_allows_explicit_collision_checked_spray_on_bridge(self):
         c,context=self.fixture(excluded=True)
         result=select_sampled_groups(c,side_context=context)
-        # A physically disconnected group may offer a single checked
-        # partial route for explicit approval, never a bridge across a gap.
         self.assertEqual(len(result["groups"]),1)
         self.assertEqual(result["failed_groups"],[])
         route=result["groups"][0]
-        self.assertEqual(route["baseline_first_status"],"PARTIAL_WINDOW_SINGLE_RUN")
+        self.assertEqual(route["baseline_first_status"],"FULL_WINDOW_SINGLE_RUN")
         self.assertEqual(len(route["side_partials"]),1)
-        self.assertEqual(len(route["uncovered_pose_ids"]),2)
+        self.assertEqual(route["uncovered_pose_ids"],[])
         self.assertEqual(len(route["source_poses"]),4)
         self.assertEqual(route["spray_off_time_s"],0.)
-        for part in route["side_partials"]:
-            self.assertFalse({1,2}&set(part["pose_ids"]) and {3,4}&set(part["pose_ids"]))
+        part=route["side_partials"][0]
+        self.assertEqual(set(part["pose_ids"]),{1,2,3,4})
+        connectors=[p for p in part["connected_points"] if p.get("side_gap_connector")]
+        self.assertTrue(connectors)
+        self.assertTrue(all(p["face"]==-1 and not p["atx_pose_ids"] for p in connectors))
+        actor=np.asarray(c["product_world_transform"])
+        rows=sparse_group_records(route,1.,actor,150.,context_signature(*context))
+        dense=finish_sparse_groups(rows,*context,1.,actor,.03,30.,300.)
+        self.assertTrue(all(r["spray_on"] for r in dense))
+        self.assertEqual(len([r for r in dense if r.get("_atx_side_gap_connector")]),len(connectors))
+        self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],5.5)
 
     def test_sequential_availability_is_checked_at_each_anchor_arrival(self):
         c,context=self.fixture()

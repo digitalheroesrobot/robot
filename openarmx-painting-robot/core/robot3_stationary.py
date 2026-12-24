@@ -1,5 +1,6 @@
 """Run an entire stationary analysis in the selected isolated Robot 2/3 DDS domain."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,13 +14,61 @@ def json_default(value):
     raise TypeError(f"Unsupported stationary metadata: {type(value).__name__}")
 
 
+def stationary_environment(runtime,directory,log,*,runner=subprocess.run):
+    """Choose an ABI-compatible ROS interpreter before launching MoveIt.
+
+    This is local to scoped Robot 2/3 workers; never install packages, alter
+    the editor environment, or change the user's Robot 1 runtime. Sourcing
+    the workspace restores ROS PYTHONPATH after removing editor overlays.
+    """
+    code = (
+        "import sys; "
+        f"sys.path.insert(0, {str(directory.parent / 'openarmx-painting-robot')!r}); "
+        "import numpy, scipy; "
+        "from scipy.optimize import least_squares; "
+        "from scipy.spatial.transform import Rotation; "
+        "from scipy.interpolate import BSpline; "
+        "import rclpy, moveit_msgs; "
+        "import core.trajectory_x_search, core.trajectory_reachability; "
+        "import Fixed_X_Dynamics, Cartesian_Analysis, AT3_Ranking; "
+        "print('OPENARMX_ABI_OK', numpy.__version__, numpy.__file__, scipy.__version__, scipy.__file__)"
+    )
+    inherited=os.environ.copy()
+    clean=dict(inherited,PYTHONNOUSERSITE="1")
+    for key in ("PYTHONPATH","PYTHONHOME","VIRTUAL_ENV","CONDA_PREFIX"):
+        clean.pop(key,None)
+    # Optional workspace-local environment is deliberately explicit and
+    # probed like every other candidate. No global pip/apt mutation.
+    isolated=directory.parent / ".venv-openarmx-ros" / "bin" / "python"
+    candidates=[]
+    if isolated.is_file():candidates.append(("workspace ROS virtual environment",str(isolated),clean))
+    candidates.extend((("clean ROS system Python","/usr/bin/python3",clean),
+                       ("existing ROS Python","/usr/bin/python3",inherited)))
+    failures=[]
+    for name,python,env in candidates:
+        command=runtime.sourced_command([python,"-u","-c",code])
+        try:
+            result=runner(command,cwd=str(directory),env=env,stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",
+                          timeout=25.,check=False)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            failures.append(f"{name}: {exc}");continue
+        output=result.stdout or ""
+        if result.returncode==0 and "OPENARMX_ABI_OK" in output:
+            log(f"[AT2 PYTHON] {name}: "+next(x for x in output.splitlines() if "OPENARMX_ABI_OK" in x))
+            return python,env
+        failures.append(f"{name}: {output[-3500:]}")
+    raise RuntimeError("No compatible Robot 2/3 ROS Python environment; check the NumPy/SciPy "
+                       "binary versions and module paths. No MoveIt launched.\n"+"\n".join(failures))
+
+
 def run_stationary(records,product_transform,source_unit,reachability_dir, *,
                    progress_callback=None,stop_event=None,search_context,**kwargs):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     robot=kwargs.get("robot_name")
     if robot not in ("robot2","robot3"): raise ValueError("Unsupported scoped stationary robot")
     log=progress_callback or (lambda _:None)
-    directory=Path(reachability_dir)
+    directory=Path(reachability_dir).resolve()
     with tempfile.TemporaryDirectory(prefix=robot+"_stationary_") as tmp:
         root=Path(tmp)
         context=dict(search_context)
@@ -27,8 +76,10 @@ def run_stationary(records,product_transform,source_unit,reachability_dir, *,
         request=dict(records=records,product_transform=product_transform,source_unit=source_unit,
                      search_context=context,kwargs=kwargs)
         (root/"request.json").write_text(json.dumps(request,default=json_default,allow_nan=False))
-        command=Robot1ReachabilityRuntime(directory.parent).sourced_command(
-            ["/usr/bin/python3","-u",str(directory/f"{robot.capitalize()}_Analysis.py"),str(directory/f"{robot.capitalize()}_Stationary.py"),str(root)])
+        runtime=Robot1ReachabilityRuntime(directory.parent)
+        python,env=stationary_environment(runtime,directory,log)
+        command=runtime.sourced_command(
+            [python,"-u",str(directory/f"{robot.capitalize()}_Analysis.py"),str(directory/f"{robot.capitalize()}_Stationary.py"),str(root)])
         done=threading.Event()
         def watch():
             while not done.wait(.1):
@@ -36,20 +87,21 @@ def run_stationary(records,product_transform,source_unit,reachability_dir, *,
                     (root/"stop").touch()
                     return
         with subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
-                              encoding="utf-8",errors="replace",bufsize=1) as process:
+                              encoding="utf-8",errors="replace",bufsize=1,env=env,cwd=str(directory)) as process:
             thread=threading.Thread(target=watch,daemon=True);thread.start()
-            last=""
+            from collections import deque
+            recent=deque(maxlen=70)
             try:
                 for line in process.stdout:
-                    last=line.strip()
-                    log(last)
+                    recent.append(line.rstrip())
+                    log(line.rstrip())
                 code=process.wait()
             finally:
                 done.set();thread.join()
         if stop_event is not None and stop_event.is_set():
             return dict(trajectory_x_search=True,stopped=True,groups=[])
         if code or not (root/"result.json").is_file():
-            raise RuntimeError(f"{robot} stationary preflight failed: {last}")
+            raise RuntimeError(f"{robot} stationary preflight failed:\n" + "\n".join(recent))
         result=json.loads((root/"result.json").read_text())
         for group in result.get("groups",[]):
             job=group.get("validated_job")

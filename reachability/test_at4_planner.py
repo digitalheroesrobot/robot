@@ -43,6 +43,29 @@ class AT4Tests(unittest.TestCase):
             source_records=source,approved_tilt_deg=10.,robot_product_transform=np.eye(4),
             plan=dict(world_x_m=x,sections=[section])))
 
+    def test_side_gap_is_fixed_virtual_aim_not_hole_or_picked_surface(self):
+        from AT4_Planner import surface_check
+        from Waypoint_Alternatives import constraints_from_rows
+        g=self.group(1,.72,.02)["validated_job"]
+        source=g["source_records"]
+        row=source[1]
+        row.update(surface_point_source="SIDE_SPRAY_ON_CONNECTOR",face_index=-1,
+                   _atx_side_gap_connector=True,_atx_side_source_group=1)
+        section=g["plan"]["sections"][0]
+        check=surface_check(section,source,np.eye(4),1.,50.,10.,self.model,lambda:None)
+        p=(section["poses"][0,:3]+section["poses"][1,:3])/2
+        q=np.r_[p,np.zeros(4)]
+        check(0,.5,q,p,np.eye(3))
+        virtual=dict(route_method="SIDE_SURFACE",surface_point_source="SIDE_SPRAY_ON_CONNECTOR",
+                     surface_tool_x_m="0",surface_tool_y_m="0",surface_tool_z_m=".05")
+        c=constraints_from_rows([virtual],{1:.01})[1]
+        self.assertEqual(c.minimum_m,c.maximum_m)
+        row.pop("_atx_side_gap_connector")
+        with self.assertRaisesRegex(PlanRejected,"Invalid side spray-on gap"):
+            surface_check(section,source,np.eye(4),1.,50.,10.,self.model,lambda:None)
+        with self.assertRaisesRegex(ValueError,"Invalid side connector"):
+            constraints_from_rows([dict(virtual,route_method="SURFACE")],{1:0.})
+
     def inputs(self,x2=.82):
         return prepare([self.atx_group(1,.72),self.atx_group(2,x2)],self.model,self.limits,self.settings,lambda:None)
 

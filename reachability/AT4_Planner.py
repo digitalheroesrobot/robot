@@ -73,7 +73,10 @@ def surface_check(section, source, transform, scale, nominal_mm, tilt, model, st
         if not np.isfinite(offset).all() or gap < .05-1e-8 or np.linalg.norm(offset[:2])>AIM_TOL_M:
             raise PlanRejected("AT4 requires an original on-axis surface witness for every non-hole row")
         internal = r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
-        cap = 0. if internal else max(0.,min(.4*nominal_mm/1000.,gap-max(.05,.6*nominal_mm/1000.)))
+        gap_connector=r.get("surface_point_source")=="SIDE_SPRAY_ON_CONNECTOR"
+        if gap_connector and (not r.get("_atx_side_gap_connector") or r.get("_atx_side_source_group") is None):
+            raise PlanRejected("Invalid side spray-on gap connector provenance")
+        cap = 0. if internal or gap_connector else max(0.,min(.4*nominal_mm/1000.,gap-max(.05,.6*nominal_mm/1000.)))
         lo, hi = max(.05,gap-cap),max(.05,gap)
         axis = Rotation.from_quat(selected[3:]).as_matrix()[:,2]
         d = float(np.clip((hit-selected[:3])@axis,lo,hi))

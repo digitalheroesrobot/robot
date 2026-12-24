@@ -53,4 +53,35 @@ class Robot3Tests(unittest.TestCase):
         self.assertTrue(catalogue_filename(result).startswith("robot3_"))
         self.assertFalse(result["executable"])
 
+
+
+class StationaryPythonTests(unittest.TestCase):
+    def test_compatible_environment_is_probed_before_use(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from core.robot3_stationary import stationary_environment
+        import os
+        runtime=SimpleNamespace(sourced_command=lambda command:command)
+        calls=[];logs=[]
+        def runner(command,**kwargs):
+            calls.append(kwargs["env"])
+            return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK 1.26.4 /system/numpy 1.11.4 /system/scipy")
+        with patch.dict(os.environ,{"PYTHONPATH":"/incompatible/editor","VIRTUAL_ENV":"/editor"}):
+            python,env=stationary_environment(runtime,Path("/example/reachability"),logs.append,runner=runner)
+            self.assertEqual(os.environ["PYTHONPATH"],"/incompatible/editor")
+        self.assertEqual(python,"/usr/bin/python3")
+        self.assertEqual(env["PYTHONNOUSERSITE"],"1")
+        self.assertNotIn("PYTHONPATH",env)
+        self.assertEqual(len(calls),1)
+
+    def test_incompatible_environment_fails_before_launch_with_traceback(self):
+        from pathlib import Path
+        from core.robot3_stationary import stationary_environment
+        runtime=SimpleNamespace(sourced_command=lambda command:command)
+        def runner(*args,**kwargs):
+            return SimpleNamespace(returncode=1,stdout="ValueError: numpy.dtype size changed")
+        with self.assertRaisesRegex(RuntimeError,"No compatible Robot 2/3 ROS Python environment") as error:
+            stationary_environment(runtime,Path("/example/reachability"),lambda _:None,runner=runner)
+        self.assertIn("numpy.dtype size changed",str(error.exception))
+
 if __name__=="__main__": unittest.main()

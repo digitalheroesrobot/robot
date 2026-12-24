@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import selectors
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -423,7 +424,8 @@ class SceneSession:
             mesh=Path(self.temp.name)/"mesh.npz"
             np.savez(mesh,vertices=self.vertices,faces=self.faces,base=self.base)
             command=Robot1ReachabilityRuntime(self.directory.parent).sourced_command(
-                ["/usr/bin/python3","-u",str(self.directory/"AT3_Scene.py"),str(mesh)])
+                [sys.executable if os.environ.get("OPENARMX_ANALYSIS_ROBOT") in ("robot2","robot3")
+                 else "/usr/bin/python3","-u",str(self.directory/"AT3_Scene.py"),str(mesh)])
             self.log=open(Path(self.temp.name)/"stderr.log","w+",encoding="utf-8")
             self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                 stderr=self.log)

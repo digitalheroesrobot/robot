@@ -3360,8 +3360,13 @@ class ProductViewer(QWidget):
                 face = int(record.get("face_index",-1))
                 # An imported hole route deliberately has no selected CAD face;
                 # the ray intersection determines its target instead.
+                virtual_side_connector=(face==-1 and
+                    record.get("surface_point_source")=="SIDE_SPRAY_ON_CONNECTOR" and
+                    record.get("_atx_side_gap_connector") is True and
+                    record.get("_atx_side_source_group") is not None)
                 if active and not record.get("_hole_route",False) and not (
-                        face==-1 and record.get("surface_point_source")=="CIRCULAR_VOID_PLANE"):
+                        face==-1 and record.get("surface_point_source")=="CIRCULAR_VOID_PLANE"
+                        or virtual_side_connector):
                     if face < 0 or face >= len(excluded) or excluded[face]:
                         raise ValueError(
                             f"Group {record['group_id']}, waypoint {number}: "

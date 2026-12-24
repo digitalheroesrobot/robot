@@ -67,6 +67,44 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(len(result["failed_groups"]),1)
         return result["failed_groups"][0]["preview_route"]
 
+    def test_gap_connector_is_spray_on_not_a_fake_cad_anchor(self):
+        from core.atx_group_connection import ConnectionSearch
+        class GapSearch(PlaneSearch):
+            gap_witness=ConnectionSearch.gap_witness
+            gap_segment=ConnectionSearch.gap_segment
+            gap_bridge=ConnectionSearch.gap_bridge
+            def __init__(self,collision=False):
+                super().__init__(blocked=True);self.stop=lambda:None
+                self.surface=SimpleNamespace(
+                    closest_point=lambda p: (None,None,50.),
+                    collides=lambda p,axis: collision and 15<p[0]<30,
+                    visible=lambda origin,targets:np.zeros(len(targets),bool))
+            def segment(self,a,b):
+                if a.get("side_gap_connector") or b.get("side_gap_connector"):
+                    return self.gap_segment(a,b)
+                return super().segment(a,b)
+        search=GapSearch()
+        route=self.run_select("robot3",search)
+        self.assertEqual(set(route["covered_pose_ids"]),set(range(1,10)))
+        part=route["side_partials"][0]
+        gaps=[p for p in part["connected_points"] if p.get("side_gap_connector")]
+        self.assertTrue(gaps)
+        self.assertTrue(all(p["face"]==-1 and not p["atx_pose_ids"] for p in gaps))
+        self.assertAlmostEqual(route["spray_off_time_s"],0.)
+        from core.atx_side_fixed_baseline import audit_fixed_baseline
+        with self.assertRaises(ValueError):
+            audit_fixed_baseline(part,part["connected_points"],GapSearch(collision=True),
+                self.f.profile,np.eye(4),.03)
+        sig=context_signature(*self.context)
+        records=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        with patch("core.atx_group_connection.ConnectionSearch",return_value=search):
+            dense=finish_sparse_groups(records,*self.context,1.,np.eye(4),.03,20.,350.)
+        gap_rows=[r for r in dense if r.get("_atx_side_gap_connector")]
+        self.assertEqual(len(gaps),len(gap_rows))
+        self.assertTrue(all(r["spray_on"] and r["surface_point_source"]=="SIDE_SPRAY_ON_CONNECTOR"
+                            and r["face_index"]==-1 for r in gap_rows))
+        self.assertEqual(len({r["group_id"] for r in dense}),1)
+
     def test_coverage_graph_finds_connected_component_not_only_one_guide(self):
         from core.atx_side_baseline import coverage_graph_route
         poses=self.cat["poses"]

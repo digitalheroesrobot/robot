@@ -101,7 +101,13 @@ def audit_fixed_baseline(part, points, search, profile, product, conveyor, stop=
             old=search.witness(ref["nozzle_mm"],ref["quat_xyzw"])
             if old is None or np.linalg.norm(np.asarray(old["surface_mm"])-ref["surface_mm"])>1e-4:
                 raise ValueError("Original fixed-baseline CAD target changed")
-        w=search.witness(p["nozzle_mm"],p["quat_xyzw"])
+        gap=ref.get("side_gap_connector") is True
+        if gap and (not connector or p.get("side_gap_connector") is not True):
+            raise ValueError("Invalid side gap connector provenance")
+        if not gap and p.get("side_gap_connector"):
+            raise ValueError("Source surface target cannot become a gap connector")
+        w=(search.gap_witness(p["nozzle_mm"],p["quat_xyzw"]) if gap
+           else search.witness(p["nozzle_mm"],p["quat_xyzw"]))
         if (w is None or np.linalg.norm(np.asarray(w["surface_mm"])-p["surface_mm"])>1e-4
                 or (not connector and not target_covered(ref,p["nozzle_mm"],w,search,profile))):
             raise ValueError("Fixed-baseline waypoint lost its visible CAD spray coverage")
@@ -208,8 +214,11 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
             shifted=[];references=[]
             for ref,point in zip(source,local):
                 stop()
-                w=search.witness(point,ref["quat_xyzw"])
+                gap=ref.get("side_gap_connector") is True
+                w=(search.gap_witness(point,ref["quat_xyzw"]) if gap
+                   else search.witness(point,ref["quat_xyzw"]))
                 connector=ref.get("connector_only") is True
+                if gap and (not connector or ref.get("atx_pose_ids")):break
                 if w is None or (not connector and not target_covered(ref,point,w,search,profile)):break
                 # Synthetic turn controls never masquerade as original CAD
                 # targets. Preserve the actual checked hit for export/audit.

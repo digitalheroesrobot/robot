@@ -57,8 +57,66 @@ class ConnectionSearch:
                     quat_xyzw=np.asarray(quat).tolist(),face=int(face),
                     surface_normal=self.normal[face].tolist(),surface_id=int(self.labels[face]))
 
+    def gap_witness(self,nozzle,quat):
+        """Side-only spray-on connector: a virtual aim, NOT a CAD impact.
+
+        All geometry is checked against the COMPLETE product mesh. The
+        center ray need not hit selected material, but gun collision and
+        minimum physical clearance remain mandatory.
+        """
+        self.stop()
+        nozzle=np.asarray(nozzle,float)
+        quat=np.asarray(quat,float)
+        if not np.isfinite(nozzle).all() or not np.isfinite(quat).all():return None
+        axis=Rotation.from_quat(quat).as_matrix()[:,2]
+        if (self.surface.closest_point(nozzle)[2]<self.minimum-1e-6
+                or self.surface.collides(nozzle,axis)):return None
+        return dict(nozzle_mm=nozzle.tolist(),quat_xyzw=quat.tolist(),
+                    surface_mm=(nozzle+self.minimum*axis).tolist(),
+                    surface_normal=(-axis).tolist(),face=-1,surface_id=-1,
+                    connector_only=True,side_gap_connector=True,atx_pose_ids=[])
+
+    def gap_segment(self,a,b):
+        """Sample a spray-on connector at the existing collision resolution."""
+        p,q=np.asarray(a["nozzle_mm"]),np.asarray(b["nozzle_mm"])
+        rotations=Rotation.from_quat([a["quat_xyzw"],b["quat_xyzw"]])
+        angle=(rotations[0].inv()*rotations[1]).magnitude()
+        distance=np.linalg.norm(q-p)
+        if distance<1e-8:return None
+        controls=max(2,math.ceil(distance/self.spacing),math.ceil(math.degrees(angle)/5.))
+        subdivisions=max(1,math.ceil(distance/controls/min(1.,self.spacing)),
+                         math.ceil(math.degrees(angle)/controls))
+        n=controls*subdivisions
+        if n>30000:return None
+        qs=Slerp([0.,1.],rotations)(np.linspace(0.,1.,n+1)).as_quat()
+        out=[]
+        for i in range(n+1):
+            value=self.gap_witness(p+(q-p)*i/n,qs[i])
+            if value is None:return None
+            if 0<i<n and i%subdivisions==0:out.append(value)
+        return out
+
+    def gap_bridge(self,left,right):
+        """Prefer a tangent-matched curve, with a checked direct alternative."""
+        from core.atx_side_baseline import endpoint_turn
+        a,b=left[-1],right[0]
+        proposal=endpoint_turn(left,right,self.spacing)
+        if proposal:
+            curve=[a]
+            for p in proposal:
+                w=self.gap_witness(p["nozzle_mm"],p["quat_xyzw"])
+                if w is None:break
+                curve.append(w)
+            else:
+                curve.append(b)
+                if all(self.gap_segment(p,q) is not None for p,q in zip(curve,curve[1:])):
+                    return curve[1:-1]
+        return self.gap_segment(a,b)
+
     def segment(self,a,b):
         """Validate intermediate TCP and SLERP samples, at <=1 mm and <=1 deg."""
+        if a.get("side_gap_connector") or b.get("side_gap_connector"):
+            return self.gap_segment(a,b)
         p,q=np.asarray(a["nozzle_mm"]),np.asarray(b["nozzle_mm"])
         rotations=Rotation.from_quat([a["quat_xyzw"],b["quat_xyzw"]])
         angle=(rotations[0].inv()*rotations[1]).magnitude()

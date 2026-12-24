@@ -698,7 +698,11 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                                     for k in ("nozzle_mm","surface_mm","quat_xyzw"))):
                                 raise ValueError(f"Group {gid}: cross-face anchor changed.")
                         seen.extend(ids)
-                        witness=cross_search.witness(p["nozzle_mm"],p["quat_xyzw"])
+                        gap=ref.get("side_gap_connector") is True
+                        if gap and (not part.get("fixed_baseline") or ids or not ref.get("connector_only")):
+                            raise ValueError(f"Group {gid}: invalid spray-on gap connector.")
+                        witness=(cross_search.gap_witness(p["nozzle_mm"],p["quat_xyzw"]) if gap
+                                 else cross_search.witness(p["nozzle_mm"],p["quat_xyzw"]))
                         if witness is None or np.linalg.norm(np.asarray(witness["surface_mm"])-p["surface_mm"])>1e-4:
                             raise ValueError(f"Group {gid}: cross-face spray geometry no longer valid.")
                     if seen!=part["pose_ids"] or any(cross_search.segment(a,b) is None for a,b in zip(points,points[1:])):
@@ -877,6 +881,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                                    _atx_side_original_nozzle_mm=list(ref["nozzle_mm"]),
                                    _atx_side_original_surface_mm=list(ref["surface_mm"]),
                                    _atx_side_original_face=int(ref["face"]))
+                        if ref.get("side_gap_connector") is True:
+                            row.update(surface_point_source="SIDE_SPRAY_ON_CONNECTOR",
+                                       _atx_side_gap_connector=True)
                 for r in expanded:
                     r["_atx_side_start_time_s"]=(start-float(route["start_x_m"]))/conveyor
                     r["_atx_side_gap_before_s"]=float(part.get("spray_off_gap_before_s",0.))

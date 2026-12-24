@@ -505,6 +505,11 @@ def coverage_graph_route(tracks, guides, by_id, pose_index, grid, passed, occupi
             # alternatives can still be submitted for AT2 dynamic validation.
             bridge=rounded_connector(left,right,search,stop) if min(len(left),len(right))>1 else None
             if bridge is None:bridge=search.connect(left[-1],right[0])
+            # Surface topology is not a mandatory boundary for side painting.
+            # Only explicitly flagged, collision/clearance-checked connector
+            # rows may cross open air or an unselected face, spray still on.
+            if bridge is None and hasattr(search,"gap_bridge"):
+                bridge=search.gap_bridge(left,right)
             edge_cache[key]=bridge
         return edge_cache[key]
     # State = oriented graph path, original IDs, checked points, length.
