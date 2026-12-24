@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import uuid
 
 import numpy as np
@@ -268,6 +269,66 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             if len(rows)<2:
                 report["note"]+=" Fewer than two source waypoints."
                 continue
+            # Side-only moving preflight: a stationary test can reject a
+            # source knot that is reachable at its actual conveyor station.
+            # This is explicitly not a stationary plan or a dense dynamics
+            # certificate. AT4 must independently validate the entire curve.
+            if production and confirmed_only and isinstance(scene,SceneSession):
+                # Keep the editor process independent of the ROS/numerics
+                # interpreter. The scene worker independently rechecks all
+                # provenance and input limits before solving.
+                STATUS="MOVING_SIDE_POSE_PREFLIGHT"
+                if (4<=len(rows)<=2048 and rows[0].get("_atx_side_source_group") is not None
+                        and all(r.get("_atx_side_source_group")==rows[0]["_atx_side_source_group"]
+                                and r.get("_atx_side_baseline_first") is True
+                                and r.get("_atx_calculated_speed") is True
+                                and r.get("spray_on",True) and int(r.get("_repeat_count",1))==1
+                                and not r.get("_hole_route") and r.get("surface_point_source") in
+                                ("PICKED_SURFACE","SIDE_SPRAY_ON_CONNECTOR") for r in rows)
+                        and len({(r.get("group_id"),r.get("stroke_id")) for r in rows})==1):
+                    from core.trajectory_reachability import _unit_scale_to_meters
+                    from core.trajectory_4 import at4_source_records
+                    target=base.copy();target[:3,3]+=axis*(start_x-current)
+                    motion=context["motion"]
+                    settings=dict(conveyor=float(motion["workspace_conveyor_speed_mm_s"])/1000.,
+                        current_x=current,axis=axis,x_min=motion["workspace_x_min_m"],
+                        x_max=motion["workspace_x_max_m"],
+                        paint_speed=float(kwargs.get("fixed_x_paint_speed_mm_s") or 350.)/1000.,
+                        atx_min_speed=float(kwargs.get("fixed_x_min_paint_speed_mm_s") or 20.)/1000.,
+                        nominal_mm=float(kwargs["working_distance_mm"]),scale=_unit_scale_to_meters(source_unit))
+                    started=time.perf_counter()
+                    log(f"[AT2 MOVING SIDE] {label}: checking {len(rows)} original targets at scheduled X; no stationary export.")
+                    scene.place(target)
+                    try:
+                        plan=scene.moving_side(dict(rows=at4_source_records(rows),settings=settings,x=start_x,
+                            transform=target,robot=robot_name,tilt=float(kwargs.get("fixed_x_max_tilt_deg",10.)),
+                            roll=float(kwargs.get("orientation_limit_deg",180.))),stopped)
+                        scene.verify()
+                        if stopped():break
+                        if plan.get("status")!=STATUS or plan.get("robot")!=robot_name:
+                            raise RuntimeError("Invalid moving side preflight response")
+                        report["selected_x_m"]=start_x
+                        report["preflight_scope"]=STATUS
+                        report["atx_target_speed_mm_s"]=plan["atx_target_speed_mm_s"]
+                        if retain_jobs:
+                            corrected=copy.deepcopy(rows)
+                            for r in corrected:
+                                r["_reachability_status"]="ORIGINAL_REACHABLE"
+                                r["_fixed_x_dynamic_status"]=STATUS
+                            report["validated_job"]=dict(records=corrected,plan=plan,
+                                robot_product_transform=target.tolist(),source_records=copy.deepcopy(rows),
+                                approved_tilt_deg=float(kwargs.get("fixed_x_max_tilt_deg",10.)))
+                        reason=None
+                        log("[AT2 MOVING SIDE] All original poses passed live station checks; AT4 continuous dynamics required.")
+                    except RuntimeError as exc:
+                        scene.verify()
+                        reason=str(exc)
+                        log(f"[AT2 MOVING SIDE] {reason}")
+                    report["attempts"].append(dict(x_m=start_x,passed=reason is None,
+                        pass_count=len(rows) if reason is None else 0,reason=reason,
+                        elapsed_s=time.perf_counter()-started,analysis_s=time.perf_counter()-started,
+                        scene_s=0.,early_rejected=False))
+                    continue
             remaining=list(candidates)
             while remaining:
                 x=remaining.pop(0)
@@ -447,14 +508,14 @@ class SceneSession:
             self.temp.cleanup()
             raise
 
-    def _response(self):
+    def _response(self, timeout=90.):
         # Read raw bytes and parse only complete protocol lines. ROS logs
         # may include non-ASCII text, and TextIOWrapper can buffer multiple
         # lines while selectors sees no new bytes on the underlying pipe.
         prefix=b"AT3_SCENE_JSON="
         with selectors.DefaultSelector() as sel:
             sel.register(self.process.stdout,selectors.EVENT_READ)
-            deadline=time.monotonic()+90.
+            deadline=time.monotonic()+timeout
             while time.monotonic()<deadline:
                 while b"\n" in self._stdout_buffer:
                     line,self._stdout_buffer=self._stdout_buffer.split(b"\n",1)
@@ -473,10 +534,29 @@ class SceneSession:
                 self._stdout_buffer+=chunk
         raise RuntimeError("AT3 scene helper did not respond; verify simulator scene before continuing.")
 
-    def _send(self, data):
-        self.process.stdin.write((json.dumps(data,allow_nan=False)+"\n").encode("utf-8"))
+    def _send(self, data, timeout=90.):
+        from core.robot3_stationary import json_default
+        self.process.stdin.write((json.dumps(data,allow_nan=False,default=json_default)+"\n").encode("utf-8"))
         self.process.stdin.flush()
-        return self._response()
+        return self._response(timeout)
+
+    def moving_side(self, request, stopped):
+        marker=Path(self.temp.name)/"moving_side_stop"
+        marker.unlink(missing_ok=True)
+        done=threading.Event()
+        def watch():
+            while not done.wait(.1):
+                if stopped():
+                    marker.touch()
+                    return
+        worker=threading.Thread(target=watch,daemon=True)
+        worker.start()
+        try:
+            return self._send(dict(request,action="moving_side_preflight",stop_marker=str(marker)),
+                              timeout=1800.)["plan"]
+        finally:
+            done.set();worker.join()
+            marker.unlink(missing_ok=True)
 
     def parallel_context(self):
         return self._send({"action":"parallel_context"})["context"]

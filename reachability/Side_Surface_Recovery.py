@@ -101,7 +101,7 @@ def common_axis_candidates(model, targets, reference, seed, constraints, tilt_de
 
 
 def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed,
-                          roll_limit,jump_limit,stop=lambda:None,*,budget=None):
+                          roll_limit,jump_limit,stop=lambda:None,*,budget=None,source_times=None):
     """Long-stroke exact TCP/axis continuation, with predictive redundant IK.
 
     The pose sequence and uniform arc clock are immutable. Prefer the
@@ -113,7 +113,12 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
     ref=np.asarray([[t.x,t.y,t.z,t.qx,t.qy,t.qz,t.qw] for t in targets],float)
     if not np.isfinite(ref).all():return
     rotations=Rotation.from_quat(ref[:,3:]).as_matrix()
-    dt=np.linalg.norm(np.diff(ref[:,:3],axis=0),axis=1)/speed
+    if source_times is None:
+        dt=np.linalg.norm(np.diff(ref[:,:3],axis=0),axis=1)/speed
+    else:
+        times=np.asarray(source_times,float)
+        if times.shape!=(n,) or not np.isfinite(times).all():return
+        dt=np.diff(times)
     if np.any(dt<1e-7):return
     seed=np.asarray(seed,float) if seed is not None else None
     if seed is not None and (seed.shape!=(n,7) or not np.isfinite(seed).all()):seed=None

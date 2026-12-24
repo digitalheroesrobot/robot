@@ -595,6 +595,16 @@ def main():
                     session.verify()
                     respond(True,robot_description=session.read_description("move_group"),joints=session.arm.tolist())
                     continue
+                elif action=="moving_side_preflight":
+                    from AT2_Moving_Side import preflight
+                    deadline=time.monotonic()+1700.
+                    marker=Path(request["stop_marker"])
+                    def stop():
+                        if marker.exists() or time.monotonic()>=deadline:
+                            raise TimeoutError("Moving side AT2 cancelled or budget exhausted")
+                    plan=preflight(session,request,stop)
+                    respond(True,plan=plan)
+                    continue
                 elif action=="restore":
                     session.restore(); respond(True); break
                 else: raise ValueError("Invalid scene operation")

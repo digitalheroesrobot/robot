@@ -7,6 +7,7 @@ from types import SimpleNamespace as N
 
 import numpy as np
 from AT2_Diagnostics import save_failure
+from Waypoint_Alternatives import SurfaceConstraint
 from Painting_Dynamics import project_strict_bore_knots
 from Painting_Timing import PlanRejected
 
@@ -27,7 +28,9 @@ class Model:
 class AT2DiagnosticsTests(unittest.TestCase):
     def test_private_archive(self):
         node=N(args=N(orientation_limit_deg=180.,fixed_x_max_tilt_deg=45.),
-               world_x_context=N(current_x=.725),fixed_x_internal_rows={1})
+               world_x_context=N(current_x=.725,direction=(0.,-1.,0.)),fixed_x_internal_rows={1},
+               fixed_x_side_windows={1:6.1666666667},
+               alternative_constraints={1:SurfaceConstraint((0.,0.,.08),.05,.08,"PICKED_SURFACE")})
         p=[.1,.2,.3,0.,0.,0.,1.]
         target=N(row_index=1,group_id="3",**dict(zip("x y z qx qy qz qw".split(),p)))
         q=np.zeros((2,7))
@@ -41,6 +44,10 @@ class AT2DiagnosticsTests(unittest.TestCase):
                 self.assertEqual(set(z.namelist()),{"README.txt","failure.json"})
             self.assertEqual(data["world_x_m"],.725)
             self.assertEqual(data["jerk"],[None]*7)
+            self.assertEqual(data["world_x_robot_direction"],[0.,-1.,0.])
+            self.assertEqual(data["targets"][0]["side_window_s"],6.1666666667)
+            self.assertEqual(data["targets"][0]["surface_constraint_detail"],
+                dict(tool_offset_m=[0.,0.,.08],minimum_m=.05,maximum_m=.08,source="PICKED_SURFACE"))
             self.assertEqual(data["targets"][0]["group_id"],"3")
             self.assertTrue(data["targets"][0]["internal"])
             self.assertEqual(data["bore_detail"],"bore rejection")
@@ -63,3 +70,4 @@ class AT2DiagnosticsTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

@@ -83,6 +83,8 @@ def export_group_jobs(directory, report, source_unit, speed):
     groups=report.get("groups",[])
     if report.get("stopped") or not groups or any(not g.get("validated_job") for g in groups):
         raise ValueError("All groups must pass full stationary preflight before export.")
+    if any(g["validated_job"]["plan"].get("status")!="JOINT_GEOMETRY_ONLY" for g in groups):
+        raise ValueError("Moving side pose preflight is not a stationary joint plan. Run AT4 for compensated export.")
     directory=Path(directory)
     scale=_unit_scale_to_meters(source_unit)
     # Stage the whole job set before publishing a new unique directory.

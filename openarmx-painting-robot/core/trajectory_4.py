@@ -43,7 +43,7 @@ def at4_source_records(records):
         "surface_point_source","_hole_route","_repeat_count","spray_on","face_index",
         "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s",
         "_atx_single_station")
-    side_fields=("_atx_side_source_group","_atx_side_baseline_world_x_m",
+    side_fields=("group_id","stroke_id","_atx_side_source_group","_atx_side_baseline_world_x_m",
                  "_atx_side_corridor_mm","_atx_calculated_speed",
                  "_atx_side_baseline_first","_atx_side_area_start_x_m","_atx_side_area_end_x_m",
                  "_atx_side_baseline_status","_atx_side_fixed_baseline",

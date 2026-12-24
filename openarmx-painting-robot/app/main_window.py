@@ -649,6 +649,9 @@ class MainWindow(QMainWindow):
                     QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)==QMessageBox.Yes:
                 return self._analyse_fixed_x_trajectory(export_after=True)
             return False
+        if any(g.get("preflight_scope")=="MOVING_SIDE_POSE_PREFLIGHT" for g in state["report"]["groups"]):
+            self._analyse_trajectory_4()
+            return False
         directory=QFileDialog.getExistingDirectory(self,"Export separate stationary World X jobs")
         if not directory: return False
         try:
@@ -5645,7 +5648,9 @@ class MainWindow(QMainWindow):
             for r in records:
                 key=next(iter(ordered_groups([r])))
                 live_groups.setdefault(key,[]).append(r)
-            lines=["Independent stationary group preflights; no combined conveyor schedule."]
+            moving=any(g.get("preflight_scope")=="MOVING_SIDE_POSE_PREFLIGHT" for g in groups)
+            lines=["Independent group preflights; no combined conveyor schedule." if moving else
+                   "Independent stationary group preflights; no combined conveyor schedule."]
             for g in groups:
                 chosen=g["selected_x_m"]
                 key=(g["kind"],g["archive_id"],g["group_id"])
@@ -5656,7 +5661,8 @@ class MainWindow(QMainWindow):
                     lines.append(f"  Selected side area: {source_rows[0].get('_atx_side_area_start_x_m',g['confirmed_x_m']):.6f}–"
                         f"{source_rows[0].get('_atx_side_area_end_x_m',g['confirmed_x_m']):.6f} m; independent stroke slot follows.")
                 lines.append(f"{label}: confirmed X={g['confirmed_x_m']:.6f} m; "
-                    +(f"FULL PREFLIGHT PASSED at {chosen:.6f} m" if chosen is not None else
+                    +(("MOVING SIDE POSE PREFLIGHT PASSED — AT4 required" if g.get("preflight_scope")=="MOVING_SIDE_POSE_PREFLIGHT"
+                       else f"FULL PREFLIGHT PASSED at {chosen:.6f} m") if chosen is not None else
                       "NOT FULLY VALIDATED — retained for AT3/reanalysis"))
                 for a in g["attempts"]:
                     lines.append(f"  X={a['x_m']:.6f} m: {a['pass_count']}/{g['waypoints']} planned; "
@@ -5666,11 +5672,14 @@ class MainWindow(QMainWindow):
                     low,high=job["plan"]["at2_speed_range_mm_s"]
                     adaptive_side=any((s.get("timing") or {}).get("profile")=="SIDE_ADAPTIVE_WINDOW_C2"
                                       for s in job["plan"]["sections"])
-                    lines.append(f"  ATX nominal average: {high:.1f} mm/s (adaptive side timing)" if adaptive_side
+                    lines.append(f"  ATX nominal average: {high:.1f} mm/s (moving pose preflight)" if g.get("preflight_scope")=="MOVING_SIDE_POSE_PREFLIGHT"
+                                 else f"  ATX nominal average: {high:.1f} mm/s (adaptive side timing)" if adaptive_side
                                  else f"  AT2 permitted cruise: {low:.1f}–{high:.1f} mm/s")
                     for section in job["plan"]["sections"]:
                         timing=section.get("timing",{})
-                        if timing.get("profile")=="SIDE_ADAPTIVE_WINDOW_C2":
+                        if timing.get("profile")=="MOVING_SIDE_POSE_PREFLIGHT":
+                            lines.append(f"  All source poses checked at scheduled conveyor X; {timing['duration_s']:.3f}s. Continuous dynamics not yet certified.")
+                        elif timing.get("profile")=="SIDE_ADAPTIVE_WINDOW_C2":
                             lines.append(f"  Section {section['section']}: certified adaptive TCP speed "
                                 f"{timing['min_cruise_mm_s']:.1f}–{timing['max_cruise_mm_s']:.1f} mm/s "
                                 f"(includes ramps); {timing['duration_s']:.3f}s; full continuous source route")
@@ -5723,7 +5732,8 @@ class MainWindow(QMainWindow):
                 if complete:
                     self._confirmed_x_export_state=dict(mesh=self.current_mesh,
                         snapshot=self._confirmed_x_snapshot(),report=result)
-                    lines.append("All source strokes passed full preflight. Export uses the corrected poses and separate confirmed-X plans.")
+                    lines.append("Moving side waypoint checks passed; run AT4 for continuous validation and compensated export." if moving else
+                                 "All source strokes passed full preflight. Export uses the corrected poses and separate confirmed-X plans.")
                 else:
                     lines.append("No complete job set export; failed groups retained for reanalysis.")
             self._last_trajectory_3_report=result
@@ -5741,7 +5751,10 @@ class MainWindow(QMainWindow):
             close=QPushButton("CLOSE"); close.clicked.connect(dialog.accept); layout.addWidget(close)
             dialog.exec()
             if export_after and complete:
-                self._export_confirmed_x_jobs(offer_revalidation=False)
+                if moving:
+                    self._analyse_trajectory_4()
+                else:
+                    self._export_confirmed_x_jobs(offer_revalidation=False)
         except Exception as exc:
             self._confirmed_x_export_state=None
             self._on_interactive_reachability_failed(str(exc))

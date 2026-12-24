@@ -593,6 +593,16 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             axial_attempted.add(reverse)
             recovered=axial_recovery(reverse)
             if recovered is not None: return recovered
+    if ref.get("_at4_moving_side"):
+        # Already compensated pose seeds: do not compensate the seed again.
+        # Certify each candidate with the original relative geometry and live
+        # moving scene, then use the existing independent IK recovery.
+        for spline in (ref["spline"],_bounded_joint_path(ts,stationary)):
+            try:
+                return certify(spline)
+            except PlanRejected as exc:
+                errors.append(str(exc))
+                log(f"[AT4 MOVING SIDE] Initial seed spline rejected: {exc}")
     for reverse in (False,True):
         optimization_deadline=None
         previous=None; old=None; q=np.empty_like(stationary)
@@ -683,7 +693,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     except PlanRejected as rejected:
                         errors.append(str(rejected))
             if not reverse: log(f"[AT4 IK] Forward continuation rejected: {exc}; trying reverse")
-    if ref.get("_at4_pose_proposal") and ref.get("speed_profile")!=SIDE_ADAPTIVE_PROFILE:
+    if ref.get("_at4_pose_proposal") and (ref.get("speed_profile")!=SIDE_ADAPTIVE_PROFILE or ref.get("_at4_moving_side")):
         # Try both small timing shifts, not a different start/end X, cruise
         # target, or duration. All exact source witnesses are still checked.
         for warp in (-.03,.03):
@@ -880,6 +890,38 @@ def check_side_corridor(tcp, axis, corridor):
         raise PlanRejected(f"Compensated TCP outside strict side baseline by {(abs(projected-center)-half)*1000.:.3f} mm")
 
 
+def moving_side_reference(section,source,transform,x,settings,model,timing,stop):
+    """Build a fresh AT4 proposal from AT2's non-executable moving IK seeds."""
+    from AT2_Moving_Side import eligible,source_clock
+    if not eligible(source) or section.get("source_rows")!=list(range(1,len(source)+1)):
+        raise PlanRejected("Moving side AT2 source group incomplete")
+    poses=np.asarray(section["poses"],float)
+    clock=source_clock(poses,timing["window"],timing["speed"])
+    q=np.asarray(section["moving_seed_rad"],float)
+    saved=np.asarray(section["moving_source_times_s"],float)
+    if (not np.isclose(timing["window"],timing["nominal"],atol=1e-8,rtol=0)
+            or saved.shape!=clock.shape or not np.allclose(saved,clock,atol=1e-8,rtol=0)
+            or q.shape!=(len(source),7) or not np.isfinite(q).all()
+            or np.any(q<model.lower) or np.any(q>model.upper)):
+        raise PlanRejected("Invalid moving side AT2 seed or clock")
+    # Check every saved seed against the actual moving source pose again.
+    # No trust in the previous process's IK, collision or dynamics outcome.
+    axis=np.asarray(settings["axis"],float)
+    rotations=Rotation.from_quat(poses[:,3:]).as_matrix()
+    for t,j,p,r in zip(clock,q,poses,rotations):
+        stop()
+        xyz,rot,*_=model.fk(j)
+        if (np.linalg.norm(xyz-p[:3]-axis*settings["conveyor"]*t)>1e-5+1e-9
+                or np.linalg.norm(rot[:,2]-r[:,2])>1e-4+1e-9):
+            raise PlanRejected("Moving side AT2 seed no longer matches source pose")
+    spline=BPoly.from_power_basis(CubicSpline(clock,q,axis=0,bc_type="natural"))
+    return dict(times=clock,positions=q,spline=spline,duration=timing["window"],paint=True,
+        cruise_speed=timing["speed"],ramp=0.,speed_profile=SIDE_ADAPTIVE_PROFILE,
+        side_max_speed=min(SIDE_MAX_SPEED_M_S,settings["paint_speed"]),
+        _at4_reference_fk=list(zip(poses[:,:3],rotations)),_at4_pose_proposal=True,
+        _at4_ordered_source_times=clock,_at4_moving_side=True)
+
+
 def prepare(groups, model, limits, settings, stop, log=lambda _:None):
     """Build one timed, compensated-pose proposal per complete ATX/AT2 stroke.
 
@@ -931,6 +973,22 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                     settings["scale"]*1000.)
             except (ValueError,TypeError,KeyError) as exc:
                 raise PlanRejected(str(exc)) from exc
+        from AT2_Moving_Side import STATUS as MOVING_SIDE_STATUS
+        if job["plan"].get("status")==MOVING_SIDE_STATUS:
+            if not baseline_first or corridor is None:
+                raise PlanRejected("Moving side AT2 cannot be used for a non-side route")
+            section=sections[0]
+            if not math.isclose(section["painting_speed_mm_s"],timing["speed"]*1000.,abs_tol=1e-7):
+                raise PlanRejected("Moving side AT2 speed or timing changed")
+            ref=moving_side_reference(section,source,transform,x,settings,model,timing,stop)
+            poses=np.asarray(section["poses"],float)
+            check=surface_check(section,source,transform,settings["scale"],settings["nominal_mm"],
+                                float(job["approved_tilt_deg"]),model,stop)
+            prepared.append(dict(group=g["group_id"],stroke=1,x=x,start_x=x,
+                ref=ref,speed=timing["speed"],poses=poses,check=check,rows=len(source),
+                end_x=timing["end_x"],side_corridor=corridor))
+            log(f"[AT4 MOVING SIDE] {len(source)} moving AT2 pose seeds; independent continuous geometry, dynamics and collision checks required")
+            continue
         if any(r.get("_atx_single_station",False) for r in source):
             log(f"[AT4] Group {g['group_id']}: provisional forward timing from one ATX station; "
                 "moving geometry, dynamics and collision certification required")
