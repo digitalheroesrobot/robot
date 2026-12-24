@@ -324,7 +324,8 @@ class RobotStatusCard(QFrame):
         model.setObjectName("RobotIllustration")
         model.setAlignment(Qt.AlignmentFlag.AlignCenter)
         model.setFixedWidth(148)
-        model.setMinimumHeight(190)
+        model.setFixedHeight(330)
+        model.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         pixmap = QPixmap(138, 178)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
@@ -425,10 +426,10 @@ class AnalysisDashboard(QWidget):
             QLabel#RobotCardTitle { color:#F0F6FA; font-size:19px; font-weight:900; letter-spacing:1px; }
             QLabel#RobotState { color:#F0F6FA; background:transparent; border:0; padding:0; font-size:15px; font-weight:900; }
             QLabel#RobotIllustration { background:#091720; border:1px solid #203A46; border-radius:9px; }
-            QLabel#JointColumnHeader { color:#9BB4C0; font-size:16px; font-weight:900; letter-spacing:.5px; }
+            QLabel#JointColumnHeader { color:#9BB4C0; font-size:17px; font-weight:900; letter-spacing:.5px; }
             QLabel#JointName { color:#D7E5EA; font-size:16px; font-weight:900; }
-            QLabel#JointAngle { color:#F0F7FA; font-size:16px; font-weight:800; font-family:monospace; }
-            QLabel#JointTemperature { font-size:16px; font-weight:800; font-family:monospace; }
+            QLabel#JointAngle { color:#F0F7FA; font-size:19px; font-weight:900; font-family:monospace; }
+            QLabel#JointTemperature { font-size:18px; font-weight:900; font-family:monospace; }
             QLabel#RobotStatusText { font-size:15px; font-weight:900; letter-spacing:1px; }
             QLabel#AnalysisSectionTitle { color:#C4F4F0; font-size:20px; font-weight:900; letter-spacing:1px; }
             QLabel#ProductionMetricLabel { color:#9FB6C9; font-size:15px; font-weight:700; }
