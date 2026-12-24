@@ -84,20 +84,6 @@ ROBOT_RESET_SCRIPTS = {
     3: "backhome3.py",
 }
 
-# Robot 1 currently uses the shared product-selection CSV/JSON format.
-ROBOT_LOG_FILES = {
-    1: "/tmp/operator_station_robot1_painting.log",
-    2: "/tmp/operator_station_robot2_painting.log",
-    3: "/tmp/operator_station_robot3_painting.log",
-}
-
-# Separate logs for parallel HOME reset processes.
-ROBOT_RESET_LOG_FILES = {
-    1: "/tmp/operator_station_robot1_home.log",
-    2: "/tmp/operator_station_robot2_home.log",
-    3: "/tmp/operator_station_robot3_home.log",
-}
-
 # Hook-axis correction outside this absolute limit is shown as an operator warning.
 HOOK_CORRECTION_LIMIT_DEG = 12.0
 
