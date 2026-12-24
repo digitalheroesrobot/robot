@@ -67,6 +67,25 @@ def read_production_sessions(day=None):
     return records
 
 
+def _infer_process_log_level(line):
+    """Preserve the severity reported by ROS, Python logging, and shell processes."""
+    import re
+
+    match = re.search(
+        r"(?:^|\\s|\\[)(FATAL|CRITICAL|ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)(?:\\]|\\s|:)",
+        line[:240],
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return "INFO"
+    level = match.group(1).upper()
+    if level == "WARN":
+        return "WARNING"
+    if level == "CRITICAL":
+        return "FATAL"
+    return level
+
+
 def start_timestamped_reader(pipe, log_key, source, on_line=None):
     """Copy subprocess output to its daily log, timestamping each received line."""
     def consume():
@@ -76,7 +95,10 @@ def start_timestamped_reader(pipe, log_key, source, on_line=None):
                 if not raw:
                     break
                 line = raw.decode("utf-8", errors="replace").rstrip(chr(13) + chr(10))
-                write_log(log_key, "PROCESS_OUTPUT", line, source=source)
+                write_log(
+                    log_key, "PROCESS_OUTPUT", line,
+                    level=_infer_process_log_level(line), source=source,
+                )
                 if on_line is not None:
                     on_line(line)
         finally:
