@@ -332,9 +332,10 @@ class ATXPoseReport(QDialog):
         route=previews[index]
         baseline=route.get("side_baseline")
         compensated=bool(baseline and hasattr(self,"baseline_preview") and self.baseline_preview.isChecked())
-        virtual=bool(compensated and hasattr(self,"virtual_preview") and self.virtual_preview.isChecked())
+        fixed=bool(baseline and baseline.get("fixed_baseline"))
+        virtual=bool(compensated and not fixed and hasattr(self,"virtual_preview") and self.virtual_preview.isChecked())
         if hasattr(self,"baseline_preview"):self.baseline_preview.setVisible(bool(baseline))
-        if hasattr(self,"virtual_preview"):self.virtual_preview.setVisible(bool(baseline))
+        if hasattr(self,"virtual_preview"):self.virtual_preview.setVisible(bool(baseline) and not fixed)
         if self.route_plot is None:
             self.route_plot=QtInteractor(self.route_view,auto_update=False)
             self.route_layout.addWidget(self.route_plot.interactor,1)
@@ -345,11 +346,13 @@ class ATXPoseReport(QDialog):
                       for r in route.get("surface_pose_coverage",[])))
         if route.get("side_partials"):
             status=route.get("baseline_first_status")
-            strategy=("Continuous-only: one full-window spray-on run. " if status=="FULL_WINDOW_SINGLE_RUN"
+            strategy=("Fixed vertical baseline: one full-window spray-on run. " if status=="FULL_WINDOW_SINGLE_RUN"
                       else "Not schedulable as one checked spray-on run. Separate trial strokes are preview-only, not exportable. "
                       if status=="CONTINUOUS_ROUTE_UNRESOLVED" else "")
             if status=="FULL_WINDOW_SINGLE_RUN" and not route["side_partials"][0].get("stationary_start_checked",True):
-                strategy+="Some anchors are reachable only later in the conveyor window; fresh stationary AT2 and moving AT4 are required. "
+                strategy+="Some nozzle poses are changed or reachable only later; fresh stationary AT2 and moving AT4 are required. "
+            if baseline and baseline.get("fixed_baseline"):
+                strategy+=f"Actual max baseline deviation {baseline['max_deviation_mm']:.2f} mm; target-preserving nozzle shift ≤ {baseline['max_tcp_shift_mm']:.2f} mm. "
             self.route_info.setText(self.route_info.text()+"\n"+strategy+f"{len(route['side_partials'])} continuous painting run(s), {route.get('continuous_connection_count',0)} spray-on turn(s) (provisional; AT2/AT4 required). "+
                 f"{route.get('dense_waypoint_count',0)} dense guide waypoints; "
                 f"{len(route['covered_pose_ids'])}/{route.get('reachable_in_window_count',route['total'])} reachable anchors retained in selected area. "
@@ -374,8 +377,8 @@ class ATXPoseReport(QDialog):
             comparison=(f"(previous schedule {original_span:.1f} mm). "
                         if original_span is not None else "(new feasible schedule). ")
             self.route_info.setText(self.route_info.text()+"\n"+
-                f"Virtual World X baseline: {baseline['world_x_m']:.6f} m · "
-                f"actual compensated X span {baseline['span_mm']:.1f} mm · preferred ±{baseline.get('target_corridor_mm',baseline['corridor_mm']):.1f} mm · planned envelope ±{baseline['corridor_mm']:.1f} mm. "
+                f"{'Fixed' if fixed else 'Virtual'} World X baseline: {baseline['world_x_m']:.6f} m · "
+                f"actual compensated X span {baseline['span_mm']:.1f} mm · {'required' if fixed else 'preferred'} ±{baseline.get('target_corridor_mm',baseline['corridor_mm']):.1f} mm · planned envelope ±{baseline['corridor_mm']:.1f} mm. "
                 +comparison+
                 ("Virtual strip alignment only — not actual robot motion. " if virtual else
                  "Moving TCP preview; CAD is shown at the selected start X for reference. "

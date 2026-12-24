@@ -31,7 +31,7 @@ def prepare_side_optimization(result, availability, selected_windows, cancel_eve
     stop()
     if not side_group_ids(result):
         raise ValueError("No side-surface groups in the ATX result.")
-    progress_callback("[ATX] Connecting every side-stroke trial into one full-window spray-on route; checking individual conveyor arrivals…")
+    progress_callback("[ATX] Optimizing the actual fixed world-X nozzle path, continuous spray coverage and conveyor clock…")
     selection = select_sampled_groups(result, availability=availability,
                                       selected_windows=selected_windows, optimize_side=True, stop=stop, side_context=side_context)
     stop()

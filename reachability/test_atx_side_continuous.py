@@ -101,6 +101,75 @@ class ContinuousTests(unittest.TestCase):
                 self.assertAlmostEqual(dense[0]["_atx_target_speed_mm_s"],length/route["available_time_s"])
                 self.assertEqual(dense[0][FIELD],route["start_x_m"])
 
+    def test_fixed_baseline_real_motion_and_source_coverage_both_robots(self):
+        self.cat["world_x_m"]=np.linspace(.5,.55,19).tolist()
+        for i,st in enumerate(self.cat["stations"]):st["x_m"]=self.cat["world_x_m"][i]
+        self.cat["_side_schedule"]["corridor_mm"]=4.
+        for name in ("robot1","robot3"):
+            with self.subTest(robot=name):
+                search=PlaneSearch()
+                search.surface=SimpleNamespace(visible=lambda origin,targets:np.ones(len(targets),bool))
+                route=self.run_select(name,search)
+                self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
+                self.assertEqual(len(route["side_partials"]),1)
+                self.assertTrue(route["side_baseline"]["fixed_baseline"])
+                self.assertAlmostEqual(route["spray_off_time_s"],0.)
+                part=route["side_partials"][0]
+                original=part["fixed_baseline_source_points"]
+                actual=part["connected_points"]
+                self.assertEqual(len(original),len(actual))
+                self.assertGreater(route["side_baseline"]["max_tcp_shift_mm"],1.)
+                self.assertLess(route["side_baseline"]["span_mm"],8.)
+                from core.atx_side_fixed_baseline import audit_fixed_baseline
+                world=audit_fixed_baseline(part,actual,search,self.f.profile,np.eye(4),.03)
+                self.assertLessEqual(max(abs(world-1000*route["side_baseline"]["world_x_m"])),4.)
+                for raw in self.cat["_standard_geometry"]["strokes"]:
+                    for v in raw["points"]:
+                        self.assertTrue(any(np.allclose(q["nozzle_mm"],v["nozzle"]) for q in original))
+                for ref,point in zip(original,actual):
+                    np.testing.assert_allclose(ref["quat_xyzw"],point["quat_xyzw"])
+                sig=context_signature(*self.context)
+                records=sparse_group_records(route,1.,np.eye(4),150.,sig)
+                with patch("core.atx_group_connection.ConnectionSearch",return_value=search):
+                    dense=finish_sparse_groups(records,*self.context,1.,np.eye(4),.03,30.,300.)
+                self.assertEqual(len(dense),len(original))
+                self.assertTrue(all(r["spray_on"] and r["_atx_side_fixed_baseline"] for r in dense))
+                self.assertEqual(len({r["group_id"] for r in dense}),1)
+                np.testing.assert_allclose([r["nozzle_point_product"] for r in dense],
+                                           [p["nozzle_mm"] for p in actual])
+                np.testing.assert_allclose([r["_atx_side_original_surface_mm"] for r in dense],
+                                           [p["surface_mm"] for p in original])
+                duration=(.55-.5)/.03
+                self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],duration)
+                self.assertAlmostEqual(dense[0]["_atx_target_speed_mm_s"],part["length_mm"]/duration)
+                search.surface.visible=lambda origin,targets:np.zeros(len(targets),bool)
+                with self.assertRaisesRegex(ValueError,"lost its visible CAD spray coverage"):
+                    audit_fixed_baseline(part,actual,search,self.f.profile,np.eye(4),.03)
+                with self.assertRaisesRegex(ValueError,"Product orientation changed"):
+                    audit_fixed_baseline(part,actual,search,self.f.profile,
+                        np.block([[Rotation.from_euler("z",10,degrees=True).as_matrix(),np.zeros((3,1))],
+                                  [np.zeros((1,3)),np.ones((1,1))]]),.03)
+
+    def test_projected_clock_is_arc_length_consistent(self):
+        from core.atx_side_fixed_baseline import projected_clock
+        xyz=np.array([[10.,0.,0.],[20.,0.,20.],[25.,0.,10.],[40.,0.,30.]])
+        for alpha in (1.,.95,.5,0.):
+            x,f=projected_clock(xyz,50.,alpha)
+            shifted=xyz.copy();shifted[:,0]=x+alpha*40.
+            arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(shifted,axis=0),axis=1))]
+            np.testing.assert_allclose(f,arc/arc[-1],atol=1e-9)
+            if alpha==1.:np.testing.assert_allclose(x+50.*f,0.,atol=1e-9)
+
+    def test_narrow_baseline_without_visible_target_coverage_is_preview_only(self):
+        self.cat["world_x_m"]=np.linspace(.5,.55,19).tolist()
+        for i,st in enumerate(self.cat["stations"]):st["x_m"]=self.cat["world_x_m"][i]
+        self.cat["_side_schedule"]["corridor_mm"]=4.
+        search=PlaneSearch()
+        search.surface=SimpleNamespace(visible=lambda origin,targets:np.zeros(len(targets),bool))
+        route=self.run_select("robot1",search,expect_success=False)
+        self.assertTrue(route["preview_only"])
+        self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
+
     def test_disconnected_face_keeps_anchors_in_preview_not_separate_jobs(self):
         route=self.run_select("robot1",PlaneSearch(blocked=True),expect_success=False)
         self.assertEqual(route["covered_pose_ids"],list(range(1,10)))

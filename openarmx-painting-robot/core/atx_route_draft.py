@@ -666,6 +666,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             # disconnected spray-on path. Recover each exact checked guide.
             if not all(v=="side_surface" for v in route["surface_methods"].values()):
                 raise ValueError("Invalid side-surface route provenance.")
+            if route.get("continuous_only") and not side_parts[0].get("fixed_baseline"):
+                raise ValueError("Side route needs the fixed-baseline optimiser; optimize again.")
             strokes=[]; cross_search=None
             for part in side_parts:
                 if "connected_points" in part:
@@ -675,13 +677,24 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                     points=part["connected_points"]
                     by_id={p["pose_id"]:p for p in route["source_poses"]}
                     seen=[]
-                    for p in points:
+                    references=part.get("fixed_baseline_source_points",points)
+                    if len(references)!=len(points):
+                        raise ValueError(f"Group {gid}: fixed-baseline source count changed.")
+                    if part.get("fixed_baseline"):
+                        from core.atx_side_fixed_baseline import audit_fixed_baseline
+                        # The viewport/product-world rotation is the same;
+                        # selected world X is supplied by the route itself.
+                        audit_fixed_baseline(part,points,cross_search,profile,actor,conveyor)
+                        if (not math.isclose(part["fixed_baseline"]["half_width_mm"],route["side_baseline"]["corridor_mm"],abs_tol=1e-9)
+                                or not math.isclose(part["fixed_baseline"]["world_x_m"],route["side_baseline"]["world_x_m"],abs_tol=1e-9)):
+                            raise ValueError("Fixed-baseline corridor changed; optimize again.")
+                    for p,ref in zip(points,references):
                         ids=p.get("atx_pose_ids",[])
                         for i in ids:
                             original=by_id.get(i)
-                            if (original is None or p["face"]!=original["face"] or p["surface_id"]!=original["surface_id"]
+                            if (original is None or ref["face"]!=original["face"] or ref["surface_id"]!=original["surface_id"]
                                     or exact_anchor(original,cross_search) is None or any(
-                                    not np.allclose(p[k],original[k],rtol=0,atol=1e-6)
+                                    not np.allclose(ref[k],original[k],rtol=0,atol=1e-6)
                                     for k in ("nozzle_mm","surface_mm","quat_xyzw"))):
                                 raise ValueError(f"Group {gid}: cross-face anchor changed.")
                         seen.extend(ids)
@@ -831,6 +844,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                         r["_atx_side_continuous"]=True
                     if part.get("baseline_first"):
                         r["_atx_side_baseline_first"]=True
+                    if part.get("fixed_baseline"):
+                        r["_atx_side_fixed_baseline"]=True
                 for guide in r.get("_standard_guide",[]):
                     guide[BATCH]=rows[0][BATCH]
                     if side_parts:
@@ -844,6 +859,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                             guide["_atx_side_continuous"]=True
                         if part.get("baseline_first"):
                             guide["_atx_side_baseline_first"]=True
+                        if part.get("fixed_baseline"):
+                            guide["_atx_side_fixed_baseline"]=True
                 r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]
             expanded=expand_standard_drafts(dense,factor,actor,spacing)
             if side_parts:
@@ -851,6 +868,15 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 # Keep the full original unscheduled pose records as
                 # display-only metadata, never as motion or export rows.
                 expanded[0]["_atx_side_unscheduled_anchors"]=unscheduled_anchors(route)
+                if part.get("fixed_baseline"):
+                    refs=part["fixed_baseline_source_points"]
+                    if len(refs)!=len(expanded):
+                        raise ValueError("Fixed-baseline dense waypoint count changed.")
+                    for row,ref in zip(expanded,refs):
+                        row.update(_atx_side_original_anchor_ids=list(ref.get("atx_pose_ids",[])),
+                                   _atx_side_original_nozzle_mm=list(ref["nozzle_mm"]),
+                                   _atx_side_original_surface_mm=list(ref["surface_mm"]),
+                                   _atx_side_original_face=int(ref["face"]))
                 for r in expanded:
                     r["_atx_side_start_time_s"]=(start-float(route["start_x_m"]))/conveyor
                     r["_atx_side_gap_before_s"]=float(part.get("spray_off_gap_before_s",0.))

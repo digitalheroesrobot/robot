@@ -1,4 +1,4 @@
-"""Baseline-first continuous side painting, using unchanged product-local anchors.
+"""Baseline-first continuous side painting, with immutable CAD target provenance.
 
 Search the order and direction of maximal vertical guides *before* scheduling
 any individual strokes. Evaluate candidate arrivals on one conveyor clock,
@@ -122,7 +122,7 @@ def _orders(points, product, distance, stop, width=10):
 
 def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                          lo,hi,product,conveyor,maximum,search,stop,required_ids,
-                         required_points=()):
+                         required_points=(), *, fixed_context=None):
     """Return a single full-window run, or None without losing any source data.
 
     The source geometry is immutable. A CAD connector is sampled in the
@@ -135,7 +135,7 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
     if hi<=lo or np.any(occupied[lo:hi]):return None
     duration=(end-start)/conveyor
     distance=1000.*(end-start)
-    best=None;tested=set()
+    best=None;tested=set();fixed_candidates=[]
     def point_key(p):
         # Compare the immutable guide coordinates, orientation and face.
         return (tuple(np.round(p["nozzle_mm"],6)),tuple(np.round(p["surface_mm"],6)),
@@ -200,7 +200,7 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                     span=float(np.ptp(projection))
                     if span>1000.+1e-6:continue
                     quality=(-len(ids),round(span,7),length)
-                    if best is not None and quality>=best[0]:continue
+                    if fixed_context is None and best is not None and quality>=best[0]:continue
                     candidate=dict(pose_ids=anchors,connected_points=chain,standard_stroke_index=-1,
                         reverse=False,start_x_m=start,end_x_m=end,checked_bracket_x_m=[start,end],
                         length_mm=length,speed_mm_s=speed,window_s=duration,painting_time_s=duration,
@@ -208,7 +208,26 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                         stationary_start_checked=stationary_checked,
                         connected_stroke_count=len(parts),baseline_first=True)
                     verify_chain(candidate,chain,conveyor)
-                    best=(quality,candidate)
+                    if fixed_context is not None:
+                        fixed_candidates.append((quality,candidate))
+                    else:
+                        best=(quality,candidate)
+    if fixed_context is not None:
+        from core.atx_side_fixed_baseline import fit_fixed_baseline
+        profile,corridor=fixed_context
+        # CAD coverage checks are more expensive than the geometric search.
+        # Try a bounded set of best unprojected routes, including other orders.
+        ranked=sorted(fixed_candidates,key=lambda p:p[0])[:12]
+        for _,candidate in ranked:
+            stop()
+            fitted=fit_fixed_baseline(candidate,candidate["connected_points"],search,profile,
+                product,conveyor,maximum,corridor,stop)
+            if fitted is None:continue
+            meta=fitted["fixed_baseline"]
+            quality=(-len(set(fitted["pose_ids"])),round(meta["max_deviation_mm"],7),
+                     meta["max_tcp_shift_mm"],fitted["length_mm"])
+            if best is None or quality<best[0]:best=(quality,fitted)
+            if meta["max_deviation_mm"]<1e-6 and quality[0]==ranked[0][0][0]:break
     return best[1] if best else None
 
 

@@ -544,8 +544,9 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             # The new primary candidate does not inherit the old stroke
             # ordering, cruise, individual dates, or transfer reservations.
             primary=baseline_first_route([maximal,partials],geometry["strokes"],by_id,pose_index,
-                grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,previous_ids,
-                [q for row in old_points if row for q in row]) if all(row is not None for row in old_points) else None
+                grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,reachable,
+                [q for row in old_points if row for q in row],
+                fixed_context=(profile,corridor_mm)) if all(row is not None for row in old_points) else None
             if primary is not None:
                 # Only remove transfers WITHIN this group. Reserve the outer
                 # allowance up to the next unrelated occupied slot.
@@ -603,9 +604,23 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         if continuous_only and len(partials)==1:
             part=partials[0]
             if (abs(part["start_x_m"]-grid[lo])<=1e-9 and abs(part["end_x_m"]-grid[hi])<=1e-9
-                    and previous_ids<=set(part["pose_ids"])):
-                baseline_first_status="FULL_WINDOW_SINGLE_RUN"
-                part["baseline_first"]=True
+                    and reachable<=set(part["pose_ids"])):
+                if not part.get("fixed_baseline"):
+                    from core.atx_side_fixed_baseline import fit_fixed_baseline
+                    points=part_points(part,geometry["strokes"],by_id)
+                    fitted=fit_fixed_baseline(part,points,turn_search,profile,product,conveyor,
+                        maximum,corridor_mm,stop) if points else None
+                    if fitted is not None:
+                        part=fitted;partials=[part]
+                if part.get("fixed_baseline"):
+                    baseline_first_status="FULL_WINDOW_SINGLE_RUN"
+                    part["baseline_first"]=True
+                    baseline=_baseline_metrics(partials,geometry["strokes"],by_id,product,conveyor)
+                    meta=part["fixed_baseline"]
+                    baseline.update(world_x_m=meta["world_x_m"],max_deviation_mm=meta["max_deviation_mm"],
+                                    fixed_baseline=True,max_tcp_shift_mm=meta["max_tcp_shift_mm"],
+                                    compression=meta["compression"])
+                else:baseline_first_status="DISCONNECTED_FALLBACK"
         continuous_ready=(not continuous_only or baseline_first_status=="FULL_WINDOW_SINGLE_RUN")
         # Store the exact common clock, including idle gaps. It is not a
         # fabricated inter-stroke robot transfer. Preserve the selected origin.
@@ -638,7 +653,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             spray_off_time_s=max(0.,available_s-sum(p["painting_time_s"] for p in partials)),
             continuous_connection_count=sum(p.get("connected_stroke_count",1)-1 for p in partials),
             baseline_first_status=baseline_first_status,continuous_only=continuous_only,
-            side_baseline=dict(baseline,corridor_mm=min(500.,max(corridor_mm,baseline["span_mm"]/2.+1.)),target_corridor_mm=corridor_mm,
+            side_baseline=dict(baseline,corridor_mm=(corridor_mm if baseline.get("fixed_baseline") else
+                min(500.,max(corridor_mm,baseline["span_mm"]/2.+1.))),target_corridor_mm=corridor_mm,
                 max_vertical_angle_deg=MAX_VERTICAL_ANGLE_DEG,search_limited=limited,
                 original_span_mm=original_baseline["span_mm"] if original_baseline else None),
             poses=selected,source_poses=source,total=len(source),covered_pose_ids=sorted(chosen),
@@ -656,7 +672,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             preview=ready.pop()
             preview.update(preview_only=True,baseline_first_status="CONTINUOUS_ROUTE_UNRESOLVED")
             failed.append(dict(group=gid,
-                reason="No single CAD-checked spray-on route fits the complete selected conveyor window. All separate stroke trials are preview-only; change X area or geometry and retry.",
+                reason="No single CAD-checked spray-on route preserves all selected targets within the fixed vertical baseline and complete conveyor window. Trial strokes are preview-only; change X area or geometry and retry.",
                 preview_route=preview))
     return ready,failed
 
@@ -681,7 +697,7 @@ def compensated_record_strokes(records, product, actor, factor, conveyor, *, vir
         # Virtual alignment is a rigid X translation of the original CAD
         # strip, not the timed moving TCP trajectory.
         shown=(virtual_aligned_points(points@product[:3,:3].T+1000.*product[:3,3],
-                    rows[0]["_atx_side_baseline_world_x_m"]) if virtual else world)
+                    rows[0]["_atx_side_baseline_world_x_m"]) if virtual and not rows[0].get("_atx_side_fixed_baseline") else world)
         # World mm -> product-local units -> viewer actor coordinates.
         local=(shown-1000.*product[:3,3])@product[:3,:3]/factor
         display=local@actor[:3,:3].T+actor[:3,3]
