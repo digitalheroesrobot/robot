@@ -46,7 +46,7 @@ class AdminAddProductDialog(QDialog):
         left_grid = QGridLayout()
         left_grid.setContentsMargins(0, 0, 0, 0)
         left_grid.setHorizontalSpacing(14)
-        left_grid.setVerticalSpacing(8)
+        left_grid.setVerticalSpacing(12)
         left_grid.setColumnMinimumWidth(0, 42)
         left_grid.setColumnStretch(0, 0)
         left_grid.setColumnStretch(1, 0)
@@ -121,7 +121,7 @@ class AdminAddProductDialog(QDialog):
         left_grid.addWidget(make_label("POSE"), 4, 0)
         left_grid.addWidget(self.pose_edit, 4, 1)
         left_panel.addLayout(left_grid)
-        body.addLayout(left_panel, 0)
+        body.addLayout(left_panel, 0, Qt.AlignmentFlag.AlignTop)
 
         right_panel = QVBoxLayout()
         right_panel.setSpacing(2)
@@ -172,7 +172,7 @@ class AdminAddProductDialog(QDialog):
         root.addLayout(body, 1)
 
         footer = QHBoxLayout()
-        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setContentsMargins(0, 14, 0, 0)
         footer.setSpacing(8)
         footer.addStretch(1)
         cancel = QPushButton("CANCEL")
