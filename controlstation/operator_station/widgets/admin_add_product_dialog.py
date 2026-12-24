@@ -202,7 +202,10 @@ class AdminAddProductDialog(QDialog):
                     pass
         quaternion = pose.get("quaternion")
         if isinstance(quaternion, (list, tuple)) and len(quaternion) == 4:
-            values.append("Q=" + ", ".join(f"{float(value):.3f}" for value in quaternion))
+            try:
+                values.append("Q=" + ", ".join(f"{float(value):.3f}" for value in quaternion))
+            except (TypeError, ValueError):
+                pass
         self.pose_edit.setText("   ".join(values) if values else "Reference pose loaded")
 
     def _begin_selection(self):
