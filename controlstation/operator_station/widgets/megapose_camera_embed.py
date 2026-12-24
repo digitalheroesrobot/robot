@@ -122,6 +122,44 @@ class MegaPoseCameraWidget(QWidget):
         except (BrokenPipeError, OSError):
             return False
 
+    def begin_selection(self):
+        """Start ROI selection, equivalent to the Space key."""
+        if not self._selection_active:
+            self._selection_active = True
+            self._pending_bbox = None
+            self._drag_start = self._drag_end = None
+            sent = self._send("begin_select")
+            self._message = "DRAG TO SELECT THE TARGET, THEN PRESS ENTER."
+            self.setFocus()
+            self.update()
+            return sent
+        return True
+
+    def confirm_selection(self):
+        """Confirm the pending ROI, equivalent to the Enter key."""
+        if not self._selection_active or self._pending_bbox is None:
+            self._message = "DRAG A TARGET REGION BEFORE PRESSING ENTER."
+            self.update()
+            return False
+        sent = self._send("select", bbox=self._pending_bbox)
+        if sent:
+            self._selection_active = False
+            self._pending_bbox = None
+            self._message = "TARGET POSITION CONFIRMED. INITIALIZING SIFT / MEGAPOSE."
+            self.update()
+        return sent
+
+    def reselect(self):
+        """Reset the ROI and request a new target, equivalent to the R key."""
+        self._selection_active = True
+        self._pending_bbox = None
+        self._drag_start = self._drag_end = None
+        sent = self._send("reselect")
+        self._message = "DRAG A NEW TARGET REGION, THEN PRESS ENTER."
+        self.setFocus()
+        self.update()
+        return sent
+
     def _acquire_camera_lock(self):
         if self._camera_lock_file is not None:
             return True
@@ -538,26 +576,11 @@ class MegaPoseCameraWidget(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Space:
-            if not self._selection_active:
-                self._selection_active = True
-                self._pending_bbox = None
-                self._send("begin_select")
-                self._message = "DRAG TO SELECT THE TARGET, THEN PRESS ENTER."
-                self.setFocus()
-                self.update()
+            self.begin_selection()
         elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if self._selection_active and self._pending_bbox is not None:
-                self._send("select", bbox=self._pending_bbox)
-                self._selection_active = False
-                self._pending_bbox = None
-                self._message = "TARGET POSITION CONFIRMED. INITIALIZING SIFT / MEGAPOSE."
-                self.update()
+            self.confirm_selection()
         elif event.key() == Qt.Key.Key_R:
-            self._selection_active = True
-            self._pending_bbox = None
-            self._send("reselect")
-            self._message = "DRAG A NEW TARGET REGION, THEN PRESS ENTER."
-            self.update()
+            self.reselect()
         elif event.key() == Qt.Key.Key_P:
             self._send("pause")
         elif event.key() == Qt.Key.Key_Escape:
