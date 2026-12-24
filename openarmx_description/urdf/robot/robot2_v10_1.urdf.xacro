@@ -7,7 +7,7 @@
   <xacro:include filename="$(find openarmx_description)/urdf/body/openarmx_body.xacro"/>
 
   <!-- Keep the existing simulation as the default; select physical hardware through launch arguments. -->
-  <xacro:arg name="can_interface" default="can1"/>
+  <xacro:arg name="can_interface" default="can0"/>
   <xacro:arg name="use_fake_hardware" default="true"/>
   <xacro:arg name="fake_sensor_commands" default="true"/>
   <xacro:arg name="can_fd" default="false"/>

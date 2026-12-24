@@ -131,7 +131,7 @@ def main():
     except KeyboardInterrupt:
         pass
     except Exception as error:
-        print(f"[ROBOT1_KDL_FK_SOLVER] FATAL: {error}", flush=True)
+        print(f"[ROBOT2_KDL_FK_SOLVER] FATAL: {error}", flush=True)
         traceback.print_exc()
         raise
     finally:

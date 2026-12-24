@@ -101,42 +101,53 @@ def main():
     trajectory_runner = CsvJsonTrajectoryManager(window)
     painting_orchestrator = PaintingOrchestrator(window)
 
-    fk_solver_process = None
-    fk_solver_log = None
+    fk_solver_processes = {}
+    fk_solver_logs = {}
 
-    def start_robot1_fk_solver():
-        nonlocal fk_solver_process, fk_solver_log
+    def start_fk_solvers():
         workspace = Path(__file__).resolve().parents[2]
-        solver_script = workspace / "openarmx-control" / "solvers" / "robot1_fk_solver.py"
-        if not solver_script.is_file():
-            raise FileNotFoundError(f"Robot 1 KDL solver not found: {solver_script}")
-        fk_solver_log = open(
-            "/tmp/operator_station_robot1_fk_solver.log", "wb", buffering=0
-        )
-        fk_solver_process = subprocess.Popen(
-            [sys.executable, str(solver_script)],
-            cwd=str(workspace),
-            stdin=subprocess.DEVNULL,
-            stdout=fk_solver_log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        for robot_id in (1, 2, 3):
+            solver_script = (
+                workspace
+                / "openarmx-control"
+                / "solvers"
+                / f"robot{robot_id}_fk_solver.py"
+            )
+            if not solver_script.is_file():
+                raise FileNotFoundError(
+                    f"Robot {robot_id} KDL solver not found: {solver_script}"
+                )
+            log_file = open(
+                f"/tmp/operator_station_robot{robot_id}_fk_solver.log",
+                "wb",
+                buffering=0,
+            )
+            process = subprocess.Popen(
+                [sys.executable, str(solver_script)],
+                cwd=str(workspace),
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            fk_solver_processes[robot_id] = process
+            fk_solver_logs[robot_id] = log_file
 
-    def stop_robot1_fk_solver():
-        nonlocal fk_solver_process, fk_solver_log
-        if fk_solver_process is not None and fk_solver_process.poll() is None:
-            fk_solver_process.terminate()
-            try:
-                fk_solver_process.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                fk_solver_process.kill()
-                fk_solver_process.wait(timeout=2.0)
-        fk_solver_process = None
-        if fk_solver_log is not None:
-            fk_solver_log.close()
-            fk_solver_log = None
+    def stop_fk_solvers():
+        for robot_id, process in fk_solver_processes.items():
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=2.0)
+        fk_solver_processes.clear()
+        for log_file in fk_solver_logs.values():
+            log_file.close()
+        fk_solver_logs.clear()
 
-    start_robot1_fk_solver()
+    start_fk_solvers()
     visualization.entry_crossed.connect(painting_orchestrator.handle_entry_crossing)
     painting_orchestrator.metrics_changed.connect(
         lambda metrics: window.set_production_metrics(
@@ -227,7 +238,7 @@ def main():
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
     app.aboutToQuit.connect(painting_orchestrator.shutdown)
-    app.aboutToQuit.connect(stop_robot1_fk_solver)
+    app.aboutToQuit.connect(stop_fk_solvers)
 
     rviz_widget = RvizRenderPanelWidget(window.trajectory_pane)
     # Wait for the restarted RViz displays to initialize before replaying cached markers.

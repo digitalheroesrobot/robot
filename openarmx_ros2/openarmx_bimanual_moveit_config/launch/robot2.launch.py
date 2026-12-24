@@ -26,7 +26,7 @@ from moveit_configs_utils import MoveItConfigsBuilder
 
 ROBOT_NAME = "robot2"
 ROBOT_NAMESPACE = "/robot2"
-DEFAULT_CAN_INTERFACE = "can1"
+DEFAULT_CAN_INTERFACE = "can0"
 JOINT_PREFIX = "openarmx_robot2_left_joint"
 TRAJECTORY_CONTROLLER = "robot2_left_joint_trajectory_controller"
 
