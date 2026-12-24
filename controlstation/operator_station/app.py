@@ -65,6 +65,15 @@ def main():
         #ResetButton { color:#42C7F5; background:#101B26; border:2px solid #286071; border-radius:4px; font-size:21px; font-weight:700; }
         #ResetButton:disabled { color:#68747D; background:#171D23; border:2px solid #39434D; }
         #OtherPage { color:#55E6D2; background:#0B1118; font-size:26px; font-weight:700; }
+        #AdminPage { background:#0B1118; }
+        #AdminTabs::pane { border:1px solid #24404C; background:#0B1118; }
+        #AdminTabs QTabBar::tab { color:#AFC2CD; background:#0B1C26; border:1px solid #24404C; padding:12px 30px; min-width:130px; font-size:16px; font-weight:800; }
+        #AdminTabs QTabBar::tab:selected { color:#55E6D2; background:#102A35; border-bottom:3px solid #36D9D0; }
+        #AdminProductCard { background:#0C202A; border:1px solid #31515E; border-radius:8px; }
+        #AdminProductCard[selected="true"] { border:2px solid #55E6D2; background:#12313D; }
+        #AdminPasswordDialog { background:#0B1118; border:1px solid #286071; }
+        #AdminPasswordDialog QPushButton, #AdminPage QPushButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:10px 22px; font-weight:800; }
+        #AdminPage QPushButton:checked { color:#07121A; background:#55E6D2; border:1px solid #83E9F4; }
         #DialogTitle { color:#55E6D2; font-size:24px; font-weight:700; }
         #Muted { color:#8199A5; }
         QLineEdit, QListWidget { color:#E5F7FA; background:#0B1C26; border:1px solid #24404C; padding:10px; font-size:17px; }
