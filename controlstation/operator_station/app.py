@@ -85,9 +85,8 @@ def main():
         QFrame#AdminProductsFrame { background:#07121A; border:1px solid #31515E; }
         #AdminProductCard { background:#0C202A; border:1px solid #31515E; border-radius:0px; }
         #AdminProductCard QWidget { background:transparent; }
-        #AdminProductName { color:#D8E6EB; background:#10232D; border:1px solid #31515E; font-weight:700; }
+        #AdminProductName { color:#D8E6EB; background:transparent; border:0; font-weight:700; }
         #AdminProductCard QPushButton { color:#D8E6EB; background:#10232D; border:1px solid #31515E; border-radius:0px; padding:6px 4px; font-weight:700; }
-        #AdminProductCard QLabel#AdminProductName { color:#FFFFFF; background:#087F86; border:2px solid #83FFF0; font-weight:900; }
         #AdminProductCard[selected="true"] { border:3px solid #83FFF0; background:#16414B; }
         #AdminPasswordDialog { background:#0B1118; border:1px solid #286071; }
         #AdminPasswordDialog QPushButton, #AdminPage QPushButton { color:#55E6D2; background:#0B1C26; border:1px solid #286071; border-radius:4px; padding:10px 22px; font-weight:800; }
