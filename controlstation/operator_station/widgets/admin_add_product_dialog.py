@@ -165,7 +165,7 @@ class AdminAddProductDialog(QDialog):
             except (RuntimeError, TypeError):
                 pass
             if self._camera_layout is not None:
-                self._camera_layout.addWidget(self.megapose_widget, 0)
+                self._camera_layout.insertWidget(0, self.megapose_widget, 1)
             else:
                 self.megapose_widget.setParent(self._camera_host)
         super().done(result)
