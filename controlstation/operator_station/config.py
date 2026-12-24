@@ -63,5 +63,8 @@ ROBOT_RESET_LOG_FILES = {
     3: "/tmp/operator_station_robot3_home.log",
 }
 
+# Hook-axis correction outside this absolute limit is shown as an operator warning.
+HOOK_CORRECTION_LIMIT_DEG = 7.0
+
 # 1: retain the synthetic MegaPose input; 0: use the live RealSense MegaPose process.
 USE_FAKE_MEGAPOSE = 0

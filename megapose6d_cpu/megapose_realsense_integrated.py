@@ -3910,6 +3910,7 @@ def save_filtered_motion_json(
 	object_id=1,
     relative_rpy=None,
     orientation_ready=False,
+    hook_correction_deg=None,
 ):
     position = np.asarray(position_xyz, dtype=np.float64).reshape(3)
     velocity = np.asarray(velocity_xyz, dtype=np.float64).reshape(3)
@@ -3948,6 +3949,10 @@ def save_filtered_motion_json(
             "quaternion": [float(v) for v in quaternion],
             "velocity": [float(v) for v in velocity],
             "velocity_valid": bool(np.all(np.isfinite(velocity))),
+            "hook_correction_deg": (
+                float(hook_correction_deg)
+                if orientation_ready and hook_correction_deg is not None else None
+            ),
             "delta_roll": (
                 float(relative_rpy[0]) if orientation_ready else None
             ),
@@ -5112,6 +5117,13 @@ def megapose_worker():
                 )
                 if bridge_orientation_ready else None
             )
+            bridge_hook_correction_deg = (
+                hook_axis_correction_from_world_z_negative(
+                    converged_initial_orientation_quaternion,
+                    estimated_quaternion,
+                )[0]
+                if bridge_orientation_ready else None
+            )
             save_filtered_motion_json(
                 sequence,
                 measurement_timestamp,
@@ -5121,7 +5133,8 @@ def megapose_worker():
                 estimated_angular_velocity,
                 active_object_id,
                 bridge_relative_rpy,
-                bridge_orientation_ready
+                bridge_orientation_ready,
+                bridge_hook_correction_deg,
             )
 
             save_pose_json(labels[0], pose)

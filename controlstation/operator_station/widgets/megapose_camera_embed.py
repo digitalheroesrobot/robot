@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Signal, Qt, QRect
-from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget, QPushButton
 
 
@@ -38,6 +38,7 @@ class MegaPoseCameraWidget(QWidget):
         self._pixmap = QPixmap()
         self._mtime = 0
         self._pose = None
+        self._pose_alert_active = False
         self._pose_mtime = 0
         self._last_pose_terminal_time = 0.0
         self._announced = False
@@ -286,6 +287,11 @@ class MegaPoseCameraWidget(QWidget):
                     self._pose = {key: float(pose[key]) for key in required}
                     self._pose["sequence"] = pose.get("sequence")
                     self._pose["object_id"] = pose.get("object_id")
+                    hook_correction = pose.get("hook_correction_deg")
+                    self._pose["hook_correction_deg"] = (
+                        float(hook_correction)
+                        if hook_correction is not None else None
+                    )
                     self._pose["quaternion"] = pose.get("quaternion")
                     self._pose["delta_roll"] = pose.get("delta_roll")
                     self._pose["delta_pitch"] = pose.get("delta_pitch")
@@ -423,6 +429,13 @@ class MegaPoseCameraWidget(QWidget):
         self.update()
         self.failed.emit(message)
 
+    def set_pose_alert_active(self, active):
+        active = bool(active)
+        if self._pose_alert_active == active:
+            return
+        self._pose_alert_active = active
+        self.update()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
@@ -460,6 +473,10 @@ class MegaPoseCameraWidget(QWidget):
             if self._drag_start is not None and self._drag_end is not None:
                 painter.setPen(QPen(Qt.GlobalColor.green, 2))
                 painter.drawRect(QRect(self._drag_start, self._drag_end).normalized())
+        if self._pose_alert_active:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#FF4057"), 5))
+            painter.drawRect(self.rect().adjusted(2, 2, -3, -3))
 
     def _image_rect(self):
         if self._pixmap.isNull():

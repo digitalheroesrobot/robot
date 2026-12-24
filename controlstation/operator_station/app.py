@@ -167,6 +167,7 @@ def main():
         )
         window.set_megapose_widget(megapose_camera)
         megapose_camera.pose_updated.connect(visualization.update_megapose_pose)
+        megapose_camera.pose_updated.connect(window.update_megapose_status)
         app.aboutToQuit.connect(megapose_camera.stop)
 
     def on_trajectory_process_state(state, message):

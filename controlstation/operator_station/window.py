@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Standalone operator HMI shell for the OpenArmX painting cell."""
 
+import math
 import sys
 import time
 from datetime import datetime
@@ -14,7 +15,69 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
+from .config import HOOK_CORRECTION_LIMIT_DEG
 from .widgets.product_select_dialog import ObjectSelectDialog
+
+
+class ViewContent(QWidget):
+    """Content host that keeps a small status overlay above its embedded view."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._corner_overlay = None
+
+    def set_corner_overlay(self, widget):
+        self._corner_overlay = widget
+        widget.setParent(self)
+        self._position_corner_overlay()
+        widget.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_corner_overlay()
+
+    def _position_corner_overlay(self):
+        if self._corner_overlay is None:
+            return
+        overlay = self._corner_overlay
+        overlay.move(max(8, self.width() - overlay.width() - 14), 14)
+        overlay.raise_()
+
+
+class PoseStatusOverlay(QFrame):
+    """Large two-line object and hook-angle status shown over RViz."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("PoseStatusOverlay")
+        self.setFixedSize(360, 92)
+        self.setStyleSheet(
+            "QFrame#PoseStatusOverlay { background:rgba(5, 15, 22, 235); "
+            "border:2px solid #31515E; border-radius:5px; }"
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 7, 12, 7)
+        layout.setSpacing(2)
+        self.object_label = QLabel("OBJECT ID  --")
+        self.angle_label = QLabel("HOOK CORRECTION  --")
+        for label in (self.object_label, self.angle_label):
+            label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            label.setStyleSheet(
+                "color:#D8E2EA; background:transparent; border:0; "
+                "font-size:19px; font-weight:900;"
+            )
+            layout.addWidget(label)
+        self.hide()
+
+    def set_status(self, object_text, angle_text, color):
+        style = (
+            f"color:{color}; background:transparent; border:0; "
+            "font-size:19px; font-weight:900;"
+        )
+        self.object_label.setText(object_text)
+        self.angle_label.setText(angle_text)
+        self.object_label.setStyleSheet(style)
+        self.angle_label.setStyleSheet(style)
 
 
 class ViewPane(QFrame):
@@ -36,7 +99,7 @@ class ViewPane(QFrame):
         bar.addWidget(self.expand_button)
         layout.addLayout(bar)
 
-        self.content = QWidget()
+        self.content = ViewContent()
         content_layout = QVBoxLayout(self.content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(0)
@@ -242,6 +305,8 @@ class OperatorHMI(QMainWindow):
 
         self.camera_pane = ViewPane("REAL CAMERA", "LIVE CAMERA FEED")
         self.trajectory_pane = ViewPane("REAL PAINTING TRAJECTORY", "SELECT REAL OR SIMULATION TO START THE ROBOT ENVIRONMENT.")
+        self.megapose_status_overlay = PoseStatusOverlay()
+        self.trajectory_pane.content.set_corner_overlay(self.megapose_status_overlay)
         self.camera_pane.expand_button.setIcon(self._draw_action_icon("expand", "#55E6D2"))
         self.trajectory_pane.expand_button.setIcon(self._draw_action_icon("expand", "#55E6D2"))
         self.camera_pane.expand_button.setIconSize(QSize(18, 18))
@@ -709,7 +774,37 @@ class OperatorHMI(QMainWindow):
         self.megapose_view.hide()
         self.megapose_layout.insertWidget(0, widget, 1)
         widget.setFixedHeight(248)
+        widget.set_pose_alert_active(False)
+        self.megapose_camera_widget = widget
+        self.megapose_status_overlay.hide()
         widget.show()
+
+    def update_megapose_status(self, pose):
+        """Show the live hook correction and alert when it exceeds the configured limit."""
+        if not isinstance(pose, dict):
+            return
+        object_id = pose.get("object_id")
+        object_text = f"OBJECT ID  {object_id if object_id is not None else '--'}"
+        correction = pose.get("hook_correction_deg")
+        try:
+            correction = float(correction) if correction is not None else None
+        except (TypeError, ValueError, OverflowError):
+            correction = None
+
+        if correction is None or not math.isfinite(correction):
+            angle_text = "HOOK CORRECTION  --"
+            color = "#D8E2EA"
+            alert = False
+        else:
+            alert = abs(correction) > float(HOOK_CORRECTION_LIMIT_DEG)
+            color = "#FF4057" if alert else "#20F477"
+            angle_text = f"HOOK CORRECTION  {correction:+.2f}°"
+
+        self.megapose_status_overlay.set_status(object_text, angle_text, color)
+        self.megapose_status_overlay.show()
+        camera_widget = getattr(self, "megapose_camera_widget", None)
+        if camera_widget is not None:
+            camera_widget.set_pose_alert_active(alert)
 
     def set_environment_widget(self, widget):
         self._environment_widget = widget
