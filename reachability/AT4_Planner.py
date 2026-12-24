@@ -862,6 +862,28 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             raise PlanRejected("AT4 does not yet support repeated or explicit spray-off source strokes")
         timing=atx_timing(source,x,settings)
         corridor=side_corridor(source,transform,x,settings["axis"])
+        baseline_first=any(r.get("_atx_side_baseline_first") for r in source)
+        if baseline_first:
+            # The ROS subprocess is launched from reachability/, while the
+            # side-only geometry contract lives in the painting application.
+            import sys
+            app=str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot")
+            if app not in sys.path and Path(app).is_dir():sys.path.insert(0,app)
+            from core.atx_side_baseline import audit_baseline_trace
+            if not all(r.get("_atx_side_baseline_first") is True for r in source):
+                raise PlanRejected("Mixed baseline-first provenance; regenerate side route")
+            try:
+                if any(not math.isclose(x,float(r["_atx_side_area_start_x_m"]),abs_tol=1e-9,rel_tol=0)
+                       or not math.isclose(timing["end_x"],float(r["_atx_side_area_end_x_m"]),abs_tol=1e-9,rel_tol=0)
+                       for r in source):
+                    raise ValueError("Baseline-first route must use its complete selected conveyor window")
+                selected=np.asarray(sections[0]["poses"],float)
+                audit_baseline_trace(source,
+                    (selected[:,:3]-transform[:3,3])@transform[:3,:3]*1000.,
+                    Rotation.from_quat(selected[:,3:]).as_matrix()[:,:,2]@transform[:3,:3],
+                    settings["scale"]*1000.)
+            except (ValueError,TypeError,KeyError) as exc:
+                raise PlanRejected(str(exc)) from exc
         if any(r.get("_atx_single_station",False) for r in source):
             log(f"[AT4] Group {g['group_id']}: provisional forward timing from one ATX station; "
                 "moving geometry, dynamics and collision certification required")
@@ -941,7 +963,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             # Retain ATX cruise and the original reserved conveyor slot, rather
             # than slowing the robot or shifting subsequent strokes.
             reserved_duration=duration
-            if (corridor is not None and section.get("method")=="SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE"
+            if (not baseline_first and corridor is not None and section.get("method")=="SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE"
                     and not section.get("internal_bore",False)
                     and all(not r.get("_hole_route") and r.get("surface_point_source")=="PICKED_SURFACE"
                             for r in source)

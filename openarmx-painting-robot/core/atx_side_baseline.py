@@ -1,0 +1,214 @@
+"""Baseline-first continuous side painting, using unchanged product-local anchors.
+
+Search the order and direction of maximal vertical guides *before* scheduling
+any individual strokes. Evaluate candidate arrivals on one conveyor clock,
+then construct CAD-checked connectors and rank the actual compensated route.
+ATX samples are reachability hints; AT2 and AT4 remain authoritative.
+"""
+import numpy as np
+
+from core.atx_side_continuous import (
+    part_points, check_points, rounded_connector, join_pair, _arc, verify_chain,
+)
+from core.atx_side_surface import vertical_slice_ok, vertical_segment_prefix
+
+
+def _brackets(ids, grid, passed, lo, hi):
+    indices=set(ids)
+    mask=np.asarray([indices<=passed.get(i,set()) for i in range(lo,hi+1)],bool)
+    edges=np.flatnonzero(np.diff(np.r_[False,mask,False]))
+    return [(float(grid[lo+a]),float(grid[lo+b-1])) for a,b in zip(edges[::2],edges[1::2]) if b-a>=2]
+
+
+def full_vertical_parts(tracks, poses, grid, passed, lo, hi, rotation, stop):
+    """Maximal adjacent vertical runs, not constrained by old transfer slots."""
+    parts=[]
+    at_start=passed.get(lo,set())
+    for si,items,xyz,arc in tracks:
+        stop()
+        if si<0:continue
+        prefix=vertical_segment_prefix(xyz@rotation.T)
+        a=0
+        while a<len(items)-1:
+            stop()
+            idx,p=items[a]
+            if idx not in at_start:
+                a+=1;continue
+            b=a
+            j0=p["standard_point_index"]
+            for k in range(a+1,len(items)):
+                idx2,p2=items[k]
+                if idx2 not in at_start or not vertical_slice_ok(prefix,j0,p2["standard_point_index"]):break
+                if not _brackets([i for i,_ in items[a:k+1]],grid,passed,lo,hi):break
+                b=k
+            if b==a:
+                a+=1;continue
+            parts.append(dict(standard_stroke_index=si,reverse=False,
+                pose_ids=[p["pose_id"] for _,p in items[a:b+1]]))
+            a=b
+    return parts
+
+
+def _orders(points, product, distance, stop, width=10):
+    """Bounded beam on anticipated arrival projection, plus sorted baselines.
+
+    The product moves in +World X. Guides with greater local X generally
+    arrive first. Estimated arc-length time gives a candidate common vertical
+    line; exact curve length and arrival times are recomputed after CAD checks.
+    """
+    n=len(points)
+    world=[np.asarray([p["nozzle_mm"] for p in row])@product[:3,:3].T for row in points]
+    arcs=[_arc(row) for row in points]
+    lengths=[float(arc[-1]) for arc in arcs]
+    center=np.asarray([np.mean(row[:,0]) for row in world])
+    total=sum(lengths)+max(0.,float(np.ptp(center)))
+    if total<=0:return []
+    # Preferred order is conveyor arrival (not CAD guide index).
+    by_x=tuple(sorted(range(n),key=lambda i:(-center[i],i)))
+    out=[];seen=set()
+    def add(path):
+        path=tuple(path)
+        if path not in seen:seen.add(path);out.append(path)
+    for order in (by_x,tuple(reversed(by_x)),tuple(range(n)),tuple(reversed(range(n)))):
+        for ascending in (True,False):
+            add(tuple((i,bool((world[i][-1,2]>world[i][0,2])!=(ascending if j%2==0 else not ascending)))
+                      for j,i in enumerate(order)))
+    # Joint order/direction search; prefer a small actual X envelope, then
+    # short endpoint transitions. Two starting directions are considered.
+    for ascending in (True,False):
+        beam=[(0.,0.,(),0.,0.,float("inf"),-float("inf"),None)]
+        for j in range(n):
+            stop()
+            children=[]
+            for _,_,path,elapsed,bridge_sum,low,high,last in beam:
+                used={i for i,_ in path}
+                for i,row in enumerate(world):
+                    if i in used:continue
+                    rev=bool((row[-1,2]>row[0,2])!=(ascending if j%2==0 else not ascending))
+                    arr=row[::-1] if rev else row
+                    gap=0. if last is None else float(np.linalg.norm(arr[0]-last))
+                    now=elapsed+gap
+                    arc=arcs[i]
+                    if rev:arc=arc[-1]-arc[::-1]
+                    projection=arr[:,0]+distance*(now+arc)/total
+                    mn=min(low,float(projection.min()));mx=max(high,float(projection.max()))
+                    path2=path+((i,rev),)
+                    children.append((mx-mn,bridge_sum+gap,path2,now+lengths[i],
+                                     bridge_sum+gap,mn,mx,arr[-1]))
+            beam=sorted(children,key=lambda p:(p[0],p[1],p[2]))[:width]
+        for p in beam:add(p[2])
+    return out
+
+
+def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
+                         lo,hi,product,conveyor,maximum,search,stop,required_ids,
+                         required_points=()):
+    """Return a single full-window run, or None without losing any source data.
+
+    The source geometry is immutable. A CAD connector is sampled in the
+    product frame; the exact moving projection of every point is evaluated
+    using the selected conveyor clock (including all connector arc lengths).
+    No independent stroke slot or artificial transfer time enters the search.
+    """
+    grid=np.asarray(grid,float)
+    start,end=float(grid[lo]),float(grid[hi])
+    if hi<=lo or np.any(occupied[lo:hi]):return None
+    duration=(end-start)/conveyor
+    distance=1000.*(end-start)
+    best=None;tested=set()
+    def point_key(p):
+        # Compare the immutable guide coordinates, orientation and face.
+        return (tuple(np.round(p["nozzle_mm"],6)),tuple(np.round(p["surface_mm"],6)),
+                tuple(np.round(p["quat_xyzw"],6)),p["face"],p["surface_id"])
+    required={point_key(p) for p in required_points}
+    for parts in part_sets:
+        stop()
+        if not parts or len(parts)>32:continue
+        ids={k for p in parts for k in p["pose_ids"]}
+        if not required_ids<=ids:continue
+        # Stationary AT2 still needs to preflight the whole path at selected X.
+        # Do not claim a known failed/missing start pose is stationary reachable.
+        if not {pose_index[k] for k in ids}<=passed.get(lo,set()):continue
+        points=[part_points(p,guides,by_id) for p in parts]
+        if any(not p for p in points):continue
+        if not required<={point_key(p) for row in points for p in row}:continue
+        if sum(len(p) for p in points)>30000:continue
+        signature=tuple(tuple(p["pose_ids"]) for p in parts)
+        if signature in tested:continue
+        tested.add(signature)
+        if not all(check_points(p,search,stop) for p in points):continue
+        brackets=[_brackets([pose_index[k] for k in part["pose_ids"]],grid,passed,lo,hi) for part in parts]
+        if any(not b for b in brackets):continue
+        turns={}
+        for order in _orders(points,product,distance,stop):
+            stop()
+            chain=[];spans=[]
+            for pos,(i,reverse) in enumerate(order):
+                row=points[i][::-1] if reverse else points[i]
+                if pos:
+                    j,prev_reverse=order[pos-1]
+                    key=(j,prev_reverse,i,reverse)
+                    if key not in turns:
+                        previous=points[j][::-1] if prev_reverse else points[j]
+                        turns[key]=rounded_connector(previous,row,search,stop)
+                    bridge=turns[key]
+                    if bridge is None:break
+                    chain,offset=join_pair(chain,row,bridge)
+                    if chain is None or len(chain)>30000:break
+                else:
+                    chain=list(row);offset=0
+                spans.append((i,offset,len(chain)-1))
+            else:
+                arc=_arc(chain);length=float(arc[-1]);speed=length/duration
+                if length<=1e-8 or speed>maximum+1e-7 or np.any(np.diff(arc)<=1e-8):continue
+                actual=start+conveyor*arc/speed
+                checked=[]
+                for i,a,b in spans:
+                    bracket=next((br for br in brackets[i] if br[0]-1e-9<=actual[a]<actual[b]<=br[1]+1e-9),None)
+                    if bracket is None:break
+                    checked.append(dict(indices=[a,b],bracket_x_m=list(bracket)))
+                else:
+                    anchors=[k for p in chain for k in p.get("atx_pose_ids",[])]
+                    if set(anchors)!=ids:continue
+                    # Actual moving TCP envelope, NOT a virtual translation of
+                    # each guide independent of its scheduled arrival time.
+                    projection=np.asarray([p["nozzle_mm"] for p in chain])@product[0,:3]+actual*1000.
+                    span=float(np.ptp(projection))
+                    if span>1000.+1e-6:continue
+                    quality=(-len(ids),round(span,7),length)
+                    if best is not None and quality>=best[0]:continue
+                    candidate=dict(pose_ids=anchors,connected_points=chain,standard_stroke_index=-1,
+                        reverse=False,start_x_m=start,end_x_m=end,checked_bracket_x_m=[start,end],
+                        length_mm=length,speed_mm_s=speed,window_s=duration,painting_time_s=duration,
+                        reserved_until_x_m=end,continuous_subpaths=checked,
+                        connected_stroke_count=len(parts),baseline_first=True)
+                    verify_chain(candidate,chain,conveyor)
+                    best=(quality,candidate)
+    return best[1] if best else None
+
+
+def audit_baseline_trace(source, xyz_mm, axes, source_mm_factor):
+    """Protect the exact source path and arc-length clock after stationary IK.
+
+    Axial roll is free, but nozzle position and spray direction must remain
+    the original ones. The selected path must use the same relative arrival
+    clock; AT4 still validates every dynamic and collision sample.
+    """
+    if not source or not any(r.get("_atx_side_baseline_first") for r in source):return
+    if not all(r.get("_atx_side_baseline_first") is True for r in source):
+        raise ValueError("Mixed baseline-first provenance; reapply optimized side route")
+    from scipy.spatial.transform import Rotation
+    expected=np.asarray([r["nozzle_point_product"] for r in source],float)*source_mm_factor
+    expected_axes=Rotation.from_quat([r["quaternion_product_xyzw"] for r in source]).as_matrix()[:,:,2]
+    xyz=np.asarray(xyz_mm,float);axes=np.asarray(axes,float)
+    if xyz.shape!=expected.shape or axes.shape!=expected_axes.shape or not np.isfinite(xyz).all() or not np.isfinite(axes).all():
+        raise ValueError("Incomplete baseline-first selected poses")
+    if np.max(np.linalg.norm(xyz-expected,axis=1))>.01 or np.max(np.linalg.norm(axes-expected_axes,axis=1))>1e-4:
+        raise ValueError("AT2 changed the baseline-first TCP or spray axis; original anchor geometry required")
+    arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
+    original=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(expected,axis=0),axis=1))]
+    if min(arc[-1],original[-1])<=0 or abs(arc[-1]-original[-1])>max(1e-5,original[-1]*1e-6):
+        raise ValueError("AT2 changed the baseline-first arc length; regenerate the route instead of changing its clock")
+    window=float(source[0]["_atx_window_s"])
+    if np.max(np.abs(arc/arc[-1]-original/original[-1]))*window>1e-5:
+        raise ValueError("AT2 changed baseline-first waypoint arrival times; regenerate the route")

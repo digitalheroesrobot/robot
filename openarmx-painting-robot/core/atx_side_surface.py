@@ -527,9 +527,11 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         # Both robots: replace an inter-stroke spray-off slot with an actual
         # CAD-checked rounded spray-on connection whenever the complete
         # retained route fits its conveyor brackets. Keep disjoint fallbacks.
+        baseline_first_status="NO_CAD_CONTEXT"
         if connection_context is not None:
             from core.atx_group_connection import ConnectionSearch
-            from core.atx_side_continuous import connect_side_runs
+            from core.atx_side_continuous import connect_side_runs,part_points
+            from core.atx_side_baseline import full_vertical_parts,baseline_first_route
             vertices,faces,labels,allowed,profile,spacing,tilt=connection_context
             turn_search=ConnectionSearch(vertices,faces,labels,allowed,set(patches),profile,spacing,tilt,stop)
             pose_index={p["pose_id"]:i for i,p in enumerate(poses)}
@@ -537,6 +539,27 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 return connect_side_runs(parts,geometry["strokes"],by_id,grid,passed,pose_index,
                                          turn_search,conveyor,maximum,stop,occupied=occupied)
             previous_ids={k for p in partials for k in p["pose_ids"]}
+            old_points=[part_points(p,geometry["strokes"],by_id) for p in partials]
+            maximal=full_vertical_parts(tracks,poses,grid,passed,lo,hi,rotation,stop)
+            # The new primary candidate does not inherit the old stroke
+            # ordering, cruise, individual dates, or transfer reservations.
+            primary=baseline_first_route([maximal,partials],geometry["strokes"],by_id,pose_index,
+                grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,previous_ids,
+                [q for row in old_points if row for q in row]) if all(row is not None for row in old_points) else None
+            if primary is not None:
+                # Only remove transfers WITHIN this group. Reserve the outer
+                # allowance up to the next unrelated occupied slot.
+                end=primary["end_x_m"]
+                next_busy=grid[:-1][occupied & (grid[:-1]>=end-1e-10)]
+                reserve=min(float(grid[-1]),end+gap_m)
+                if len(next_busy):reserve=min(reserve,float(next_busy[0]))
+                primary["reserved_until_x_m"]=max(end,reserve)
+                metrics=_baseline_metrics([primary],geometry["strokes"],by_id,product,conveyor)
+                if admissible([primary],metrics):
+                    partials,baseline=[primary],metrics
+                    baseline_first_status="FULL_WINDOW_SINGLE_RUN"
+            if baseline_first_status!="FULL_WINDOW_SINGLE_RUN":
+                baseline_first_status="DISCONNECTED_FALLBACK"
             continuous=connect(partials)
             if len(continuous)<len(partials):
                 combined_metrics=_baseline_metrics(continuous,geometry["strokes"],by_id,product,conveyor)
@@ -545,7 +568,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             # A second proposal ignores the artificial one-grid gaps, but
             # may ONLY be published if the whole chain is actually connected.
             # It can recover anchors that could not fit the separated clock.
-            if len(partials)!=1 or previous_ids!=reachable:
+            if baseline_first_status!="FULL_WINDOW_SINGLE_RUN" and (len(partials)!=1 or previous_ids!=reachable):
                 for mode in ("compact_fast","compact"):
                     stop()
                     proposal,edges=schedule(mode,transfer_gap=0.)
@@ -602,6 +625,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             available_time_s=available_s, requested_guide_length_mm=target_length,
             spray_off_time_s=max(0.,available_s-sum(p["painting_time_s"] for p in partials)),
             continuous_connection_count=sum(p.get("connected_stroke_count",1)-1 for p in partials),
+            baseline_first_status=baseline_first_status,
             side_baseline=dict(baseline,corridor_mm=min(500.,max(corridor_mm,baseline["span_mm"]/2.+1.)),target_corridor_mm=corridor_mm,
                 max_vertical_angle_deg=MAX_VERTICAL_ANGLE_DEG,search_limited=limited,
                 original_span_mm=original_baseline["span_mm"] if original_baseline else None),

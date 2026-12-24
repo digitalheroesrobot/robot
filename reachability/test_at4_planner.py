@@ -1,3 +1,4 @@
+import copy
 """Headless moving-conveyor numerical simulation; no ROS or real hardware."""
 import csv
 import tempfile
@@ -59,6 +60,28 @@ class AT4Tests(unittest.TestCase):
         job["plan"]["at2_speed_range_mm_s"]=[speed,speed]
         job["plan"]["sections"][0]["painting_speed_mm_s"]=speed
         return group
+
+    def test_baseline_first_provenance_survives_at4_and_preserves_clock(self):
+        from core.trajectory_4 import at4_source_records
+        group=self.atx_group(1,.72)
+        job=group["validated_job"]
+        for r in job["source_records"]:
+            r.update(_atx_side_source_group=1,_atx_side_baseline_first=True,
+                _atx_side_baseline_world_x_m=.8,_atx_side_corridor_mm=500.,
+                _atx_side_area_start_x_m=.72,_atx_side_area_end_x_m=r["_atx_end_x_m"],
+                _atx_calculated_speed=True)
+        job["source_records"]=at4_source_records(job["source_records"])
+        self.assertTrue(all(r["_atx_side_baseline_first"] for r in job["source_records"]))
+        item=prepare([group],self.model,self.limits,self.settings,lambda:None)[0]
+        self.assertAlmostEqual(item["ref"]["duration"],.75)
+        bad=copy.deepcopy(group)
+        bad["validated_job"]["plan"]["sections"][0]["poses"][3,0]+=.001
+        with self.assertRaisesRegex(PlanRejected,"baseline-first TCP"):
+            prepare([bad],self.model,self.limits,self.settings,lambda:None)
+        bad=copy.deepcopy(group)
+        for r in bad["validated_job"]["source_records"]:r["_atx_side_area_end_x_m"]+=.005
+        with self.assertRaisesRegex(PlanRejected,"complete selected conveyor"):
+            prepare([bad],self.model,self.limits,self.settings,lambda:None)
 
     def test_at4_simulation_acceleration_25_preserves_live_limits(self):
         from unittest.mock import patch

@@ -44,7 +44,9 @@ def at4_source_records(records):
         "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s",
         "_atx_single_station")
     side_fields=("_atx_side_source_group","_atx_side_baseline_world_x_m",
-                 "_atx_side_corridor_mm","_atx_calculated_speed")
+                 "_atx_side_corridor_mm","_atx_calculated_speed",
+                 "_atx_side_baseline_first","_atx_side_area_start_x_m","_atx_side_area_end_x_m",
+                 "_atx_side_baseline_status")
     if any("_atx_side_source_group" in r for r in records):
         fields+=side_fields
     return [{k:r[k] for k in fields if k in r} for r in records]

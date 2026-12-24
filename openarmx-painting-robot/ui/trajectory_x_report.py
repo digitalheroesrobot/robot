@@ -344,15 +344,20 @@ class ATXPoseReport(QDialog):
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
         if route.get("side_partials"):
-            self.route_info.setText(self.route_info.text()+"\n"+f"{len(route['side_partials'])} continuous painting run(s), {route.get('continuous_connection_count',0)} spray-on turn(s) (provisional; AT2/AT4 required). "+
+            status=route.get("baseline_first_status")
+            strategy=("Baseline-first: one full-window connected run. " if status=="FULL_WINDOW_SINGLE_RUN"
+                      else "WARNING: no full-window baseline-first connection found; separate/partial slots retained, transfers not certified. "
+                      if status=="DISCONNECTED_FALLBACK" else "")
+            self.route_info.setText(self.route_info.text()+"\n"+strategy+f"{len(route['side_partials'])} continuous painting run(s), {route.get('continuous_connection_count',0)} spray-on turn(s) (provisional; AT2/AT4 required). "+
                 f"{route.get('dense_waypoint_count',0)} dense guide waypoints; "
                 f"{len(route['covered_pose_ids'])}/{route.get('reachable_in_window_count',route['total'])} reachable anchors retained in selected area. "
                 f"Available conveyor time {route.get('available_time_s',0):.2f} s. "+
                 f"Scheduled paint length {sum(p['length_mm'] for p in route['side_partials']):.1f} mm; "+
                 f"paint time {sum(p['painting_time_s'] for p in route['side_partials']):.2f} s; "+
                 f"remaining spray-off/idle time {route.get('spray_off_time_s',0.):.3f} s. "+
-                f"Area-average required speed {sum(p['length_mm'] for p in route['side_partials'])/route['available_time_s']:.3f} mm/s (before gaps); "
-                "Each stroke has an independent X slot within checked brackets; spray-off transfers remain unplanned. "+
+                f"Area-average required speed {sum(p['length_mm'] for p in route['side_partials'])/route['available_time_s']:.3f} mm/s (before gaps); "+
+                ("All original spans have checked arrival brackets on one conveyor clock. " if status=="FULL_WINDOW_SINGLE_RUN"
+                 else "Each stroke has an independent X slot within checked brackets; spray-off transfers remain unplanned. ")+
                 f"Unscheduled guide segments: {route.get('uncovered_guide_edges',0)}.\n"+
                 "\n".join(f"Stroke {i+1}: X {p['start_x_m']:.4f}–{p['end_x_m']:.4f} m · "
                     f"{p['length_mm']:.1f} mm · {p['speed_mm_s']:.1f} mm/s · t={p.get('start_time_s',0.):.3f}–{p.get('end_time_s',0.):.3f}s"

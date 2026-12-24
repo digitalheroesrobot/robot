@@ -320,6 +320,20 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                                        for s in plan["sections"])):
                                 raise ValueError("AT2 did not certify the exact common cruise.")
                         job_rows=retime_group_records(rows,certified_speed,atx_bounds)
+                        if any(r.get("_atx_side_baseline_first") for r in rows):
+                            from core.atx_side_baseline import audit_baseline_trace
+                            from core.trajectory_reachability import _unit_scale_to_meters
+                            from scipy.spatial.transform import Rotation
+                            scale=_unit_scale_to_meters(source_unit)*1000.
+                            audit_baseline_trace(rows,
+                                np.asarray([r["product_position_source_units"] for r in result["results"]],float)*scale,
+                                Rotation.from_quat([r["product_quaternion_xyzw"] for r in result["results"]]).as_matrix()[:,:,2],scale)
+                        if rows[0].get("_atx_side_source_group") is not None and "_atx_window_s" in rows[0]:
+                            status=rows[0].get("_atx_side_baseline_status","LEGACY_SIDE_SLOT")
+                            stationary=sum(float((d.get("timing") or {}).get("duration_s",0.)) for d in plan["sections"])
+                            log(f"[AT2 SIDE TIMING] {status}: moving paint slot {rows[0]['_atx_window_s']:.3f}s; "
+                                f"stationary dynamic preflight {stationary:.3f}s (may include stationary ramps). "
+                                "Actual moving duration and lead/transfer budget require AT4 certification.")
                         # Record the selected cruise separately from the search
                         # range. AT4 checks both the range and every section.
                         plan["atx_certified_speed_mm_s"]=certified_speed

@@ -70,6 +70,10 @@ class ContinuousTests(unittest.TestCase):
                 self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
                 self.assertEqual(len(route["side_partials"]),1)
                 self.assertEqual(route["continuous_connection_count"],2)
+                self.assertEqual(route["baseline_first_status"],"FULL_WINDOW_SINGLE_RUN")
+                self.assertTrue(route["side_partials"][0]["baseline_first"])
+                self.assertLess(route["side_baseline"]["span_mm"],route["side_baseline"]["original_span_mm"])
+                self.assertEqual(set(route["side_partials"][0]["pose_ids"][:3]),{7,8,9})
                 p=route["side_partials"][0]
                 self.assertEqual(p["start_x_m"],route["start_x_m"])
                 self.assertAlmostEqual(p["end_x_m"],route["end_x_m"])
@@ -86,7 +90,8 @@ class ContinuousTests(unittest.TestCase):
                 with patch("core.atx_group_connection.ConnectionSearch",return_value=PlaneSearch()):
                     dense=finish_sparse_groups(records,*self.f.mesh,self.f.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
                 self.assertEqual(len({r["group_id"] for r in dense}),1)
-                self.assertTrue(all(r["spray_on"] and r.get("_atx_side_continuous") for r in dense))
+                self.assertTrue(all(r["spray_on"] and r.get("_atx_side_continuous")
+                                    and r.get("_atx_side_baseline_first") for r in dense))
                 length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in dense],axis=0),axis=1).sum()
                 self.assertAlmostEqual(length,p["length_mm"])
                 self.assertAlmostEqual(dense[0]["_atx_target_speed_mm_s"],length/route["available_time_s"])
@@ -96,6 +101,7 @@ class ContinuousTests(unittest.TestCase):
         route=self.run_select("robot1",PlaneSearch(blocked=True))
         self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
         self.assertGreaterEqual(len(route["side_partials"]),2)
+        self.assertEqual(route["baseline_first_status"],"DISCONNECTED_FALLBACK")
         self.assertGreater(route["spray_off_time_s"],0.)
         for a,b in zip(route["side_partials"],route["side_partials"][1:]):
             self.assertLess(a["end_x_m"],b["start_x_m"])
@@ -107,6 +113,39 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
         self.assertEqual(len(route["side_partials"]),3)
         self.assertEqual(route["continuous_connection_count"],0)
+
+    def test_three_second_area_uses_full_window_without_transfers(self):
+        self.cat["world_x_m"]=np.linspace(.960,1.050,19).tolist()
+        for i,st in enumerate(self.cat["stations"]):st["x_m"]=self.cat["world_x_m"][i]
+        for name in ("robot1","robot3"):
+            with self.subTest(robot=name):
+                route=self.run_select(name,PlaneSearch())
+                self.assertEqual(route["baseline_first_status"],"FULL_WINDOW_SINGLE_RUN")
+                self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
+                self.assertAlmostEqual(route["available_time_s"],3.)
+                p=route["side_partials"][0]
+                self.assertAlmostEqual(p["speed_mm_s"],p["length_mm"]/3.)
+                self.assertAlmostEqual(p["painting_time_s"],3.)
+                self.assertAlmostEqual(route["spray_off_time_s"],0.)
+
+    def test_baseline_trace_audits_selected_geometry_and_arrival_clock(self):
+        from core.atx_side_baseline import audit_baseline_trace
+        route=self.run_select("robot3",PlaneSearch())
+        p=route["side_partials"][0]
+        pts=p["connected_points"]
+        rows=[dict(nozzle_point_product=q["nozzle_mm"],quaternion_product_xyzw=q["quat_xyzw"],
+                   _atx_side_baseline_first=True,_atx_window_s=p["window_s"]) for q in pts]
+        xyz=np.asarray([q["nozzle_mm"] for q in pts])
+        axis=Rotation.from_quat([q["quat_xyzw"] for q in pts]).as_matrix()[:,:,2]
+        audit_baseline_trace(rows,xyz,axis,1.)
+        bad=xyz.copy();bad[1,2]+=.03
+        with self.assertRaisesRegex(ValueError,"TCP or spray axis"):
+            audit_baseline_trace(rows,bad,axis,1.)
+        bad=xyz.copy();bad[1,2]+=.005
+        # An interior point moving along the same straight line leaves total
+        # length unchanged but changes its exact conveyor arrival.
+        with self.assertRaisesRegex(ValueError,"arrival times"):
+            audit_baseline_trace(rows,bad,axis,1.)
 
     def test_speed_ceiling_and_bracket_checks(self):
         points=[dict(nozzle_mm=[0,0,z]) for z in (0,10,20,30)]
