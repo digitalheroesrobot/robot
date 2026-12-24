@@ -72,7 +72,7 @@ def _infer_process_log_level(line):
     import re
 
     match = re.search(
-        r"(?:^|\\s|\\[)(FATAL|CRITICAL|ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)(?:\\]|\\s|:)",
+        r"(?:^|\s|\[)(FATAL|CRITICAL|ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)(?:\]|\s|:)",
         line[:240],
         flags=re.IGNORECASE,
     )
