@@ -5,8 +5,10 @@ import os
 import signal
 import subprocess
 import time
+from collections import deque
 from pathlib import Path
 
+from ..services.log_manager import start_timestamped_reader, write_log
 from PySide6.QtCore import QTimer, Signal, Qt, QRect
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget, QPushButton
@@ -19,7 +21,6 @@ class MegaPoseCameraWidget(QWidget):
     stopped = Signal()
     log_output = Signal(str)
     pose_updated = Signal(dict)
-    LOG_PATH = Path("/tmp/openarmx_megapose_camera.log")
     FRAME_PATH = Path("/tmp/openarmx_megapose_frame.jpg")
     POSE_PATH = Path("/tmp/openarmx_megapose_pose.json")
     LOCK_PATH = Path("/tmp/openarmx_megapose_camera.lock")
@@ -34,6 +35,7 @@ class MegaPoseCameraWidget(QWidget):
         self.setStyleSheet("QWidget#MegaPoseCameraWidget { background:#050A10; border:0; }")
         self._process = None
         self._log_file = None
+        self._log_buffer = deque(maxlen=4000)
         self._camera_lock_file = None
         self._pixmap = QPixmap()
         self._mtime = 0
@@ -234,9 +236,10 @@ class MegaPoseCameraWidget(QWidget):
             self._pixmap = QPixmap()
             self._stop_deadline = 0.0
             self._stop_stage = 0
-            self._log_file = open(self.LOG_PATH, "ab", buffering=0)
-            self._log_start_offset = self._log_file.tell()
-            self._log_read_offset = self._log_start_offset
+            self._log_file = None
+            self._log_buffer.clear()
+            self._log_start_offset = 0
+            self._log_read_offset = None
             self.last_stop_was_camera_disconnect = False
             self.last_stop_was_unexpected = False
             self._stop_requested = False
@@ -276,10 +279,16 @@ class MegaPoseCameraWidget(QWidget):
                 cwd=str(self.camera_root),
                 env=megapose_env,
                 stdin=subprocess.PIPE,
-                stdout=self._log_file,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
                 pass_fds=(self._camera_lock_file.fileno(),),
+            )
+            start_timestamped_reader(
+                self._process.stdout,
+                "megapose_camera",
+                "megapose_camera_process",
+                on_line=self._on_process_log_line,
             )
         except OSError as exc:
             self._log_read_offset = None
@@ -382,20 +391,12 @@ class MegaPoseCameraWidget(QWidget):
         except (FileNotFoundError, OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
             pass
 
+    def _on_process_log_line(self, line):
+        self._log_buffer.append(line)
+        self.log_output.emit(line + "\\n")
+
     def _forward_log_output(self):
-        """Forward newly written MegaPose log bytes to the dedicated UI terminal."""
-        if self._log_read_offset is None:
-            return
-        try:
-            with self.LOG_PATH.open("rb") as stream:
-                stream.seek(self._log_read_offset)
-                chunk = stream.read(65536)
-                if not chunk:
-                    return
-                self._log_read_offset += len(chunk)
-            self.log_output.emit(chunk.decode("utf-8", errors="replace"))
-        except OSError:
-            return
+        return
 
     def _check_process(self):
         self._forward_log_output()
@@ -439,12 +440,7 @@ class MegaPoseCameraWidget(QWidget):
     def _detect_camera_disconnect(self):
         if self._stop_requested:
             return False
-        try:
-            with self.LOG_PATH.open("rb") as stream:
-                stream.seek(self._log_start_offset)
-                recent_log = stream.read().decode("utf-8", errors="replace").lower()
-        except OSError:
-            return False
+        recent_log = "\\n".join(self._log_buffer).lower()
         camera_errors = (
             "frame didn't arrive",
             "no device connected",
