@@ -6,10 +6,14 @@ import shlex
 import signal
 import subprocess
 import time
+import uuid
+from datetime import datetime
 from collections import deque
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
+
+from .log_manager import append_production_session, write_log
 
 from ..config import (
     ACTIVE_ROBOTS,
@@ -46,6 +50,7 @@ class PaintingOrchestrator(QObject):
         self._fully_painted_count = 0
         self._fully_painted_objects = set()
         self._last_object_speed_mm_s = None
+        self._production_session = None
         self._queues = {robot: deque() for robot in ACTIVE_ROBOTS}
         self._current = {robot: None for robot in ACTIVE_ROBOTS}
         self._reset_processes = {}
@@ -98,6 +103,17 @@ class PaintingOrchestrator(QObject):
 
         self.IPC_DIR.mkdir(parents=True, exist_ok=True)
         self._product = dict(selected_product)
+        self._production_session = {
+            "session_id": datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_")
+            + uuid.uuid4().hex[:8],
+            "start_datetime": datetime.now().astimezone(),
+            "start_monotonic": time.monotonic(),
+            "entry_count_start": self._entry_crossing_count,
+            "fully_painted_count_start": self._fully_painted_count,
+            "expected_runtime_sec": selected_product.get("expected_runtime_sec"),
+            "product_name": selected_product.get("name"),
+            "environment": selected_product.get("environment"),
+        }
         self._armed = True
         self._objects.clear()
         self._last_object_speed_mm_s = None
@@ -650,6 +666,7 @@ class PaintingOrchestrator(QObject):
             "STOPPED",
             "All active robot processes exited after STOP acknowledgement (or before motion began). RESET is now available.",
         )
+        self._finish_production_session()
         self._timer.stop()
 
     def _poll_reset(self):
@@ -794,14 +811,42 @@ class PaintingOrchestrator(QObject):
                     "PAINT_TRIGGER_FAILED", f"object_id={task['object_id']} robot={robot}: {error}"
                 )
 
+    def _finish_production_session(self):
+        session = self._production_session
+        if session is None:
+            return
+        end_datetime = datetime.now().astimezone()
+        actual_runtime_sec = max(0.0, time.monotonic() - session["start_monotonic"])
+        record = {
+            "date": session["start_datetime"].date().isoformat(),
+            "session_id": session["session_id"],
+            "product_name": session["product_name"],
+            "environment": session["environment"],
+            "start_time": session["start_datetime"].isoformat(timespec="seconds"),
+            "end_time": end_datetime.isoformat(timespec="seconds"),
+            "expected_runtime_sec": session["expected_runtime_sec"],
+            "actual_runtime_sec": round(actual_runtime_sec, 3),
+            "entry_crossing_count": max(0, self._entry_crossing_count - session["entry_count_start"]),
+            "fully_painted_count": max(0, self._fully_painted_count - session["fully_painted_count_start"]),
+        }
+        try:
+            append_production_session(record)
+            self._write_log(
+                "PRODUCTION_SESSION_RECORDED",
+                f"session_id={session['session_id']} entry={record['entry_crossing_count']} "
+                f"fully_painted={record['fully_painted_count']} runtime_sec={record['actual_runtime_sec']:.3f}",
+            )
+        except OSError as error:
+            self._write_log(
+                "PRODUCTION_SESSION_WRITE_FAILED",
+                f"session_id={session['session_id']} error={error}",
+            )
+        finally:
+            self._production_session = None
+
     @staticmethod
     def _write_log(event, message):
-        try:
-            with open("/tmp/operator_station_work_orchestrator.log", "a", encoding="utf-8") as stream:
-                stream.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {event} {message}\n")
-                stream.flush()
-        except OSError:
-            pass
+        write_log("work_orchestrator", event, message)
 
     def shutdown(self):
         self._armed = False
