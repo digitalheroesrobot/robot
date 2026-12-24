@@ -62,11 +62,16 @@ class AdminTabProduct(QWidget):
             card.setProperty("selected", False)
             card_layout = QVBoxLayout(card)
             card_layout.setContentsMargins(10, 10, 10, 10)
-            preview = STLPreview(
-                str(Path(self.catalog.products_dir) / product.get("stl_file", "")),
-                interactive=False,
-            )
+            preview = STLPreview(interactive=False)
             preview.setMinimumHeight(170)
+            mesh_path = Path(self.catalog.products_dir) / product.get("stl_file", "")
+            try:
+                if mesh_path.is_file():
+                    preview.set_path(str(mesh_path))
+                else:
+                    preview.set_path(None)
+            except Exception:
+                preview.set_path(None)
             card_layout.addWidget(preview, 1)
             button = QPushButton(name)
             button.setCheckable(True)
