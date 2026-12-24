@@ -867,7 +867,7 @@ class OperatorHMI(QMainWindow):
 
     def _authenticate_admin(self):
         effect = QGraphicsBlurEffect(self.root_widget)
-        effect.setBlurRadius(14)
+        effect.setBlurRadius(38)
         effect.setBlurHints(QGraphicsBlurEffect.BlurHint.QualityHint)
         self.root_widget.setGraphicsEffect(effect)
         self.root_widget.update()
