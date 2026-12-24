@@ -866,17 +866,9 @@ class OperatorHMI(QMainWindow):
         self.admin_page.hide()
 
     def _authenticate_admin(self):
-        effect = QGraphicsBlurEffect(self.root_widget)
-        effect.setBlurRadius(38)
-        effect.setBlurHints(QGraphicsBlurEffect.BlurHint.QualityHint)
-        self.root_widget.setGraphicsEffect(effect)
-        self.root_widget.update()
-        try:
-            dialog = AdminPasswordDialog(self)
-            accepted = dialog.exec() == QDialog.DialogCode.Accepted
-            password = dialog.value()
-        finally:
-            self.root_widget.setGraphicsEffect(None)
+        dialog = AdminPasswordDialog(self)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        password = dialog.value()
         if not accepted:
             return False
         if password != ADMIN_PASSWORD:
