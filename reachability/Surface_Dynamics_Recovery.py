@@ -1,0 +1,246 @@
+"""Bounded sparse recovery for complete exterior surface strokes.
+
+The numerical objective uses the actual requested constant cruise and FK
+chord lengths. It can change redundant joint configurations and approved
+nozzle tilt, never the original hit points, standoff limits, or speed.
+All candidates require independent dense geometry, timing and live checks.
+"""
+import time
+import numpy as np
+from scipy.optimize import least_squares
+from scipy.interpolate import CubicSpline
+from scipy.sparse import block_diag, csr_matrix, eye, kron, vstack
+from scipy.spatial.transform import Rotation, Slerp
+from Compute_Backend import get_backend, optimizer_fk_batch
+from Waypoint_Alternatives import (AIM_TOL_M, MAX_FIXED_X_TILT_DEG, pose_geometry,
+                                  valid_replacement, axial_roll_deg)
+from Painting_Timing import PlanRejected
+
+
+def chord_dynamics(q, xyz, jp, speed):
+    """Nonuniform cruise finite differences and exact FK chord chain rule.
+
+    Returns proposal velocity/acceleration and sparse Jacobians. Unlike a
+    fixed reference clock, this differentiates the changing nozzle lengths.
+    No finite-difference estimate is used as a final dynamic certificate.
+    """
+    n=len(q)
+    edge=np.diff(xyz,axis=0)
+    length=np.linalg.norm(edge,axis=1)
+    if not np.isfinite(length).all() or np.min(length)<1e-8:
+        raise PlanRejected("Degenerate TCP chord in surface recovery")
+    dt=length/speed
+    vel=np.diff(q,axis=0)/dt[:,None]
+    # Derivative of each local time interval with respect to its two knots.
+    unit=edge/length[:,None]
+    dl=-np.einsum("ni,nij->nj",unit,jp[:-1])/speed
+    dr=np.einsum("ni,nij->nj",unit,jp[1:])/speed
+    identity=np.eye(7)
+    vl=(-identity[None,:,:]-vel[:,:,None]*dl[:,None,:])/dt[:,None,None]
+    vr=(identity[None,:,:]-vel[:,:,None]*dr[:,None,:])/dt[:,None,None]
+    def sparse_blocks(blocks):
+        # Each residual depends on 2 or 3 adjacent seven-joint knots.
+        m,k=blocks.shape[:2]
+        rows=np.broadcast_to(np.arange(m*7).reshape(m,1,7,1),(m,k,7,7))
+        cols=np.broadcast_to((np.arange(m)[:,None]+np.arange(k)[None,:])[:,:,None,None]*7+
+                             np.arange(7)[None,None,None,:],(m,k,7,7))
+        return csr_matrix((blocks.ravel(),(rows.ravel(),cols.ravel())),shape=(m*7,n*7))
+    jv=sparse_blocks(np.stack((vl,vr),axis=1))
+    h=.5*(dt[:-1]+dt[1:])
+    acc=np.diff(vel,axis=0)/h[:,None]
+    al=(-vl[:-1]-.5*acc[:,:,None]*dl[:-1,None,:])/h[:,None,None]
+    am=(vl[1:]-vr[:-1]-.5*acc[:,:,None]*(dr[:-1]+dl[1:])[:,None,:])/h[:,None,None]
+    ar=(vr[1:]-.5*acc[:,:,None]*dr[1:,None,:])/h[:,None,None]
+    ja=sparse_blocks(np.stack((al,am,ar),axis=1))
+    return vel,acc,jv,ja
+
+
+def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocity,
+                                acceleration,speed,tilt_deg,roll_limit,stop=lambda:None,
+                                *,budget=18.,log=lambda _:None):
+    """Generate whole-stroke alternatives without the dense 80-row SLSQP cap.
+
+    Optimize original hits at source knots and between knots, minimize
+    dynamic demand at the *requested* speed and warm-start later trials.
+    This fallback is not a variable-speed planner. The caller must check
+    every source hit and selected-pose corridor, exact controller polynomial,
+    live collisions, and the approach before admitting any candidate.
+    """
+    reference=np.asarray(reference,float); seed=np.asarray(seed,float)
+    n=len(targets)
+    v,a=np.asarray(velocity,float),np.asarray(acceleration,float)
+    if (not 4<=n<=512 or reference.shape!=(n,7) or seed.shape!=(n,7)
+            or not np.isfinite(reference).all() or not np.isfinite(seed).all()
+            or not np.isfinite(speed) or speed<=0.
+            or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
+            or not 0<=tilt_deg<=MAX_FIXED_X_TILT_DEG or not 0<=roll_limit<=180.
+            or any(t.row_index not in constraints for t in targets)):
+        return
+    original=[pose_geometry(t,constraints[t.row_index]) for t in targets]
+    hits=np.asarray([p for p,_ in original]); rotation=Rotation.from_matrix([r for _,r in original])
+    selected=Rotation.from_quat(reference[:,3:]).as_matrix()
+    dist=np.einsum('ni,ni->n',hits-reference[:,:3],selected[:,:,2])
+    for i,t in enumerate(targets):
+        stop()
+        c=constraints[t.row_index]
+        if not c.minimum_m-AIM_TOL_M<=dist[i]<=c.maximum_m+AIM_TOL_M:return
+        dist[i]=np.clip(dist[i],c.minimum_m,c.maximum_m)
+    # Include source and interior linear-joint witnesses in the fit itself;
+    # they are rechecked at full sampling density by the caller.
+    edges=np.r_[np.repeat(np.arange(n-1),4),n-2]
+    frac=np.r_[np.tile([0.,.25,.5,.75],n-1),1.]
+    u=frac[:,None]; m=len(edges)
+    B=csr_matrix((np.r_[1.-frac,frac],(np.tile(np.arange(m),2),
+                          np.r_[edges,edges+1])),shape=(m,n))
+    T=kron(B,eye(7),format='csr')
+    h=hits[edges]*(1-u)+hits[edges+1]*u
+    d=dist[edges]*(1-frac)+dist[edges+1]*frac
+    orig_axis=np.vstack([Slerp([0.,1.],rotation[i:i+2])([0.,.25,.5,.75]).as_matrix()[:,:,2]
+                         for i in range(n-1)]+[rotation[-1].as_matrix()[None,:,2]])
+    source_idx=np.r_[np.arange(0,m-1,4),m-1]
+    ref_axis=selected[:,:,2]
+    ref_len=float(np.linalg.norm(np.diff(reference[:,:3],axis=0),axis=1).sum())
+    if ref_len<=1e-8:return
+    lo=np.tile(model.lower,n); hi=np.tile(model.upper,n)
+    x=np.clip(seed.ravel(),lo,hi)
+    deadline=time.monotonic()+budget
+    backend=get_backend()
+    reg=eye(n*7,format='csr')*.02
+    seen=[]
+    cos_limit=np.cos(np.radians(max(0.,tilt_deg-.05)))
+    for trial,weight in enumerate((1.,3.,8.)):
+        stop()
+        remaining=deadline-time.monotonic()
+        if remaining<=0:break
+        until=time.monotonic()+remaining/(3-trial)
+        cache={}
+        cubic=None
+        if trial:
+            # Rebuild the proposal clock from the latest actual FK chords.
+            # Collocate cubic samples as well as the straight joint-edge
+            # witnesses. Keeping both avoids a source-only fit that passes
+            # at all knots but cuts inside the surface at a sharp turn.
+            p_ref,_,_,_=optimizer_fk_batch(model,x.reshape(n,7),backend,stop)
+            lengths=np.linalg.norm(np.diff(p_ref,axis=0),axis=1)
+            if np.min(lengths)>1e-8:
+                clock=np.r_[0.,np.cumsum(lengths)]
+                middle=np.flatnonzero((frac>0.)&(frac<1.))
+                eidx=edges[middle];f=frac[middle]
+                basis=CubicSpline(clock,np.eye(n),axis=0,bc_type='natural')(
+                    clock[eidx]+f*lengths[eidx])
+                # Dropping tiny remote basis entries affects only the fit
+                # heuristic; no approximation reaches hard validation.
+                basis[np.abs(basis)<1e-7]=0.
+                cubic=(csr_matrix(basis),eidx)
+        def check():
+            stop()
+            if time.monotonic()>until:raise TimeoutError("Sparse surface trial budget")
+        def evaluate(flat):
+            check()
+            if 'x' in cache and np.array_equal(flat,cache['x']):return cache['r'],cache['jac']
+            q=flat.reshape(n,7)
+            p,r,jp,ja=optimizer_fk_batch(model,B@q,backend,check)
+            axis=r[:,:,2]
+            # Exact surface aim objective, including between-node samples.
+            error=p+d[:,None]*axis-h
+            aim_gain=weight/2e-5
+            # On cubic refinement retain a stronger source-knot objective:
+            # a smaller mid-edge residual cannot trade away a source hit.
+            point_gain=np.full(m,aim_gain)
+            if trial:point_gain[source_idx]*=6.
+            aim=error*point_gain[:,None]
+            j_aim=(jp+d[:,None,None]*ja)*point_gain[:,None,None]
+            tilt=orig_axis[:,None,:]@axis[:,:,None]
+            tilt=tilt[:,0,0]-cos_limit
+            cone=np.minimum(tilt,0.)*10000.
+            j_cone=np.einsum('ni,nij->nj',orig_axis,ja)*(tilt<0)[:,None]*10000.
+            geom=np.column_stack((aim,cone)).ravel()
+            geom_j=block_diag(list(np.concatenate((j_aim,j_cone[:,None,:]),axis=1)),format='csr')@T
+            p0,jp0=p[source_idx],jp[source_idx]
+            vv,aa,Jv,Ja=chord_dynamics(q,p0,jp0,speed)
+            # Retain a smooth low-demand branch with headroom for the exact
+            # spline and ramps. Saturation is never permitted by the validator.
+            vn=vv/v; an=aa/a
+            def penalty(z,soft,gain):
+                return soft*z+gain*np.sign(z)*np.maximum(np.abs(z)-.35,0.)
+            def grad(z,soft,gain,limit):
+                return ((soft+gain*(np.abs(z)>.35))/limit).ravel()[:,None]
+            Jv=Jv.multiply(grad(vn,.15,20.,v))
+            Ja=Ja.multiply(grad(an,.5,120.,a))
+            # Prefer the already approved direction and seed, without fixing
+            # roll or over-constraining redundant DOF. Hard gates follow.
+            orient=(axis[source_idx]-ref_axis)*.5
+            orient_j=block_diag(list(ja[source_idx]*.5),format='csr')
+            # Do not intentionally inflate TCP length just to lower acceleration.
+            e=np.diff(p0,axis=0)
+            ln=np.linalg.norm(e,axis=1)
+            direction=e/ln[:,None]
+            gl=np.zeros((n,7))
+            gl[:-1]-=np.einsum('ni,nij->nj',direction,jp0[:-1])
+            gl[1:]+=np.einsum('ni,nij->nj',direction,jp0[1:])
+            length_err=(ln.sum()-ref_len)*100.
+            rr=np.r_[geom,penalty(vn,.15,20.).ravel(),penalty(an,.5,120.).ravel(),
+                     orient.ravel(),length_err,.02*(flat-seed.ravel())]
+            jac=vstack((geom_j,Jv,Ja,orient_j,csr_matrix(gl.ravel()[None,:]*100.),reg),format='csr')
+            if cubic is not None:
+                basis,idx=cubic
+                cp,cr,cjp,cja=optimizer_fk_batch(model,basis@q,backend,check)
+                caxis=cr[:,:,2]
+                p_a,p_b=p0[idx],p0[idx+1]
+                chord=p_b-p_a; delta=cp-p_a
+                norm2=np.sum(chord*chord,axis=1)
+                if np.min(norm2)<1e-16:raise PlanRejected("Degenerate cubic surface edge")
+                raw=np.sum(delta*chord,axis=1)/norm2
+                alpha=np.clip(raw,0.,1.)
+                dd=dist[idx+1]-dist[idx]
+                hh=hits[idx+1]-hits[idx]
+                d_mid=dist[idx]+dd*alpha
+                # Same TCP projection fraction as the actual surface validator.
+                er=cp+d_mid[:,None]*caxis-hits[idx]-alpha[:,None]*hh
+                phase=(raw>0.)&(raw<1.)
+                dc=chord/norm2[:,None]*phase[:,None]
+                da=(-(chord+delta)+2*alpha[:,None]*chord)/norm2[:,None]*phase[:,None]
+                db=(delta-2*alpha[:,None]*chord)/norm2[:,None]*phase[:,None]
+                f_alpha=caxis*dd[:,None]-hh
+                cp_j=cjp+d_mid[:,None,None]*cja+f_alpha[:,:,None]*np.einsum('ni,nij->nj',dc,cjp)[:,None,:]
+                ca_j=f_alpha[:,:,None]*np.einsum('ni,nij->nj',da,jp0[idx])[:,None,:]
+                cb_j=f_alpha[:,:,None]*np.einsum('ni,nij->nj',db,jp0[idx+1])[:,None,:]
+                count=len(idx); row=np.arange(count)
+                La=csr_matrix((np.ones(count),(row,idx)),shape=(count,n))
+                Lb=csr_matrix((np.ones(count),(row,idx+1)),shape=(count,n))
+                cj=(block_diag(list(cp_j),format='csr')@kron(basis,eye(7),format='csr')
+                   +block_diag(list(ca_j),format='csr')@kron(La,eye(7),format='csr')
+                   +block_diag(list(cb_j),format='csr')@kron(Lb,eye(7),format='csr'))
+                # Only this is a soft shaping target, not an acceptance
+                # tolerance. The existing 0.1 mm surface gate stays exact.
+                cgain=aim_gain*.7
+                rr=np.r_[rr,(er*cgain).ravel()]
+                jac=vstack((jac,cj*cgain),format='csr')
+            cache.update(x=flat.copy(),r=rr,jac=jac)
+            return rr,jac
+        try:
+            fit=least_squares(lambda z:evaluate(z)[0],x,jac=lambda z:evaluate(z)[1],
+                bounds=(lo,hi),max_nfev=60,ftol=1e-6,gtol=1e-6,xtol=1e-7,x_scale='jac')
+            x=fit.x
+        except TimeoutError:
+            x=cache.get('x',x)
+        except (PlanRejected,ValueError,np.linalg.LinAlgError) as exc:
+            log(f"Sparse surface trial {trial+1}: {exc}")
+            continue
+        q=x.reshape(n,7).copy()
+        corrected=[]
+        for i,(t,value) in enumerate(zip(targets,q)):
+            stop()
+            valid=valid_replacement(model,value,dist[i],hits[i],rotation[i].as_matrix(),
+                                    constraints[t.row_index],tilt_deg)
+            if valid is None or abs(axial_roll_deg(rotation[i].as_matrix(),valid[1]))>roll_limit+1e-6:
+                log(f"Sparse surface trial {trial+1}: original source constraint at row {t.row_index} rejected")
+                break
+            p,r,*_=valid
+            corrected.append([*p,*Rotation.from_matrix(r).as_quat()])
+        if len(corrected)!=n:continue
+        if any(np.max(np.abs(q-old))<1e-6 for old in seen):continue
+        seen.append(q.copy())
+        log(f"Sparse surface trial {trial+1}: {n}/{n} source constraints met at requested "
+            f"{speed*1000:.3f} mm/s; pending exact geometry and dynamic validation")
+        yield q,np.asarray(corrected),dist.copy()
