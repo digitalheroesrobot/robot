@@ -191,7 +191,9 @@ def verify_chain(part,points,conveyor):
     """Recheck materialized geometry and the exact ordered subpath timing."""
     spans=part.get("continuous_subpaths")
     windows=part.get("continuous_anchor_windows")
-    if not spans and not windows:return
+    if not spans and not windows:
+        if part.get("endpoint_first"):raise ValueError("Incomplete continuous side anchor timing")
+        return
     arc=_arc(points)
     if len(points)<2 or np.any(np.diff(arc)<=1e-8):raise ValueError("Degenerate continuous side route")
     if windows:
@@ -203,7 +205,20 @@ def verify_chain(part,points,conveyor):
             if (i,k) not in required or (i,k) in seen:
                 raise ValueError("Invalid continuous side anchor window")
             x=part["start_x_m"]+conveyor*arc[i]/part["speed_mm_s"]
-            if not lo-1e-9<=x<=hi+1e-9:
+            if w.get("arrival_deferred") is True:
+                # The old ATX bracket is evidence only for the original pose.
+                # A changed pose must be independently solved at AT2 and AT4,
+                # never labelled as an ATX passing sample.
+                refs=part.get("fixed_baseline_source_points",[])
+                if (not part.get("endpoint_first") or not part.get("fixed_baseline")
+                        or len(refs)!=len(points) or refs[i].get("connector_only")
+                        or k not in refs[i].get("atx_pose_ids",[])
+                        or np.linalg.norm(_xyz(refs[i])-_xyz(points[i]))<=1e-6
+                        or not np.isfinite([lo,hi]).all() or lo>hi
+                        or lo<part["start_x_m"]-1e-9 or hi>part["end_x_m"]+1e-9
+                        or part.get("stationary_start_checked") is not False):
+                    raise ValueError("Invalid deferred side anchor arrival")
+            elif not lo-1e-9<=x<=hi+1e-9:
                 raise ValueError("Continuous side anchor moved outside its checked arrival window")
             seen.add((i,k))
         if seen!=required:raise ValueError("Incomplete continuous side anchor timing")

@@ -120,6 +120,72 @@ def _orders(points, product, distance, stop, width=10):
     return out
 
 
+def endpoint_turn(left,right,spacing):
+    """Propose a tangent-matched turn *before* applying the conveyor clock.
+
+    Intermediate points are not original paint targets. Their real CAD
+    witnesses are established only after projection; endpoints stay intact.
+    """
+    from scipy.spatial.transform import Rotation, Slerp
+    a,b=left[-1],right[0]
+    if len(left)<2 or len(right)<2:return []
+    p,q=np.asarray(a["nozzle_mm"]),np.asarray(b["nozzle_mm"])
+    chord=float(np.linalg.norm(q-p))
+    if chord<1e-8:return []
+    va=p-np.asarray(left[-2]["nozzle_mm"])
+    vb=np.asarray(right[1]["nozzle_mm"])-q
+    na,nb=np.linalg.norm(va),np.linalg.norm(vb)
+    if min(na,nb)<1e-8:return []
+    # Small, tangent-matched turnaround, not a long sideways detour.
+    radius=min(chord*.33, max(2.,min(na,nb,spacing*2.)))
+    c=p+va/na*radius;d=q-vb/nb*radius
+    rot=Rotation.from_quat([a["quat_xyzw"],b["quat_xyzw"]])
+    n=max(8,int(np.ceil(2*(chord+2*radius)/min(5.,spacing))),
+          int(np.ceil(np.degrees((rot[0].inv()*rot[1]).magnitude())/5.)))
+    if n>4000:return None
+    t=np.linspace(0.,1.,n+1)[1:-1];u=1-t
+    xyz=u[:,None]**3*p+3*(u*u*t)[:,None]*c+3*(u*t*t)[:,None]*d+t[:,None]**3*q
+    return [dict(nozzle_mm=x.tolist(),quat_xyzw=r.tolist(),connector_only=True,
+                 atx_pose_ids=[]) for x,r in zip(xyz,Slerp([0.,1.],rot)(t).as_quat())]
+
+
+def endpoint_candidates(points,parts,orders,product,distance,start,end,duration,
+                        brackets,stationary_checked,search,stop):
+    """Pair upper/lower endpoints, then fit the *complete* moving curve.
+
+    Never require an unprojected connector to hit CAD or inherit an old
+    stroke slot. Each actual projected point and chord is verified later.
+    """
+    ranked=[]
+    for order in orders:
+        stop()
+        for rounded in (True,False):
+            chain=[]
+            for i,rev in order:
+                row=points[i][::-1] if rev else points[i]
+                if not chain:chain=list(row);continue
+                bridge=endpoint_turn(chain,row,search.spacing) if rounded else []
+                if bridge is None:break
+                chain,_=join_pair(chain,row,bridge)
+                if chain is None or len(chain)>30000:break
+            else:
+                arc=_arc(chain)
+                if arc[-1]<=1e-8 or np.any(np.diff(arc)<=1e-8):continue
+                ids=[k for p in chain for k in p.get("atx_pose_ids",[])]
+                world=np.asarray([p["nozzle_mm"] for p in chain])@product[:3,:3].T
+                predicted=world[:,0]+distance*arc/arc[-1]
+                # Rank rounded endpoints before direct links at equal cost.
+                rank=(float(np.ptp(predicted)),not rounded,float(arc[-1]))
+                ranked.append((rank,dict(pose_ids=ids,connected_points=chain,
+                    standard_stroke_index=-1,reverse=False,start_x_m=start,end_x_m=end,
+                    checked_bracket_x_m=[start,end],length_mm=float(arc[-1]),
+                    speed_mm_s=float(arc[-1])/duration,window_s=duration,
+                    painting_time_s=duration,reserved_until_x_m=end,
+                    stationary_start_checked=stationary_checked,connected_stroke_count=len(parts),
+                    baseline_first=True,endpoint_first=True,source_anchor_brackets=brackets)))
+    return sorted(ranked,key=lambda x:x[0])[:12]
+
+
 def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                          lo,hi,product,conveyor,maximum,search,stop,required_ids,
                          required_points=(), *, fixed_context=None):
@@ -135,7 +201,7 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
     if hi<=lo or np.any(occupied[lo:hi]):return None
     duration=(end-start)/conveyor
     distance=1000.*(end-start)
-    best=None;tested=set();fixed_candidates=[]
+    best=None;tested=set();fixed_candidates=[];endpoint_proposals=[]
     def point_key(p):
         # Compare the immutable guide coordinates, orientation and face.
         return (tuple(np.round(p["nozzle_mm"],6)),tuple(np.round(p["surface_mm"],6)),
@@ -157,11 +223,21 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
         signature=tuple(tuple(p["pose_ids"]) for p in parts)
         if signature in tested:continue
         tested.add(signature)
-        if not all(check_points(p,search,stop) for p in points):continue
+        from core.atx_anchor_recovery import exact_anchor
+        def valid_source(row):
+            if len(row)>1:return check_points(row,search,stop)
+            p=row[0]
+            return bool(p.get("atx_pose_ids")) and all(
+                exact_anchor(dict(p,pose_id=k),search) is not None for k in p["atx_pose_ids"])
+        if not all(valid_source(p) for p in points):continue
         brackets={k:_brackets([pose_index[k]],grid,passed,lo,hi,single=True) for k in ids}
         if any(not b for b in brackets.values()):continue
         turns={}
-        for order in _orders(points,product,distance,stop):
+        orders=_orders(points,product,distance,stop)
+        if fixed_context is not None:
+            endpoint_proposals.extend(endpoint_candidates(points,parts,orders,product,distance,
+                start,end,duration,brackets,stationary_checked,search,stop))
+        for order in orders if all(len(row)>1 for row in points) else []:
             stop()
             chain=[];spans=[]
             for pos,(i,reverse) in enumerate(order):
@@ -228,6 +304,20 @@ def baseline_first_route(part_sets,guides,by_id,pose_index,grid,passed,occupied,
                      meta["max_tcp_shift_mm"],fitted["length_mm"])
             if best is None or quality<best[0]:best=(quality,fitted)
             if meta["max_deviation_mm"]<1e-6 and quality[0]==ranked[0][0][0]:break
+        # Existing exact-arrival routes remain preferred if equally vertical.
+        # The additional endpoint-first candidates do not inherit the old
+        # stationary brackets for a newly shifted pose.
+        if best is None or best[0][1]>1e-6:
+            for _,candidate in sorted(endpoint_proposals,key=lambda p:p[0])[:12]:
+                stop()
+                fitted=fit_fixed_baseline(candidate,candidate["connected_points"],search,profile,
+                    product,conveyor,maximum,corridor,stop)
+                if fitted is None:continue
+                meta=fitted["fixed_baseline"]
+                quality=(-len(set(fitted["pose_ids"])),round(meta["max_deviation_mm"],7),
+                         meta["max_tcp_shift_mm"],fitted["length_mm"])
+                if best is None or quality<best[0]:best=(quality,fitted)
+                if meta["max_deviation_mm"]<1e-6:break
     return best[1] if best else None
 
 

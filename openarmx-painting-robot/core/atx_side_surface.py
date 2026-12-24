@@ -543,10 +543,56 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             maximal=full_vertical_parts(tracks,poses,grid,passed,lo,hi,rotation,stop)
             # The new primary candidate does not inherit the old stroke
             # ordering, cruise, individual dates, or transfer reservations.
-            primary=baseline_first_route([maximal,partials],geometry["strokes"],by_id,pose_index,
+            # Preserve original guide runs and try connecting isolated
+            # reachable anchors too (including those on other selected faces).
+            # A singleton is a target, never an independent spray-off job.
+            combined=list(maximal)
+            present={k for p in combined for k in p["pose_ids"]}
+            for part in partials:
+                ids=set(part["pose_ids"])
+                if not ids&present:
+                    combined.append(part);present.update(ids)
+            for k in sorted(reachable-present):
+                p=by_id[k]
+                if "standard_stroke_index" in p:
+                    combined.append(dict(standard_stroke_index=p["standard_stroke_index"],
+                                         reverse=False,pose_ids=[k]))
+            primary=baseline_first_route([maximal,partials,combined],geometry["strokes"],by_id,pose_index,
                 grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,reachable,
                 [q for row in old_points if row for q in row],
                 fixed_context=(profile,corridor_mm)) if all(row is not None for row in old_points) else None
+            if primary is None:
+                # A full-coverage fixed line may not exist in a narrow window.
+                # Try bounded subsets of the original vertical guides in
+                # conveyor order; never publish disconnected motion. The
+                # missing source anchors remain in the catalogue and require
+                # the existing explicit partial-coverage confirmation.
+                def center(part):
+                    return np.mean([np.dot(by_id[k]["nozzle_mm"],product[0,:3])
+                                    for k in part["pose_ids"]])
+                subsets=[];seen=set()
+                for pool in (maximal,partials,combined):
+                    ordered=sorted(pool,key=center,reverse=True)
+                    n=len(ordered)
+                    for count in sorted({1,2,3,max(1,n-1),max(1,n//2)},reverse=True):
+                        if count>=n and n>1:continue
+                        for a in range(n-count+1):
+                            sub=ordered[a:a+count]
+                            ids=set(k for p in sub for k in p["pose_ids"])
+                            key=tuple(sorted(ids))
+                            if not ids or key in seen:continue
+                            seen.add(key);subsets.append((len(ids),sub,ids))
+                # Try the highest-coverage candidates, reserving attempts
+                # for individual longest guides if no multi-guide run fits.
+                ranked=sorted(subsets,key=lambda item:-item[0])
+                trials=ranked[:6]+[r for r in ranked if len(r[1])==1][:3]
+                for count,sub,ids in trials:
+                    stop()
+                    if primary is not None and count<=len(set(primary["pose_ids"])):continue
+                    candidate=baseline_first_route([sub],geometry["strokes"],by_id,pose_index,
+                        grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,ids,
+                        fixed_context=(profile,corridor_mm))
+                    if candidate is not None:primary=candidate
             if primary is not None:
                 # Only remove transfers WITHIN this group. Reserve the outer
                 # allowance up to the next unrelated occupied slot.
@@ -558,10 +604,11 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 metrics=_baseline_metrics([primary],geometry["strokes"],by_id,product,conveyor)
                 if admissible([primary],metrics):
                     partials,baseline=[primary],metrics
-                    baseline_first_status="FULL_WINDOW_SINGLE_RUN"
-            if baseline_first_status!="FULL_WINDOW_SINGLE_RUN":
+                    baseline_first_status=("FULL_WINDOW_SINGLE_RUN" if reachable<=set(primary["pose_ids"])
+                                           else "PARTIAL_WINDOW_SINGLE_RUN")
+            if baseline_first_status not in ("FULL_WINDOW_SINGLE_RUN","PARTIAL_WINDOW_SINGLE_RUN"):
                 baseline_first_status="DISCONNECTED_FALLBACK"
-            continuous=connect(partials)
+            continuous=partials if baseline_first_status in ("FULL_WINDOW_SINGLE_RUN","PARTIAL_WINDOW_SINGLE_RUN") else connect(partials)
             if len(continuous)<len(partials):
                 combined_metrics=_baseline_metrics(continuous,geometry["strokes"],by_id,product,conveyor)
                 if admissible(continuous,combined_metrics):
@@ -569,7 +616,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             # A second proposal ignores the artificial one-grid gaps, but
             # may ONLY be published if the whole chain is actually connected.
             # It can recover anchors that could not fit the separated clock.
-            if baseline_first_status!="FULL_WINDOW_SINGLE_RUN" and (len(partials)!=1 or previous_ids!=reachable):
+            if baseline_first_status not in ("FULL_WINDOW_SINGLE_RUN","PARTIAL_WINDOW_SINGLE_RUN") and (len(partials)!=1 or previous_ids!=reachable):
                 for mode in ("compact_fast","compact"):
                     stop()
                     proposal,edges=schedule(mode,transfer_gap=0.)
@@ -604,7 +651,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         if continuous_only and len(partials)==1:
             part=partials[0]
             if (abs(part["start_x_m"]-grid[lo])<=1e-9 and abs(part["end_x_m"]-grid[hi])<=1e-9
-                    and reachable<=set(part["pose_ids"])):
+                    and (reachable<=set(part["pose_ids"]) or baseline_first_status=="PARTIAL_WINDOW_SINGLE_RUN")):
                 if not part.get("fixed_baseline"):
                     from core.atx_side_fixed_baseline import fit_fixed_baseline
                     points=part_points(part,geometry["strokes"],by_id)
@@ -613,7 +660,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     if fitted is not None:
                         part=fitted;partials=[part]
                 if part.get("fixed_baseline"):
-                    baseline_first_status="FULL_WINDOW_SINGLE_RUN"
+                    baseline_first_status=("FULL_WINDOW_SINGLE_RUN" if reachable<=set(part["pose_ids"])
+                                           else "PARTIAL_WINDOW_SINGLE_RUN")
                     part["baseline_first"]=True
                     baseline=_baseline_metrics(partials,geometry["strokes"],by_id,product,conveyor)
                     meta=part["fixed_baseline"]
@@ -621,7 +669,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                                     fixed_baseline=True,max_tcp_shift_mm=meta["max_tcp_shift_mm"],
                                     compression=meta["compression"])
                 else:baseline_first_status="DISCONNECTED_FALLBACK"
-        continuous_ready=(not continuous_only or baseline_first_status=="FULL_WINDOW_SINGLE_RUN")
+        continuous_ready=(not continuous_only or baseline_first_status in ("FULL_WINDOW_SINGLE_RUN","PARTIAL_WINDOW_SINGLE_RUN"))
         # Store the exact common clock, including idle gaps. It is not a
         # fabricated inter-stroke robot transfer. Preserve the selected origin.
         cursor=float(grid[lo])
@@ -672,7 +720,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             preview=ready.pop()
             preview.update(preview_only=True,baseline_first_status="CONTINUOUS_ROUTE_UNRESOLVED")
             failed.append(dict(group=gid,
-                reason="No single CAD-checked spray-on route preserves all selected targets within the fixed vertical baseline and complete conveyor window. Trial strokes are preview-only; change X area or geometry and retry.",
+                reason="No full or partial CAD-checked spray-on run fits this fixed baseline and conveyor window. All original targets remain available for reanalysis. Try a wider X window or change the geometry; trial strokes are preview-only.",
                 preview_route=preview))
     return ready,failed
 

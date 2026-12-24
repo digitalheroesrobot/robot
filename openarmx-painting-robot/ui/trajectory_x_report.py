@@ -180,7 +180,9 @@ class ATXPoseReport(QDialog):
                 f"{'Selected' if gid in self._selected_windows else 'Recommended'} area: "
                 f"{route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
                 f"{len(route['covered_pose_ids'])}/{route['total']} available controls." +
-                (f" · {len(route['side_partials'])} painting runs." if route.get("side_partials") else ""))
+                (f" · {len(route['side_partials'])} painting runs." if route.get("side_partials") else "")+
+                (f" PARTIAL: {len(route['uncovered_reachable_pose_ids'])} reachable controls remain unscheduled; approval required."
+                 if route.get("baseline_first_status")=="PARTIAL_WINDOW_SINGLE_RUN" else ""))
             self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
             if hasattr(self,"route_choice"):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
@@ -346,10 +348,12 @@ class ATXPoseReport(QDialog):
                       for r in route.get("surface_pose_coverage",[])))
         if route.get("side_partials"):
             status=route.get("baseline_first_status")
+            single=status in ("FULL_WINDOW_SINGLE_RUN","PARTIAL_WINDOW_SINGLE_RUN")
             strategy=("Fixed vertical baseline: one full-window spray-on run. " if status=="FULL_WINDOW_SINGLE_RUN"
-                      else "Not schedulable as one checked spray-on run. Separate trial strokes are preview-only, not exportable. "
+                      else "PARTIAL COVERAGE: one checked full-window spray-on run; remaining targets retained for reanalysis. "
+                      if status=="PARTIAL_WINDOW_SINGLE_RUN" else "Not schedulable as one checked spray-on run. Separate trial strokes are preview-only, not exportable. "
                       if status=="CONTINUOUS_ROUTE_UNRESOLVED" else "")
-            if status=="FULL_WINDOW_SINGLE_RUN" and not route["side_partials"][0].get("stationary_start_checked",True):
+            if single and not route["side_partials"][0].get("stationary_start_checked",True):
                 strategy+="Some nozzle poses are changed or reachable only later; fresh stationary AT2 and moving AT4 are required. "
             if baseline and baseline.get("fixed_baseline"):
                 strategy+=f"Actual max baseline deviation {baseline['max_deviation_mm']:.2f} mm; target-preserving nozzle shift ≤ {baseline['max_tcp_shift_mm']:.2f} mm. "
@@ -361,7 +365,7 @@ class ATXPoseReport(QDialog):
                 f"paint time {sum(p['painting_time_s'] for p in route['side_partials']):.2f} s; "+
                 f"remaining spray-off/idle time {route.get('spray_off_time_s',0.):.3f} s. "+
                 f"Area-average required speed {sum(p['length_mm'] for p in route['side_partials'])/route['available_time_s']:.3f} mm/s (before gaps); "+
-                ("All retained anchors have checked arrival brackets on one conveyor clock. " if status=="FULL_WINDOW_SINGLE_RUN"
+                (f"One conveyor clock; {route['side_partials'][0].get('deferred_arrival_count',0)} shifted anchor arrivals require fresh IK. " if single
                  else "Each stroke has an independent X slot within checked brackets; spray-off transfers remain unplanned. ")+
                 f"Unscheduled guide segments: {route.get('uncovered_guide_edges',0)}.\n"+
                 "\n".join(f"Stroke {i+1}: X {p['start_x_m']:.4f}–{p['end_x_m']:.4f} m · "

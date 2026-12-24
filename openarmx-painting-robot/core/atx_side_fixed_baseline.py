@@ -93,12 +93,17 @@ def audit_fixed_baseline(part, points, search, profile, product, conveyor, stop=
         if (p.get("atx_pose_ids",[])!=ref.get("atx_pose_ids",[]) or
                 not np.allclose(p["quat_xyzw"],ref["quat_xyzw"],rtol=0,atol=1e-6)):
             raise ValueError("Fixed-baseline waypoint identity or orientation changed")
-        old=search.witness(ref["nozzle_mm"],ref["quat_xyzw"])
-        if old is None or np.linalg.norm(np.asarray(old["surface_mm"])-ref["surface_mm"])>1e-4:
-            raise ValueError("Original fixed-baseline CAD target changed")
+        connector=ref.get("connector_only") is True
+        if connector:
+            if ref.get("atx_pose_ids") or not part.get("endpoint_first"):
+                raise ValueError("Invalid endpoint connector provenance")
+        else:
+            old=search.witness(ref["nozzle_mm"],ref["quat_xyzw"])
+            if old is None or np.linalg.norm(np.asarray(old["surface_mm"])-ref["surface_mm"])>1e-4:
+                raise ValueError("Original fixed-baseline CAD target changed")
         w=search.witness(p["nozzle_mm"],p["quat_xyzw"])
         if (w is None or np.linalg.norm(np.asarray(w["surface_mm"])-p["surface_mm"])>1e-4
-                or not target_covered(ref,p["nozzle_mm"],w,search,profile)):
+                or (not connector and not target_covered(ref,p["nozzle_mm"],w,search,profile))):
             raise ValueError("Fixed-baseline waypoint lost its visible CAD spray coverage")
     if any(search.segment(a,b) is None for a,b in zip(points,points[1:])):
         raise ValueError("Fixed-baseline connecting path is blocked")
@@ -114,6 +119,36 @@ def audit_fixed_baseline(part, points, search, profile, product, conveyor, stop=
         raise ValueError("Actual compensated path leaves the fixed vertical baseline corridor")
     verify_chain(part,points,conveyor)
     return world
+
+
+def footprint_centers(source, original_world, rotation, alpha, profile, corridor):
+    """Suggest baseline centers from the intersection of spray cone footprints.
+
+    The interval uses the original ray direction and standoff; it is only
+    a search heuristic. The exact cone, visibility, gun body and CAD segment
+    checks below remain mandatory, including for shifted positions.
+    """
+    if alpha<=0:return []
+    cone=profile.get("spray_cone_angle_deg")
+    if cone is None or not 0<float(cone)<150:return []
+    tan=math.tan(math.radians(float(cone)/2))
+    lower,upper=-float("inf"),float("inf")
+    if alpha<1:
+        allowance=corridor/(1-alpha)
+        lower=float(np.max(original_world)-allowance)
+        upper=float(np.min(original_world)+allowance)
+    for ref,x in zip(source,original_world):
+        if ref.get("connector_only"):continue
+        axis=Rotation.from_quat(ref["quat_xyzw"]).as_matrix()[:,2]
+        d=np.asarray(ref["surface_mm"])-ref["nozzle_mm"]
+        axial=float(d@axis)
+        c=float(np.clip(axis@rotation[0],-1.,1.))
+        transverse=math.sqrt(max(0.,1-c*c))
+        positive=transverse+c*tan;negative=transverse-c*tan
+        if positive>1e-9:upper=min(upper,float(x+axial*tan/(positive*alpha)))
+        if negative>1e-9:lower=max(lower,float(x-axial*tan/(negative*alpha)))
+    if not np.isfinite([lower,upper]).all() or lower>upper:return []
+    return [float(lower+(upper-lower)*f) for f in (.5,.25,.75,0.,1.)]
 
 
 def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum, corridor_mm, stop):
@@ -142,7 +177,8 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
         original_world=world[:,0]+1000.*start+travel*fractions
         midpoint=(original_world.min()+original_world.max())/2
         centers=(midpoint,float(original_world[0]),float(np.median(original_world))) if alpha else (midpoint,)
-        for center in dict.fromkeys(centers):
+        centers=(*centers,*footprint_centers(source,original_world,rotation,alpha,profile,corridor_mm))
+        for center in {round(float(c),8):float(c) for c in centers}.values():
             x=relative+alpha*(center-1000.*start)
             candidate_world=x+1000.*start+travel*fractions
             deviation=float(np.max(np.abs(candidate_world-center)))
@@ -169,15 +205,36 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
         # Original anchor availability still describes the old poses; validate
         # their new arrival clock, and leave shifted TCP IK to fresh AT2/AT4.
         try:
-            shifted=[]
+            shifted=[];references=[]
             for ref,point in zip(source,local):
                 stop()
                 w=search.witness(point,ref["quat_xyzw"])
-                if w is None or not target_covered(ref,point,w,search,profile):break
+                connector=ref.get("connector_only") is True
+                if w is None or (not connector and not target_covered(ref,point,w,search,profile)):break
+                # Synthetic turn controls never masquerade as original CAD
+                # targets. Preserve the actual checked hit for export/audit.
+                references.append(dict(w,**ref) if connector else ref)
                 shifted.append(dict(w,nozzle_mm=point.tolist(),quat_xyzw=list(ref["quat_xyzw"]),
                                     atx_pose_ids=list(ref.get("atx_pose_ids",[]))))
             else:
                 result["connected_points"]=shifted
+                result["fixed_baseline_source_points"]=references
+                if part.get("endpoint_first"):
+                    brackets=part["source_anchor_brackets"]
+                    arc=_arc(shifted)
+                    checked=[]
+                    for i,point in enumerate(shifted):
+                        x=start+conveyor*arc[i]/speed
+                        moved=np.linalg.norm(local[i]-xyz[i])>1e-6
+                        for k in point.get("atx_pose_ids",[]):
+                            br=next((b for b in brackets[k] if b[0]-1e-9<=x<=b[1]+1e-9),None)
+                            if br is None and not moved:
+                                raise ValueError("Unchanged anchor outside checked arrival window")
+                            checked.append(dict(index=i,pose_id=k,bracket_x_m=list(br or brackets[k][0]),
+                                                arrival_deferred=br is None))
+                    result["continuous_anchor_windows"]=checked
+                    result["deferred_arrival_count"]=sum(w["arrival_deferred"] for w in checked)
+                    result.pop("source_anchor_brackets",None)
                 result["baseline_first"]=True
                 if shift>1e-6:result["stationary_start_checked"]=False
                 audit_fixed_baseline(result,shifted,search,profile,product,conveyor,stop)

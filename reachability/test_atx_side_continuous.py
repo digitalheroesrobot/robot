@@ -170,22 +170,72 @@ class ContinuousTests(unittest.TestCase):
         self.assertTrue(route["preview_only"])
         self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
 
-    def test_disconnected_face_keeps_anchors_in_preview_not_separate_jobs(self):
-        route=self.run_select("robot1",PlaneSearch(blocked=True),expect_success=False)
-        self.assertEqual(route["covered_pose_ids"],list(range(1,10)))
-        self.assertGreaterEqual(len(route["side_partials"]),2)
-        self.assertEqual(route["baseline_first_status"],"CONTINUOUS_ROUTE_UNRESOLVED")
-        self.assertTrue(route["preview_only"])
-        self.assertTrue(route["_standard_strokes"])
-        from core.atx_side_surface import side_part_points
-        for part in route["side_partials"]:
-            self.assertTrue(side_part_points(part,route["_standard_strokes"],
-                {p["pose_id"]:p for p in route["poses"]})[0])
-        with self.assertRaisesRegex(ValueError,"preview-only"):
-            sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.context))
-        self.assertGreater(route["spray_off_time_s"],0.)
-        for a,b in zip(route["side_partials"],route["side_partials"][1:]):
-            self.assertLess(a["end_x_m"],b["start_x_m"])
+    def test_disconnected_face_offers_one_partial_run_without_separate_jobs(self):
+        route=self.run_select("robot1",PlaneSearch(blocked=True))
+        self.assertEqual(route["baseline_first_status"],"PARTIAL_WINDOW_SINGLE_RUN")
+        self.assertEqual(len(route["side_partials"]),1)
+        self.assertFalse(route.get("preview_only",False))
+        self.assertEqual(set(route["covered_pose_ids"])|set(route["uncovered_reachable_pose_ids"]),set(range(1,10)))
+        self.assertTrue(route["uncovered_reachable_pose_ids"])
+        self.assertEqual(len(route["source_poses"]),9)
+        self.assertAlmostEqual(route["spray_off_time_s"],0.)
+        p=route["side_partials"][0]
+        self.assertAlmostEqual(p["painting_time_s"],route["available_time_s"])
+        self.assertEqual(p["start_x_m"],route["start_x_m"])
+        self.assertEqual(p["end_x_m"],route["end_x_m"])
+        # The actual Finish operation yields one spray-on group only. The
+        # unselected anchors are retained as display-only reference metadata.
+        search=PlaneSearch(blocked=True)
+        rows=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.context))
+        with patch("core.atx_group_connection.ConnectionSearch",return_value=search):
+            dense=finish_sparse_groups(rows,*self.context,1.,np.eye(4),.03,20.,350.)
+        self.assertEqual(len({r["group_id"] for r in dense}),1)
+        self.assertTrue(all(r["spray_on"] for r in dense))
+        self.assertEqual(len(dense[0]["_atx_side_unscheduled_anchors"]),len(route["uncovered_reachable_pose_ids"]))
+
+    def test_endpoint_first_when_old_connectors_fail(self):
+        self.cat["world_x_m"]=np.linspace(.5,.55,19).tolist()
+        for i,st in enumerate(self.cat["stations"]):st["x_m"]=self.cat["world_x_m"][i]
+        self.cat["_side_schedule"]["corridor_mm"]=4.
+        search=PlaneSearch()
+        search.surface=SimpleNamespace(visible=lambda origin,targets:np.ones(len(targets),bool))
+        with patch("core.atx_side_baseline.rounded_connector",return_value=None):
+            route=self.run_select("robot2",search)
+        part=route["side_partials"][0]
+        self.assertTrue(part["endpoint_first"])
+        self.assertEqual(set(part["pose_ids"]),set(range(1,10)))
+        self.assertAlmostEqual(route["spray_off_time_s"],0.)
+        self.assertLessEqual(route["side_baseline"]["max_deviation_mm"],4.)
+        self.assertGreater(part["fixed_baseline"]["max_tcp_shift_mm"],1.)
+        self.assertTrue(any(q.get("connector_only") for q in part["fixed_baseline_source_points"]))
+        sig=context_signature(*self.context)
+        records=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        with patch("core.atx_group_connection.ConnectionSearch",return_value=search):
+            dense=finish_sparse_groups(records,*self.context,1.,np.eye(4),.03,20.,350.)
+        self.assertTrue(all(r["spray_on"] for r in dense))
+        self.assertAlmostEqual(dense[-1]["t_product_s"]-dense[0]["t_product_s"],(.55-.5)/.03)
+
+    def test_endpoint_first_rechecks_changed_arrivals_without_forging_ATX(self):
+        old=fixture.SideTests();old.setUp()
+        self.cat=old.cat
+        self.cat["world_x_m"]=np.linspace(.5,.55,19).tolist()
+        for i,st in enumerate(self.cat["stations"]):st["x_m"]=self.cat["world_x_m"][i]
+        self.cat["_side_schedule"]["corridor_mm"]=4.
+        search=PlaneSearch()
+        search.surface=SimpleNamespace(visible=lambda origin,targets:np.ones(len(targets),bool))
+        with patch("core.atx_side_baseline.rounded_connector",return_value=None):
+            route=self.run_select("robot3",search)
+        part=route["side_partials"][0]
+        self.assertEqual(set(part["pose_ids"]),set(range(1,10)))
+        self.assertTrue(part["endpoint_first"])
+        self.assertGreater(part["deferred_arrival_count"],0)
+        self.assertFalse(part["stationary_start_checked"])
+        self.assertEqual(len(part["continuous_anchor_windows"]),9)
+        verify_chain(part,part["connected_points"],.03)
+        invalid=copy.deepcopy(part)
+        invalid["stationary_start_checked"]=True
+        with self.assertRaisesRegex(ValueError,"deferred side anchor"):
+            verify_chain(invalid,invalid["connected_points"],.03)
 
     def test_staggered_sampled_x_brackets_are_not_forged(self):
         old=fixture.SideTests();old.setUp()
