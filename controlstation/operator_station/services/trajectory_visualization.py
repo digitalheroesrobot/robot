@@ -37,11 +37,12 @@ class TrajectoryVisualizationManager(QObject):
     tcp_speed_changed = Signal(int, object)
 
     # Select which robot visualizations are active for the current test.
-    PATH_COLORS = ((0.66, 0.84, 0.66),)
-    ACTUAL_TCP_PATH_COLOR = (0.0, 0.50, 0.0)
-    TCP_PATH_SAMPLE_DISTANCE = 0.0005
+    PATH_COLORS = ((0.58, 0.60, 0.63),)
+    PATH_COLOR_ALPHA = 0.38
+    ACTUAL_TCP_PATH_COLOR = (0.10, 0.95, 0.18)
+    TCP_PATH_SAMPLE_DISTANCE = 0.0001
     TCP_PATH_MAX_POINTS = 20000
-    TCP_PATH_PUBLISH_PERIOD = 0.2
+    TCP_PATH_PUBLISH_PERIOD = 0.05
     MESH_SCALE = 0.001
     PRODUCT_TF_FRAME = "operator_station_workpiece"
 
@@ -639,7 +640,7 @@ class TrajectoryVisualizationManager(QObject):
         marker.id = 0
         marker.type = self._marker_type.LINE_STRIP
         marker.action = self._marker_type.ADD
-        marker.scale.x = 0.0025
+        marker.scale.x = 0.006
         (
             marker.color.r,
             marker.color.g,
@@ -668,7 +669,7 @@ class TrajectoryVisualizationManager(QObject):
             line.action = self._marker_type.ADD
             line.scale.x = 0.002
             line.color.r, line.color.g, line.color.b, line.color.a = (
-                red, green, blue, 1.0
+                red, green, blue, self.PATH_COLOR_ALPHA
             )
 
             waypoints = self._marker_type()
@@ -680,10 +681,10 @@ class TrajectoryVisualizationManager(QObject):
             waypoints.scale.x = 0.006
             waypoints.scale.y = 0.006
             waypoints.scale.z = 0.006
-            waypoints.color.r = 0.66
-            waypoints.color.g = 0.84
-            waypoints.color.b = 0.66
-            waypoints.color.a = 1.0
+            waypoints.color.r = 0.58
+            waypoints.color.g = 0.60
+            waypoints.color.b = 0.63
+            waypoints.color.a = 0.18
 
             for item in group_points:
                 point = self._point_type()
