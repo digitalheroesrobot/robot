@@ -105,6 +105,7 @@ cleanup_robots() {
     done
 }
 trap cleanup_robots EXIT
+trap 'exit 143' TERM
 
 wait_for_launch_process() {
     local launch_pid="$1"
