@@ -274,9 +274,9 @@ class PaintingOrchestrator(QObject):
                     "and stop motion before requesting HOME.",
                 )
                 return False
-        if self._state not in ("PAUSED", "PAUSE_FAILED", "RESET_FAILED"):
+        if self._state not in ("READY", "PAUSED", "PAUSE_FAILED", "RESET_FAILED"):
             self.state_changed.emit(
-                "FAILED", f"RESET is available only after all robots are paused; current state={self._state}."
+                "FAILED", f"RESET is unavailable while the operation state is {self._state}."
             )
             return False
         if not ACTIVE_ROBOTS:
