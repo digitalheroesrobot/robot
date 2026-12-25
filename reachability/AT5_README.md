@@ -20,9 +20,12 @@ the original joint/TCP matches, bounds the reconstructed joint polynomial,
 checks the captured TCP pose corridor and rechecks every dense sample in
 the moving CAD scene. It uses AT4's 25 rad/s² simulation envelope for
 painting and separately records whether it meets live limits. Transfers
-must meet the configured live position, velocity, acceleration and enabled
-jerk limits, including the exact velocity/acceleration of the final AT5
-painting reconstruction at each transfer boundary.
+use a **20 rad/s² hypothetical acceleration envelope** for offline simulation
+only. Live position, velocity and enabled jerk limits remain in force.
+Transfer dynamics are separately checked against the original live
+acceleration limits and explicitly flagged if they exceed them. The exact
+velocity/acceleration of the final AT5 painting reconstruction is preserved
+at each transfer boundary. No ROS joint limit is modified.
 A direct C2 joint transfer is tried first. If it fails, AT5 searches
 velocity-weighted arc-length guides with a fixed-duration constrained
 quintic optimizer. Interior joint positions, velocities and accelerations
@@ -38,14 +41,14 @@ responses are only proposals; each retimed path is checked against the
 actual conveyor position at every dense sample. For transfers, a small
 subset of that same sample grid is evaluated first to reject collisions
 quickly; accepted candidates must pass every sample at unchanged resolution.
-If the *inferred* painting boundary velocity/acceleration exceeds a live
-joint limit, AT5 tries local quintic Hermite reconstruction at the affected
+If the *inferred* painting boundary velocity/acceleration exceeds an AT5
+transfer analysis limit, AT5 tries local quintic Hermite reconstruction at the affected
 end(s). All original sampled joints, TCP poses, timestamps, World X and
 assigned painting speed are unchanged. Only inferred derivatives and
 between-sample interpolation can change. If a one-interval correction fails,
 a constrained local fit optimizes derivatives on up to 20 nearby intervals,
 with fixed joint samples, pinned inner C2 joins, unchanged painting analysis
-limits and live-compatible transfer endpoints. Every recovered candidate
+limits and simulation-envelope-compatible transfer endpoints. Every recovered candidate
 must pass exact polynomial bounds, C2 continuity, the same TCP corridor
 and moving collision checks at the original and new dense sample grids.
 Dense or nearly coincident sample timestamps can amplify rounding error
@@ -69,7 +72,10 @@ before result publication. There is no new minimum transfer duration.
 - Joint JSON remains an ordered list of phases: painting groups and transfer
   groups (`T1`, `T2`, etc.). It includes shared timestamps, World X, joints,
   TCP poses, velocity and acceleration vectors, group/robot identity,
-  live-dynamics result and explicit non-executable metadata.
+  live-dynamics result and explicit non-executable metadata. Transfer phases
+  also record the analysis and live acceleration vectors and a simulation
+  envelope flag. A transfer exceeding live dynamics is not executable and
+  is identified in the completion dialog.
 - `spray_on` is **the state for the following interval**. The last painting
   sample switches the spray off; all intermediate transfer samples are off;
   the next painting start switches it on. There are no duplicate timestamps.

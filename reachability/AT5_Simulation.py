@@ -12,7 +12,8 @@ from Axial_IK import AxialIK
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
 from Painting_Plan import model_signature
 from Painting_Timing import PlanRejected
-from AT5_Planner import build_schedule, export_schedule
+from AT5_Planner import (build_schedule, export_schedule, simulation_transfer_limits,
+                         TRANSFER_SIMULATION_ACCELERATION_LIMIT_RAD_S2)
 
 
 def run(directory):
@@ -65,13 +66,13 @@ def run(directory):
         req.names=[f"robot_description_planning.joint_limits.{j}.{key}" for j in LEFT_JOINTS for key in LIMIT_KEYS]
         original=session.call(param,req).values
         snapshot=limit_snapshot(req.names,original,ParameterType)
-        # Transfers and their exact boundary derivatives obey live dynamics.
-        # Imported painting was certified only against AT4's explicitly
-        # hypothetical acceleration envelope; preserve that scope and report
-        # whether it also meets actual live dynamics, never authorize motion.
+        # AT5 transfer acceleration is a hypothetical simulation envelope.
+        # Live parameters, position/velocity/jerk limits and AT4 painting
+        # envelope remain unchanged. Independently report actual live bounds.
         limits=resolve_joint_limits(model,original,ParameterType,1.,1.)[:3]
         paint_limits=(limits[0],np.full_like(limits[1],SIMULATION_ACCELERATION_LIMIT_RAD_S2),limits[2])
         settings["painting_acceleration_envelope_rad_s2"]=SIMULATION_ACCELERATION_LIMIT_RAD_S2
+        transfer_limits=simulation_transfer_limits(limits)
         signature=model_signature(model)
         validity=node.create_client(GetStateValidity,SERVICE_NAMESPACE+"/check_state_validity")
         motion=node.create_client(GetMotionPlan,SERVICE_NAMESPACE+"/plan_kinematic_path")
@@ -119,9 +120,9 @@ def run(directory):
             # around corners. AT5 resamples by weighted joint path length,
             # rather than by arbitrary point index, before bounded fitting.
             return np.vstack((q0,path,q1))
-        log(f"[AT5] {robot}: offline planning only, fixed conveyor clock, live transfer limits, AT4 simulation painting envelope, no execution")
+        log(f"[AT5] {robot}: offline planning only, fixed conveyor clock, transfer acceleration simulation cap {TRANSFER_SIMULATION_ACCELERATION_LIMIT_RAD_S2:g} rad/s²; live dynamics checked separately, AT4 simulation painting envelope, no execution")
         phases=build_schedule(request["groups"],settings,model,limits,collision,
-                              stop=stop,reserve=budget.reserve_collision_samples,log=log,propose=propose,paint_limits=paint_limits)
+                              stop=stop,reserve=budget.reserve_collision_samples,log=log,propose=propose,paint_limits=paint_limits,transfer_limits=transfer_limits)
         result=export_schedule(phases,model,settings,robot)
         for entry in result:
             entry["model_signature"]=signature

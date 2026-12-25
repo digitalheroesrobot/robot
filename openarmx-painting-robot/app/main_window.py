@@ -5179,8 +5179,9 @@ class MainWindow(QMainWindow):
                 "Confirm these AT4 exports belong to the selected robot, product CAD and orientation. "
                 "AT5 preserves painting samples and fixed World X timing, reconstructs painting under the AT4 "
                 "simulation envelope (25 rad/s²) and checks actual live painting limits separately. "
-                "Transfers must meet live configured limits, with collision checks at each moving "
-                "product position. The selected offline scene is temporarily updated and restored. "
+                "Transfers use a 20 rad/s² simulation acceleration envelope; actual live limits are checked "
+                "and reported separately. Live position, velocity, jerk and moving-product collision checks remain. "
+                "The selected offline scene is temporarily updated and restored. "
                 "The exported CSV has explicit phase and spray_on columns; joint JSON also includes derivatives. "
                 "Not controller-ready: initial approach, final stop, concurrent robots and runtime safety remain separate. "
                 "No hardware or conveyor commands. Continue?",
@@ -5237,9 +5238,15 @@ class MainWindow(QMainWindow):
                  "simultaneous robot motion not certified. No controller-ready plan.")
         if result["painting_live_limit_failures"]:
             summary+="\nPainting groups exceeding live dynamics: "+", ".join(result["painting_live_limit_failures"])+". Simulation envelope only."
+        if result["transfer_live_limit_failures"]:
+            summary+="\nTransfers exceeding live dynamics: "+", ".join(result["transfer_live_limit_failures"])+". 20 rad/s² simulation only; do not execute."
         self._append_reachability_log("[AT5 PASSED] "+summary)
+        filename=f"{robot}_at5_complete.csv"
+        if result["transfer_live_limit_failures"]:
+            filename=f"{robot}_at5_simulation_only.csv"
+            QMessageBox.warning(self,"AT5 — simulation-only dynamics",summary)
         path,_=QFileDialog.getSaveFileName(self,"AT5 passed — save complete simulation CSV and joint JSON",
-            f"{robot}_at5_complete.csv","CSV (*.csv)")
+            filename,"CSV (*.csv)")
         if not path:return
         if not path.lower().endswith(".csv"):path+=".csv"
         try:

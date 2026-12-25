@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from scipy.interpolate import BPoly, CubicSpline
 
-from AT5_Planner import build_schedule, export_schedule, connection_state, plan_gap, waypoint_proposal, _plan, reconstruct
+from AT5_Planner import build_schedule, export_schedule, connection_state, plan_gap, waypoint_proposal, _plan, reconstruct, simulation_transfer_limits
 from AT4_Planner import transfer, check_bounds
 from AT5_Transfer_Optimization import optimize_guide, boundary_check
 from AT5_Boundary_Recovery import boundary_candidates, needs_recovery
@@ -297,6 +297,59 @@ class AT5Tests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"Jerk limit exceeded"):
             check_bounds(PaintHermite(t,q,np.zeros_like(q),np.zeros_like(q)),self.m,
                          (np.full(7,3.),np.full(7,10.),np.full(7,1.)))
+
+    def test_twenty_rad_transfer_simulation_preserves_live_reporting(self):
+        groups=self._boundary_groups()
+        live=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        paint=(live[0],np.full(7,25.),live[2])
+        envelope=simulation_transfer_limits(live)
+        np.testing.assert_array_equal(envelope[1],np.full(7,20.))
+        np.testing.assert_array_equal(live[1],np.full(7,10.))
+        np.testing.assert_array_equal(envelope[0],live[0])
+        np.testing.assert_array_equal(envelope[2],live[2])
+        logs=[]
+        phases=build_schedule(groups,self.s,self.m,live,lambda *_:True,
+            paint_limits=paint,transfer_limits=envelope,log=logs.append)
+        p,bridge,_=[phase["plan"] for phase in phases]
+        self.assertIsNone(p.get("boundary_recovery"))
+        self.assertAlmostEqual(connection_state(p,True)[2][0],19.61485,places=6)
+        self.assertAlmostEqual(bridge["duration"],10/3)
+        check_bounds(bridge["spline"],self.m,envelope)
+        self.assertFalse(bridge["transfer_live_limits_passed"])
+        self.assertTrue(any("Transfer 1" in m and "exceeds live dynamics" in m for m in logs))
+        result=export_schedule(phases,self.m,self.s,"robot1")
+        payload=build_at5_payload(result,"robot1",groups)
+        self.assertEqual(payload["transfer_live_limit_failures"],["T1"])
+        self.assertEqual(payload["painting_live_limit_failures"],["1"])
+        self.assertTrue(result[1]["transfer_acceleration_simulation_only"])
+        self.assertEqual(result[1]["transfer_acceleration_limit_rad_s2"],[20.]*7)
+        self.assertEqual(result[1]["live_acceleration_limit_rad_s2"],[10.]*7)
+        self.assertFalse(result[1]["live_dynamics_passed"])
+        self.assertFalse(result[1]["executable"])
+        result[1]["transfer_acceleration_simulation_only"]=False
+        with self.assertRaisesRegex(ValueError,"acceleration scope"):
+            build_at5_payload(result,"robot1",groups)
+
+    def test_twenty_rad_limit_still_rejects_actual_transfer_collision(self):
+        groups=self._boundary_groups()
+        live=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        paint=(live[0],np.full(7,25.),live[2])
+        with self.assertRaisesRegex(PlanRejected,"No certified spray-off transfer"):
+            build_schedule(groups,self.s,self.m,live,
+                lambda x,q:not .42<x<.49,paint_limits=paint,
+                transfer_limits=simulation_transfer_limits(live))
+
+    def test_twenty_rad_boundary_recovery_still_required_above_cap(self):
+        groups=self._boundary_groups(22.)
+        live=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        paint=(live[0],np.full(7,25.),live[2])
+        envelope=simulation_transfer_limits(live)
+        phases=build_schedule(groups,self.s,self.m,live,lambda *_:True,
+                               paint_limits=paint,transfer_limits=envelope)
+        p,bridge,_=[phase["plan"] for phase in phases]
+        self.assertTrue(p["boundary_recovery"])
+        self.assertLessEqual(abs(connection_state(p,True)[2][0]),20.)
+        check_bounds(bridge["spline"],self.m,envelope)
 
     def test_all_attempts_collide_no_complete_schedule(self):
         with self.assertRaisesRegex(PlanRejected,"No certified spray-off transfer"):

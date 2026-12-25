@@ -104,14 +104,28 @@ def build_at5_payload(phases, robot_name, source_groups):
                 or g.get("multi_robot_collisions_validated") is not False
                 or g.get("sampled_collision_validation_only") is not True
                 or g.get("joint_names")!=names or abs(float(g["conveyor_mm_s"])/1000-speed)>3e-9
-                or type(g.get("live_dynamics_passed")) is not bool
-                or (not paint and g["live_dynamics_passed"] is not True)):
+                or type(g.get("live_dynamics_passed")) is not bool):
             raise ValueError("Invalid AT5 result scope or phase")
         if paint:
             original=source_groups[i//2]
             for key in ("group_id","time_s","world_x_m","joints","poses","velocity"):
                 if g[key]!=original[key]:raise ValueError("AT5 painting samples changed")
         else:
+            analysis_acc=np.asarray(g.get("transfer_acceleration_limit_rad_s2"),float)
+            live_acc=np.asarray(g.get("live_acceleration_limit_rad_s2"),float)
+            sim=g.get("transfer_acceleration_simulation_only")
+            if (analysis_acc.shape!=(7,) or live_acc.shape!=(7,)
+                    or not np.isfinite(analysis_acc).all() or not np.isfinite(live_acc).all()
+                    or np.any(analysis_acc<=0) or np.any(live_acc<=0) or type(sim) is not bool
+                    or (sim and not np.all(analysis_acc==20.))
+                    or (not sim and (not np.array_equal(analysis_acc,live_acc) or not g["live_dynamics_passed"]))):
+                raise ValueError("Invalid AT5 transfer acceleration scope")
+            endpoint_acc=np.asarray([phases[i-1]["joint_acceleration_rad_s2"][-1],
+                                     phases[i+1]["joint_acceleration_rad_s2"][0]],float)
+            if (endpoint_acc.shape!=(2,7) or not np.isfinite(endpoint_acc).all()
+                    or np.any(np.abs(endpoint_acc)>analysis_acc+1e-9)
+                    or (g["live_dynamics_passed"] and np.any(np.abs(endpoint_acc)>live_acc+1e-9))):
+                raise ValueError("AT5 transfer boundary contradicts declared acceleration scope")
             a=source_groups[i//2];b=source_groups[i//2+1]
             if (g["before_group_id"]!=a["group_id"] or g["after_group_id"]!=b["group_id"]
                     or abs(g["start_s"]-a["time_s"][-1])>1e-9 or abs(g["end_s"]-b["time_s"][0])>1e-9
@@ -128,6 +142,10 @@ def build_at5_payload(phases, robot_name, source_groups):
                     or abs(x-origin-speed*t)>3e-9
                     or on!=int(paint and j<n-1)):
                 raise ValueError("Invalid AT5 output sample or spray flag")
+            if not paint and np.any(np.abs(a)>analysis_acc+1e-9):
+                raise ValueError("AT5 transfer sample exceeds its declared acceleration limit")
+            if not paint and g["live_dynamics_passed"] and np.any(np.abs(a)>live_acc+1e-9):
+                raise ValueError("AT5 live transfer dynamics flag contradicts sample")
             rows.append([t,x,*pose,g["group_id"],g["phase"],on,SCOPE,1]);previous=t;previous_world=x
         if not paint:count+=1
     stream=io.StringIO(newline="")
@@ -135,6 +153,7 @@ def build_at5_payload(phases, robot_name, source_groups):
     return dict(csv=stream.getvalue().encode("utf-8"),joints=json.dumps(phases,allow_nan=False,indent=2).encode("utf-8"),
                 groups=len(source_groups),transfers=count,samples=len(rows),duration_s=previous,robot_name=robot_name,
                 painting_live_limit_failures=[g["group_id"] for g in phases if g["phase"]=="PAINT" and not g["live_dynamics_passed"]],
+                transfer_live_limit_failures=[g["group_id"] for g in phases if g["phase"]=="TRANSFER" and not g["live_dynamics_passed"]],
                 gaps=[(g["before_group_id"],g["after_group_id"],g["end_s"]-g["start_s"]) for g in phases if g["phase"]=="TRANSFER"])
 
 

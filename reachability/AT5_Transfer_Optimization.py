@@ -10,7 +10,7 @@ from scipy.optimize import linprog
 from Painting_Timing import PlanRejected
 
 
-def boundary_check(a, b, duration, model, limits):
+def boundary_check(a, b, duration, model, limits, *, limit_label="live"):
     """Necessary conditions independent of any path or waypoint clock."""
     v, acc, _ = limits
     for name, state in (("previous painting end", a), ("next painting start", b)):
@@ -25,7 +25,7 @@ def boundary_check(a, b, duration, model, limits):
                 j = int(np.argmax(excess))
                 raise PlanRejected(
                     f"Transfer boundary {name}: joint {j+1} {label} "
-                    f"outside live limit by {excess[j]:.6g}; "
+                    f"outside {limit_label} limit by {excess[j]:.6g}; "
                     "no exact C2 connection is possible without revising the painting boundary"
                 )
     lower = np.max(np.abs(b[1]-a[1])/acc)
@@ -35,7 +35,7 @@ def boundary_check(a, b, duration, model, limits):
     delta = b[0]-a[0]
     for dq in (a[1], b[1]):
         if np.any(np.abs(delta-dq*duration) > .5*acc*duration**2+1e-9):
-            raise PlanRejected("Transfer displacement incompatible with endpoint velocity and live acceleration in assigned gap")
+            raise PlanRejected(f"Transfer displacement incompatible with endpoint velocity and {limit_label} acceleration in assigned gap")
 
 
 def resample_guide(nodes, velocity, count):
