@@ -37,6 +37,10 @@ class AdminAddProductDialog(QDialog):
             QSizePolicy(self.megapose_widget.sizePolicy())
             if self.megapose_widget is not None else None
         )
+        self._camera_original_fill_camera = (
+            self.megapose_widget.property("admin_fill_camera")
+            if self.megapose_widget is not None else None
+        )
 
         self.setObjectName("AdminAddProductDialog")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -318,7 +322,9 @@ class AdminAddProductDialog(QDialog):
                 self._camera_layout.insertWidget(0, self.megapose_widget, 1)
             else:
                 self.megapose_widget.setParent(self._camera_host)
-            self.megapose_widget.setProperty('admin_fill_camera', False)
+            self.megapose_widget.setProperty(
+                "admin_fill_camera", self._camera_original_fill_camera
+            )
             if self._camera_original_minimum_size is not None:
                 self.megapose_widget.setMinimumSize(self._camera_original_minimum_size)
             if self._camera_original_maximum_size is not None:
