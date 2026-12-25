@@ -155,93 +155,9 @@ class RobotEnvironmentManager(QObject):
         )
         log_key = mode.lower()
         log_file_path = daily_log_path(log_key)
-        # A detached watchdog owns cleanup if the Operator Station disappears.
-        parent_pid = os.getpid()
-        supervisor_code = r"""
-import ctypes
-import os
-import signal
-import subprocess
-import sys
-
-parent_pid = int(sys.argv[1])
-parent_stat = open(f"/proc/{parent_pid}/stat", encoding="utf-8").read()
-parent_start = parent_stat.rsplit(")", 1)[1].split()[19]
-pgid = os.getpgrp()
-
-# Keep a direct parent-death signal as a backup for the launch wrapper.
-ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)
-
-watchdog_code = r'''
-import os
-import signal
-import sys
-import time
-
-parent_pid = int(sys.argv[1])
-parent_start = sys.argv[2]
-pgid = int(sys.argv[3])
-
-def parent_is_alive():
-    try:
-        fields = open(f"/proc/{parent_pid}/stat", encoding="utf-8").read().rsplit(")", 1)[1].split()
-        return fields[0] != "Z" and fields[19] == parent_start
-    except (FileNotFoundError, IndexError, OSError):
-        return False
-
-def group_has_live_processes():
-    try:
-        with os.scandir("/proc") as entries:
-            for entry in entries:
-                if not entry.name.isdigit():
-                    continue
-                try:
-                    fields = open(entry.path + "/stat", encoding="utf-8").read().rsplit(")", 1)[1].split()
-                    if fields[0] != "Z" and int(fields[2]) == pgid:
-                        return True
-                except (FileNotFoundError, IndexError, OSError, ValueError):
-                    continue
-    except OSError:
-        return False
-    return False
-
-while group_has_live_processes():
-    if not parent_is_alive():
-        for sig, timeout in ((signal.SIGINT, 1.5), (signal.SIGTERM, 0.5), (signal.SIGKILL, 0.0)):
-            if not group_has_live_processes():
-                break
-            try:
-                os.killpg(pgid, sig)
-            except ProcessLookupError:
-                break
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline and group_has_live_processes():
-                time.sleep(0.05)
-        break
-    time.sleep(0.1)
-'''
-
-if os.getppid() != parent_pid:
-    raise SystemExit(1)
-subprocess.Popen(
-    [sys.executable, "-c", watchdog_code, str(parent_pid), parent_start, str(pgid)],
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-    start_new_session=True,
-    close_fds=True,
-)
-if os.getppid() != parent_pid:
-    os.killpg(pgid, signal.SIGINT)
-    raise SystemExit(1)
-os.execv(sys.argv[2], sys.argv[2:])
-"""
         try:
             self._process = subprocess.Popen(
-                [
-                    "python3", "-c", supervisor_code, str(parent_pid),
-                    "/bin/bash", "-lc", command,
-                ],
+                ["/bin/bash", "-lc", command],
                 cwd=str(self.MOVEIT_DIR),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
