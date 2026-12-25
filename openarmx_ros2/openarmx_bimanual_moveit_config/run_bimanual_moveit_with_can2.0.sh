@@ -97,7 +97,7 @@ ros2 launch openarmx_bimanual_moveit_config robot3.launch.py \
 ROBOT3_LAUNCH_PID=$!
 
 cleanup_robots() {
-    for launch_pid in "${ROBOT3_LAUNCH_PID:-}" "${ROBOT2_LAUNCH_PID:-}"; do
+    for launch_pid in "${ROBOT1_LAUNCH_PID:-}" "${ROBOT3_LAUNCH_PID:-}" "${ROBOT2_LAUNCH_PID:-}"; do
         if [[ -n "${launch_pid}" ]] && kill -0 "${launch_pid}" 2>/dev/null; then
             kill -INT "${launch_pid}" 2>/dev/null || true
             wait "${launch_pid}" 2>/dev/null || true
@@ -125,9 +125,11 @@ echo "Starting Robot 1 on can1..."
 if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
     ros2 launch openarmx_bimanual_moveit_config demo.launch.py \
         left_can_interface:=can1 can_fd:=false start_rviz:=false \
-        joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
+        joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}" &
 else
     ros2 launch openarmx_bimanual_moveit_config demo.launch.py \
         left_can_interface:=can1 can_fd:=false \
-        joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
+        joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}" &
 fi
+ROBOT1_LAUNCH_PID=$!
+wait "${ROBOT1_LAUNCH_PID}"
