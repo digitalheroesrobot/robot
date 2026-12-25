@@ -609,20 +609,45 @@ class OpenArmXCSVTcpJsonPath(Node):
                 )
             rclpy.spin_once(self, timeout_sec=0.05)
 
-        batch_started_at = time.monotonic()
-        self.fk_request_pub.publish(request)
-        response_deadline = batch_started_at + 30.0
-        while rclpy.ok() and request_id not in self._fk_responses:
-            if time.monotonic() >= response_deadline:
-                raise RuntimeError(
-                    f'{label}: KDL FK batch timed out for '
-                    f'{len(joint_positions)} waypoints.'
-                )
-            rclpy.spin_once(self, timeout_sec=0.01)
+        response = None
+        successful_attempt = None
+        total_started_at = time.monotonic()
+        for attempt in range(1, 6):
+            self._fk_responses.pop(request_id, None)
+            attempt_started_at = time.monotonic()
+            self.fk_request_pub.publish(request)
+            self.get_logger().info(
+                f'{label}: KDL FK request published '
+                f'(attempt {attempt}/5, {len(joint_positions)} waypoints).'
+            )
+            response_deadline = attempt_started_at + 0.200
+            while rclpy.ok() and request_id not in self._fk_responses:
+                remaining = response_deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                rclpy.spin_once(self, timeout_sec=min(0.01, remaining))
 
-        response = self._fk_responses.pop(request_id, None)
+            response = self._fk_responses.pop(request_id, None)
+            if response is not None:
+                successful_attempt = attempt
+                elapsed_ms = (time.monotonic() - total_started_at) * 1000.0
+                self.get_logger().info(
+                    f'{label}: KDL FK response received on attempt '
+                    f'{attempt}/5 (total elapsed={elapsed_ms:.1f}ms).'
+                )
+                break
+
+            self.get_logger().warning(
+                f'{label}: no KDL FK response within 200ms '
+                f'(attempt {attempt}/5).'
+            )
+
+        self._fk_responses.pop(request_id, None)
         if response is None:
-            raise RuntimeError(f'{label}: KDL FK solver stopped before responding.')
+            raise RuntimeError(
+                f'{label}: KDL FK batch timed out after 5 attempts '
+                f'(200ms each) for {len(joint_positions)} waypoints.'
+            )
         if response.get('error'):
             raise RuntimeError(
                 f'{label}: KDL FK batch failed: {response["error"]}'
