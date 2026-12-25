@@ -83,6 +83,9 @@ class PaintingOrchestrator(QObject):
                 "FAILED", f"START is unavailable while the system state is {self._state}."
             )
             return False
+        if self._startup_recovery_error is not None:
+            self.state_changed.emit("FAILED", self._startup_recovery_error)
+            return False
         if not isinstance(selected_product, dict):
             self.state_changed.emit("FAILED", "Select a product before START.")
             return False
@@ -625,6 +628,7 @@ class PaintingOrchestrator(QObject):
             self._pause_started_at = None
             self._pause_wait_started_at = None
             self._current = {robot: None for robot in ACTIVE_ROBOTS}
+            self._cleanup_ipc_files()
             for queue in self._queues.values():
                 queue.clear()
             self._set_state(
@@ -778,6 +782,10 @@ class PaintingOrchestrator(QObject):
                 for current in self._reset_processes.values()
             )
         )
+
+    @property
+    def startup_recovery_error(self):
+        return self._startup_recovery_error
 
     @property
     def can_switch_mode(self):
@@ -937,5 +945,6 @@ class PaintingOrchestrator(QObject):
             return False
         self._armed = False
         self._timer.stop()
-        self._cleanup_ipc_files()
+        if self._startup_recovery_error is None:
+            self._cleanup_ipc_files()
         return True
