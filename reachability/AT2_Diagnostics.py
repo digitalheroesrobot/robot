@@ -53,6 +53,10 @@ def save_failure(node, targets, section, limits, seeds, alternate_seed,
         "original_error":original_error,"bore_detail":bore_detail,
         "optimizer_error":error,"bore_trace":list(trace)[-100:],
     }
+    exterior=getattr(node,"fixed_x_exterior_windows",{})
+    if exterior:
+        payload["exterior_adaptive_windows"]={str(t.row_index):list(exterior[t.row_index])
+            for t in targets if t.row_index in exterior}
     data=json.dumps(payload,allow_nan=False,separators=(",",":"))
     directory=Path(directory or Path.home()/".cache/openarmx/at2_failures")
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)

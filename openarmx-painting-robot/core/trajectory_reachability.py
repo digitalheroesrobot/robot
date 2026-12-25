@@ -211,6 +211,7 @@ def analyze_interactive_trajectory(
     fixed_x_velocity_scale=1.,
     fixed_x_acceleration_scale=.8,
     fixed_x_candidate_cache=None,
+    exterior_adaptive_cap_mm_s=None,
     at3_complete_only=False,
     ros_python_environment=None,
 ):
@@ -386,6 +387,17 @@ def analyze_interactive_trajectory(
                 window = record.get("_atx_window_s")
                 if window is not None and np.isfinite(float(window)) and float(window)>0:
                     surface_metadata["side_window_s"] = f"{float(window):.12f}"
+            if curvature and record.get("_atx_calculated_speed") is True and exterior_adaptive_cap_mm_s is not None:
+                duration=float(record["_atx_painting_time_s"])
+                window=float(record["_atx_window_s"])
+                cap=float(exterior_adaptive_cap_mm_s)
+                target=float(record["_atx_target_speed_mm_s"])
+                if (not np.isfinite([duration,window,cap,target]).all()
+                        or not 0<target<=cap<=350. or duration<=0
+                        or not np.isclose(duration,window,atol=1e-8,rtol=0)):
+                    raise ValueError("Invalid calculated exterior adaptive painting slot.")
+                surface_metadata.update(exterior_window_s=f"{duration:.12f}",
+                                        exterior_cap_mm_s=f"{cap:.12f}")
             if not hole and recorded_distance is not None and working_distance_mm is not None:
                 surface = np.asarray(record["surface_point_product"], dtype=float)
                 offset = Rotation.from_quat(quaternion).as_matrix().T @ (surface-point) * scale_to_m
@@ -420,6 +432,8 @@ def analyze_interactive_trajectory(
         fields.extend(surface_fields)
         if any("side_window_s" in row for row in input_rows):
             fields.append("side_window_s")
+        if any("exterior_window_s" in row for row in input_rows):
+            fields.extend(("exterior_window_s","exterior_cap_mm_s"))
         if progress_callback is not None and working_distance_mm is not None and recorded_distances:
             progress_callback(
                 f"[CONTROL STATION] Nominal={working_distance_mm:.3f}mm; "

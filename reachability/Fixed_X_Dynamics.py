@@ -5,7 +5,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from Painting_Plan import capture_section
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime, validation_samples,
-                             validate_paint_geometry, checked_transfer, retime_paint, adaptive_minimum, paint_timing_summary, bore_surface_distance, surface_path_points, SIDE_ADAPTIVE_PROFILE, retime_side_window)
+                             validate_paint_geometry, checked_transfer, retime_paint, adaptive_minimum, paint_timing_summary, bore_surface_distance, surface_path_points, SIDE_ADAPTIVE_PROFILE, retime_side_window, EXTERIOR_ADAPTIVE_PROFILE, retime_exterior_window)
 from Painting_Dynamics import optimize_configurations, hole_corner_allowance
 from Painting_Leads import short_surface_stroke, interior_surface_seeds
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
@@ -135,6 +135,20 @@ def _curvature_surface_enabled(model,node,rows):
                     and constraints[i].source=="PICKED_SURFACE" for i in rows))
 
 
+def _exterior_adaptive_window(model,node,rows,speed):
+    """A complete tagged calculated ATX stroke, not a global speed-policy change."""
+    windows=getattr(node,"fixed_x_exterior_windows",{})
+    if (not _curvature_surface_enabled(model,node,rows) or len(rows)<2
+            or len(rows)!=len(set(rows)) or set(rows)!=set(windows)):
+        return None
+    values=np.asarray([windows[i] for i in rows],float)
+    if (values.shape!=(len(rows),2) or not np.isfinite(values).all()
+            or not np.allclose(values,values[0],atol=1e-9,rtol=0)
+            or not 0<speed<=values[0,1]<=.350 or values[0,0]<=0):
+        return None
+    return tuple(values[0])
+
+
 def _side_adaptive_window(node,rows):
     """Only complete, explicitly identified exterior ATX side slots opt in."""
     windows=getattr(node,"fixed_x_side_windows",{})
@@ -151,7 +165,7 @@ def _side_adaptive_window(node,rows):
     return float(values[0])
 
 
-def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_validator=None):
+def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_validator=None,*,exterior_clock=None):
     from Reachability_Search import set_left_positions, left_positions
     model,v,a,j=limits
     # The controller requires exact connectivity, including inter-group transfers.
@@ -168,6 +182,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
         for i in section["source_rows"])
     robot3_side=not internal and not hole and _robot3_side(model,node,section.get("source_rows",[]))
     side_window=None if internal or hole else _side_adaptive_window(node,section.get("source_rows",[]))
+    exterior_window=None if internal or hole else _exterior_adaptive_window(model,node,section.get("source_rows",[]),speed)
     maximum_speed=speed*1.05 if internal else None
     surface_distance=bore_surface_distance(section)
     short_surface=(not internal and not hole and _adaptive_enabled(node)
@@ -185,7 +200,7 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
                 validate_paint_geometry(plan,model,section["poses"],samples,maximum_speed=maximum_speed,surface_distance_m=surface_distance,
                                         sample_validator=(lead_sample_validator if "paint_window" in plan
                                             and lead_sample_validator is not None else
-                                            (sample_validator or lead_sample_validator) if plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE else sample_validator))
+                                            (sample_validator or lead_sample_validator) if plan.get("speed_profile") in (SIDE_ADAPTIVE_PROFILE,EXTERIOR_ADAPTIVE_PROFILE) else sample_validator))
             for t,q in samples:
                 node.check_stop()
                 good,detail=node.state_valid(set_left_positions(start,q.tolist()))
@@ -208,24 +223,48 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
                 validate_paint_geometry(candidate,model,section["poses"],list(validation_samples(candidate)),maximum_speed=maximum_speed,surface_distance_m=surface_distance,
                                         sample_validator=(lead_sample_validator if "paint_window" in candidate
                                             and lead_sample_validator is not None else
-                                            (sample_validator or lead_sample_validator) if candidate.get("speed_profile")==SIDE_ADAPTIVE_PROFILE else sample_validator))
+                                            (sample_validator or lead_sample_validator) if candidate.get("speed_profile") in (SIDE_ADAPTIVE_PROFILE,EXTERIOR_ADAPTIVE_PROFILE) else sample_validator))
             try:
-                plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
+                if exterior_window is not None and exterior_clock is not None:
+                    plan=retime_exterior_window(segment["positions"],model,v,a,paint_speed=speed,
+                        window=exterior_window[0],maximum_speed=exterior_window[1],jerk=j,
+                        geometry_check=geometry_check,stop=node.check_stop,preferred_clock=exterior_clock)
+                else:
+                    plan=retime_paint(segment["positions"],model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
                                   minimum_speed=None if internal or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
                                   short_stroke=len(section["poses"])<=3 or short_surface,spray_off_leads=True,lead_check=check,
                                   fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side or _exterior_surface_arc(model,node,section.get("source_rows",[])),side_window=side_window,
                                   **({"tight_derivatives":True} if _curvature_surface_enabled(model,node,section.get("source_rows",[])) else {}))
             except PlanRejected as original:
-                if side_window is None:raise
-                try:
-                    # Dense MoveIt samples may contain redundant joint knots.
-                    # Source-pose seeds are only a proposal; every original
-                    # waypoint, surface edge and live collision is rechecked.
-                    seeds=source_seeds(model,segment["positions"],section["poses"],node.check_stop)
-                    plan=retime_side_window(seeds,model,v,a,paint_speed=speed,window=side_window,
-                                            jerk=j,geometry_check=geometry_check)
-                except PlanRejected as exc:
-                    raise PlanRejected(f"{original}; adaptive source-knot retry: {exc}") from exc
+                if exterior_window is not None:
+                    # Use ordered source knots first. Dense MoveIt samples
+                    # are only a second hypothesis, not extra coating targets.
+                    failures=[]
+                    try:
+                        seeds=source_seeds(model,segment["positions"],section["poses"],node.check_stop)
+                    except PlanRejected as exc:
+                        failures.append(str(exc));seeds=None
+                    for path in ([seeds,segment["positions"]] if seeds is not None else [segment["positions"]]):
+                        try:
+                            plan=retime_exterior_window(path,model,v,a,paint_speed=speed,
+                                window=exterior_window[0],maximum_speed=exterior_window[1],jerk=j,
+                                geometry_check=geometry_check,stop=node.check_stop,preferred_clock=exterior_clock)
+                            break
+                        except PlanRejected as exc:
+                            failures.append(str(exc))
+                    else:
+                        raise PlanRejected(f"{original}; adaptive exterior: {'; '.join(dict.fromkeys(failures))}") from original
+                elif side_window is None:raise
+                else:
+                    try:
+                        # Dense MoveIt samples may contain redundant joint knots.
+                        # Source-pose seeds are only a proposal; every original
+                        # waypoint, surface edge and live collision is rechecked.
+                        seeds=source_seeds(model,segment["positions"],section["poses"],node.check_stop)
+                        plan=retime_side_window(seeds,model,v,a,paint_speed=speed,window=side_window,
+                                                jerk=j,geometry_check=geometry_check)
+                    except PlanRejected as exc:
+                        raise PlanRejected(f"{original}; adaptive source-knot retry: {exc}") from exc
             if plan is None:
                 raise PlanRejected("Empty painting segment")
             # Lead candidates are already checked before selection. Other
@@ -295,7 +334,7 @@ def surface_sample_validator(node,targets,constraints,model,distance,hole_check=
 
 
 def _live_smoothed_candidate(node,start,targets,reference,q,poses,distance,radius,
-                             limits,speed,*,hole,strict_bore):
+                             limits,speed,*,hole,strict_bore,exterior_clock=None):
     """Accept only after dense geometry, approach and exact live retiming checks."""
     model=limits[0]
     constraints=node.alternative_constraints
@@ -314,7 +353,8 @@ def _live_smoothed_candidate(node,start,targets,reference,q,poses,distance,radiu
                            str(getattr(node,"last_failure_reason","no detailed failure code")))
     candidate=(*candidate[:3],"SURFACE_ALTERNATIVE_DYNAMICS_COMPLETE",selected)
     check_surface=surface_sample_validator(node,targets,constraints,model,distance,hole_check)
-    certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check_surface)
+    certify(node,start,capture_section(node,targets,candidate,1,candidate[3]),limits,speed,check_surface,
+            **({"exterior_clock":exterior_clock} if exterior_clock is not None else {}))
     if hole and np.any(radius>0.):
         deviation=np.linalg.norm(poses[:,:3]-reference[:,:3],axis=1)
         node.get_logger().info(f"[FIXED X DYNAMICS] Explicit HOLE corner adjustment: "
@@ -770,18 +810,33 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
         exterior=_exterior_surface_arc(model,node,rows) and not any(
             i in getattr(node,"fixed_x_side_windows",{}) or constraints[i].source in
             ("CIRCULAR_VOID_PLANE","INTERNAL_BORE_SURFACE","SIDE_SPRAY_ON_CONNECTOR") for i in rows)
-        def numerical_preflight(q,poses,distance,radius,*,strict_surface_speed=False):
+        def numerical_preflight(q,poses,distance,radius,*,strict_surface_speed=False,exterior_clock=None):
             corridor=(hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius)
                       if hole or strict_bore else
                       surface_sample_validator(node,targets,constraints,model,distance) if exterior else None)
             def geometry_check(candidate):
                 validate_paint_geometry(candidate,model,poses,list(validation_samples(candidate)),
                     maximum_speed=speed*1.05 if internal else None, surface_distance_m=surface_distance, sample_validator=corridor)
-            plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
-                              minimum_speed=None if internal or strict_surface_speed or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
-                              short_stroke=len(poses)<=3,spray_off_leads=True,
-                                          fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side or _exterior_surface_arc(model,node,[t.row_index for t in targets]),side_window=side_window,
-                              **({"tight_derivatives":True} if _curvature_surface_enabled(model,node,rows) else {}))
+            exterior_window=_exterior_adaptive_window(model,node,rows,speed)
+            try:
+                if exterior_window is not None and exterior_clock is not None:
+                    plan=retime_exterior_window(q,model,v,a,paint_speed=speed,
+                        window=exterior_window[0],maximum_speed=exterior_window[1],jerk=j,
+                        geometry_check=geometry_check,stop=node.check_stop,preferred_clock=exterior_clock)
+                else:
+                    plan=retime_paint(q,model,v,a,paint_speed=speed,jerk=j,surface_distance_m=surface_distance,
+                                  minimum_speed=None if internal or strict_surface_speed or _adaptive_enabled(node) else adaptive_minimum(speed),geometry_check=geometry_check,
+                                  short_stroke=len(poses)<=3,spray_off_leads=True,
+                                              fixed_adaptive_speed=_adaptive_enabled(node),actual_tcp_arc=hole or robot3_side or _exterior_surface_arc(model,node,[t.row_index for t in targets]),side_window=side_window,
+                                  **({"tight_derivatives":True} if _curvature_surface_enabled(model,node,rows) else {}))
+            except PlanRejected as original:
+                if exterior_window is None or exterior_clock is not None:raise
+                try:
+                    plan=retime_exterior_window(q,model,v,a,paint_speed=speed,
+                        window=exterior_window[0],maximum_speed=exterior_window[1],jerk=j,
+                        geometry_check=geometry_check,stop=node.check_stop,preferred_clock=exterior_clock)
+                except PlanRejected as adaptive_error:
+                    raise PlanRejected(f"{original}; {adaptive_error}") from original
             if plan is None:
                 raise PlanRejected("Empty optimized painting segment")
             geometry_check(plan)
@@ -791,7 +846,8 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                 # replaced by the next stage, at the same requested speed.
                 chosen["candidate"]=_live_smoothed_candidate(
                     node,start,targets,reference,q,poses,distance,radius,limits,speed,
-                    hole=hole,strict_bore=strict_bore)
+                    hole=hole,strict_bore=strict_bore,
+                    **({"exterior_clock":exterior_clock} if exterior_clock is not None else {}))
             chosen["radius"]=radius.copy()
         from Reachability_Search import left_positions
         def optimize(seed):
@@ -824,6 +880,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             log(f"Sparse surface recovery: {len(targets)} original rows at {speed*1000:.3f} mm/s")
             source_length=float(np.linalg.norm(np.diff(
                 np.asarray([[t.x,t.y,t.z] for t in targets],float),axis=0),axis=1).sum())
+            clock_out={}
             def sparse_hypotheses():
                 branches=[seeds]
                 if alternate_seed is not None and np.max(np.abs(alternate_seed-seeds))>=1e-5:
@@ -834,6 +891,14 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                 def clearance(q):
                     return float(np.min(np.minimum(q-model.lower,model.upper-q)))
                 branches.sort(key=clearance,reverse=True)
+                ew=_exterior_adaptive_window(model,node,rows,speed)
+                if ew is not None:
+                    for i,seed in enumerate(branches):
+                        log(f"Adaptive exterior joint branch {i+1}/{len(branches)}; fixed {ew[0]:.3f}s window")
+                        yield from surface_dynamics_candidates(model,targets,reference,seed,
+                            constraints,v,a,speed,node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,
+                            node.check_stop,budget=35.,adaptive_window=ew[0],adaptive_cap=ew[1],clock_out=clock_out,log=log)
+                clock_out.clear()
                 for i,seed in enumerate(branches):
                     log(f"Sparse surface branch {i+1}/{len(branches)}")
                     yield from surface_dynamics_candidates(model,targets,reference,seed,
@@ -867,11 +932,19 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                     # Match AT4's existing fixed-window length/speed tolerance.
                     # A geometry adjustment may not silently demand a different
                     # conveyor slot or painting speed.
-                    if source_length<=1e-8 or abs(selected_length-source_length)>.05*source_length+1e-10:
+                    ew=_exterior_adaptive_window(model,node,rows,speed)
+                    length_ok=source_length>1e-8 and abs(selected_length-source_length)<=.05*source_length+1e-10
+                    if not length_ok and ew is None:
                         raise PlanRejected("Sparse surface candidate length does not fit the original fixed-speed slot")
-                    numerical_preflight(q,poses,distance,np.zeros(len(targets)),strict_surface_speed=True)
+                    numerical_preflight(q,poses,distance,np.zeros(len(targets)),strict_surface_speed=True,
+                                        exterior_clock=clock_out.get("clock"))
                     timing=node._fixed_x_timing_profile or {}
-                    if any(not np.isclose(timing.get(k,float("nan")),speed*1000.,atol=1e-6,rtol=0.)
+                    if ew is not None and timing.get("profile")==EXTERIOR_ADAPTIVE_PROFILE:
+                        if (not np.isclose(timing.get("duration_s",float("nan")),ew[0],atol=1e-8,rtol=0.)
+                                or not np.isclose(timing.get("target_mm_s",float("nan")),speed*1000.,atol=1e-6,rtol=0.)
+                                or not 0<=timing.get("min_cruise_mm_s",-1.)<=timing.get("max_cruise_mm_s",-1.)<=ew[1]*1000.+1e-5):
+                            raise PlanRejected("Adaptive exterior candidate changed its ATX timing or speed cap")
+                    elif not length_ok or any(not np.isclose(timing.get(k,float("nan")),speed*1000.,atol=1e-6,rtol=0.)
                            for k in ("min_cruise_mm_s","max_cruise_mm_s")):
                         raise PlanRejected("Sparse surface candidate did not retain exact cruise speed")
                     candidate=chosen["candidate"]
@@ -888,8 +961,11 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             sharp=[f"row {targets[i+1].row_index}: {turns[i]:.1f} deg"
                    for i in np.argsort(turns)[::-1][:3] if turns[i]>=30.]
             detail="; ".join(dict.fromkeys(errors)) or "No candidate met all source constraints"
+            policy=(f"nominal {speed*1000:.3f} mm/s, adaptive exterior slot retained"
+                    if _exterior_adaptive_window(model,node,rows,speed) is not None
+                    else f"fixed {speed*1000:.3f} mm/s cruise retained")
             raise PlanRejected(f"{previous}; sparse surface recovery not certified: {detail}; "
-                f"fixed {speed*1000:.3f} mm/s cruise retained"
+                + policy
                 + ("; sharp selected TCP turns: "+", ".join(sharp) if sharp else "")) from previous
         candidate=chosen["candidate"] if hole or exterior else _live_smoothed_candidate(
             node,start,targets,reference,q,poses,distance,chosen["radius"],limits,speed,

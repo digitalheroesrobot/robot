@@ -51,6 +51,8 @@ def at4_source_records(records):
                  "_atx_side_original_surface_mm","_atx_side_original_face","_atx_side_gap_connector")
     if any("_atx_side_source_group" in r for r in records):
         fields+=side_fields
+    if any(r.get("_atx_curvature_surface") is True for r in records):
+        fields+=("_atx_curvature_surface","_atx_calculated_speed")
     return [{k:r[k] for k in fields if k in r} for r in records]
 
 

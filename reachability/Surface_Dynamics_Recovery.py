@@ -195,7 +195,7 @@ def task_space_surface_guide(hits, rotations, distances, desired, speed, tilt_de
 
 def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocity,
                                 acceleration,speed,tilt_deg,roll_limit,stop=lambda:None,
-                                *,budget=18.,interior=True,curvature=False,task_space=False,log=lambda _:None):
+                                *,budget=18.,interior=True,curvature=False,task_space=False,adaptive_window=None,adaptive_cap=.350,clock_out=None,log=lambda _:None):
     """Generate whole-stroke alternatives without the dense 80-row SLSQP cap.
 
     Optimize original hits at source knots and between knots, minimize
@@ -206,6 +206,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     """
     reference=np.asarray(reference,float); seed=np.asarray(seed,float)
     curvature=curvature or task_space
+    adaptive=adaptive_window is not None
     n=len(targets)
     v,a=np.asarray(velocity,float),np.asarray(acceleration,float)
     if (not 4<=n<=512 or reference.shape!=(n,7) or seed.shape!=(n,7)
@@ -229,10 +230,10 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     # More interior witnesses near turns, where cubic interpolation can
     # cut a corner even though both end poses are valid.
     subdivisions=np.full(n-1,4,dtype=int)
-    if curvature:
+    if curvature or adaptive:
         try: _,source_turns=curvature_clock(hits)
         except PlanRejected:return
-        if np.max(source_turns)<np.radians(20.):return
+        if curvature and np.max(source_turns)<np.radians(20.):return
         for i in np.flatnonzero(source_turns>=np.radians(20.)):
             subdivisions[max(0,i-1):min(n-1,i+3)]=8
     fractions=[np.arange(k,dtype=float)/k for k in subdivisions]
@@ -315,7 +316,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
         cache={}
         cubic=None
         spline_acc=None
-        if trial or curvature:
+        if trial or curvature or adaptive:
             # Rebuild the proposal clock from the latest actual FK chords.
             # Collocate cubic samples as well as the straight joint-edge
             # witnesses. Keeping both avoids a source-only fit that passes
@@ -325,22 +326,30 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             if np.min(lengths)>1e-8:
                 # First fit uses the curvature-informed target arc clock;
                 # subsequent fits rebuild it from the actual candidate TCP.
-                clock=np.r_[0.,np.cumsum(desired if curvature and trial==0 else lengths)]
+                if adaptive:
+                    from Painting_Timing import exterior_proposal_clock
+                    try:clock=exterior_proposal_clock(x.reshape(n,7),p_ref,v,a,adaptive_window,adaptive_cap,stop)
+                    except PlanRejected as exc:
+                        log(str(exc));return
+                    bc=((1,np.zeros(n)),(1,np.zeros(n)))
+                else:
+                    clock=np.r_[0.,np.cumsum(desired if curvature and trial==0 else lengths)]
+                    bc='natural'
                 lengths=np.diff(clock)
                 middle=np.flatnonzero((frac>0.)&(frac<1.))
                 eidx=edges[middle];f=frac[middle]
-                basis=CubicSpline(clock,np.eye(n),axis=0,bc_type='natural')(
+                basis=CubicSpline(clock,np.eye(n),axis=0,bc_type=bc)(
                     clock[eidx]+f*lengths[eidx])
                 # Dropping tiny remote basis entries affects only the fit
                 # heuristic; no approximation reaches hard validation.
                 basis[np.abs(basis)<1e-7]=0.
                 cubic=(csr_matrix(basis),eidx)
-                if curvature:
-                    spline_basis=CubicSpline(clock,np.eye(n),axis=0,bc_type='natural')
+                if curvature or adaptive:
+                    spline_basis=CubicSpline(clock,np.eye(n),axis=0,bc_type=bc)
                     # Penalize actual natural-spline curvature at knots and
                     # midpoints, rather than just a finite difference proxy.
                     sample=np.sort(np.r_[clock,(clock[1:]+clock[:-1])*.5])
-                    acc_basis=spline_basis(sample,2)*speed**2
+                    acc_basis=spline_basis(sample,2)*(1. if adaptive else speed**2)
                     acc_basis[np.abs(acc_basis)<1e-7]=0.
                     spline_acc=kron(csr_matrix(acc_basis),eye(7),format='csr')
         def check():
@@ -350,7 +359,10 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             check()
             if 'x' in cache and np.array_equal(flat,cache['x']):return cache['r'],cache['jac']
             q=flat.reshape(n,7)
-            p,r,jp,ja=optimizer_fk_batch(model,B@q,backend,check)
+            p,r,jp,ja=optimizer_fk_batch(model,B@q,backend,check,**({"full_orientation":True} if adaptive else {}))
+            if adaptive:
+                full_ja=ja.reshape(m,3,3,7)
+                ja=full_ja[:,:,2,:]
             axis=r[:,:,2]
             # Exact surface aim objective, including between-node samples.
             error=p+d[:,None]*axis-h
@@ -358,7 +370,8 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             # On cubic refinement retain a stronger source-knot objective:
             # a smaller mid-edge residual cannot trade away a source hit.
             point_gain=np.full(m,aim_gain)
-            if trial:point_gain[source_idx]*=6.
+            if adaptive:point_gain[source_idx]*=12.
+            elif trial:point_gain[source_idx]*=6.
             aim=error*point_gain[:,None]
             j_aim=(jp+d[:,None,None]*ja)*point_gain[:,None,None]
             tilt=orig_axis[:,None,:]@axis[:,:,None]
@@ -368,14 +381,24 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             geom=np.column_stack((aim,cone)).ravel()
             geom_j=block_diag(list(np.concatenate((j_aim,j_cone[:,None,:]),axis=1)),format='csr')@T
             p0,jp0=p[source_idx],jp[source_idx]
-            vv,aa,Jv,Ja=chord_dynamics(q,p0,jp0,speed)
+            if adaptive and cubic is not None:
+                dt=np.diff(clock)
+                i=np.arange(n-1)
+                D=csr_matrix((np.r_[-1./dt,1./dt],(np.tile(i,2),np.r_[i,i+1])),shape=(n-1,n))
+                half=.5*(dt[:-1]+dt[1:])
+                i=np.arange(n-2)
+                E=csr_matrix((np.r_[-1./half,1./half],(np.tile(i,2),np.r_[i,i+1])),shape=(n-2,n-1))
+                vv=D@q;aa=E@vv
+                Jv=kron(D,eye(7),format='csr');Ja=kron(E@D,eye(7),format='csr')
+            else:
+                vv,aa,Jv,Ja=chord_dynamics(q,p0,jp0,speed)
             # Retain a smooth low-demand branch with headroom for the exact
             # spline and ramps. Saturation is never permitted by the validator.
             vn=vv/v; an=aa/a
             # Feasibility restoration: unlike the original headroom-biased
             # objective, only penalize approaching the true limit heavily.
             # The independent exact polynomial checks are not relaxed.
-            threshold=.70 if task_space else .35
+            threshold=.70 if task_space or adaptive else .35
             def penalty(z,soft,gain):
                 return soft*z+gain*np.sign(z)*np.maximum(np.abs(z)-threshold,0.)
             def grad(z,soft,gain,limit):
@@ -421,9 +444,16 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                     ac=(spline_acc@flat).reshape(-1,7)/a
                     rr=np.r_[rr,penalty(ac,.2,60.).ravel()]
                     jac=vstack((jac,spline_acc.multiply(grad(ac,.2,60.,a))),format='csr')
+            if adaptive and spline_acc is not None:
+                ac=(spline_acc@flat).reshape(-1,7)/a
+                rr=np.r_[rr,penalty(ac,.25,150.).ravel()]
+                jac=vstack((jac,spline_acc.multiply(grad(ac,.25,150.,a))),format='csr')
             if cubic is not None:
                 basis,idx=cubic
-                cp,cr,cjp,cja=optimizer_fk_batch(model,basis@q,backend,check)
+                cp,cr,cjp,cja=optimizer_fk_batch(model,basis@q,backend,check,**({"full_orientation":True} if adaptive else {}))
+                if adaptive:
+                    full_cja=cja.reshape(len(idx),3,3,7)
+                    cja=full_cja[:,:,2,:]
                 caxis=cr[:,:,2]
                 p_a,p_b=p0[idx],p0[idx+1]
                 chord=p_b-p_a; delta=cp-p_a
@@ -452,9 +482,35 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                    +block_diag(list(cb_j),format='csr')@kron(Lb,eye(7),format='csr'))
                 # Only this is a soft shaping target, not an acceptance
                 # tolerance. The existing 0.1 mm surface gate stays exact.
-                cgain=aim_gain*(1.5 if curvature else .7)
+                cgain=aim_gain*(2.5 if adaptive else 1.5 if curvature else .7)
                 rr=np.r_[rr,(er*cgain).ravel()]
                 jac=vstack((jac,cj*cgain),format='csr')
+                if adaptive:
+                    # Fit the full selected orientation corridor, not merely
+                    # the spray-axis aim at each cubic witness. This preserves
+                    # the existing 0.5-degree full-frame gate. Endpoint
+                    # sensitivity uses a local linearization; only independent
+                    # full-frame Slerp certification may accept the proposal.
+                    r0=r[source_idx]
+                    ra,rb=r0[idx],r0[idx+1]
+                    rv=Rotation.from_matrix(np.swapaxes(ra,1,2)@rb).as_rotvec()
+                    expected=ra@Rotation.from_rotvec(alpha[:,None]*rv).as_matrix()
+                    er_rot=(cr-expected).reshape(count,9)
+                    cross=np.zeros((count,3,3))
+                    cross[:,0,1]=-rv[:,2];cross[:,0,2]=rv[:,1]
+                    cross[:,1,0]=rv[:,2];cross[:,1,2]=-rv[:,0]
+                    cross[:,2,0]=-rv[:,1];cross[:,2,1]=rv[:,0]
+                    d_alpha=-(expected@cross).reshape(count,9)
+                    full0=full_ja[source_idx].reshape(n,9,7)
+                    rc=full_cja.reshape(count,9,7)+d_alpha[:,:,None]*np.einsum('ni,nij->nj',dc,cjp)[:,None,:]
+                    ra_j=-(1.-alpha)[:,None,None]*full0[idx]+d_alpha[:,:,None]*np.einsum('ni,nij->nj',da,jp0[idx])[:,None,:]
+                    rb_j=-alpha[:,None,None]*full0[idx+1]+d_alpha[:,:,None]*np.einsum('ni,nij->nj',db,jp0[idx+1])[:,None,:]
+                    rj=(block_diag(list(rc),format='csr')@kron(basis,eye(7),format='csr')
+                        +block_diag(list(ra_j),format='csr')@kron(La,eye(7),format='csr')
+                        +block_diag(list(rb_j),format='csr')@kron(Lb,eye(7),format='csr'))
+                    rg=250.*weight
+                    rr=np.r_[rr,(er_rot*rg).ravel()]
+                    jac=vstack((jac,rj*rg),format='csr')
             cache.update(x=flat.copy(),r=rr,jac=jac)
             return rr,jac
         try:
@@ -482,4 +538,6 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
         seen.append(q.copy())
         log(f"Sparse surface trial {trial+1}: {n}/{n} source constraints met at requested "
             f"{speed*1000:.3f} mm/s; pending exact geometry and dynamic validation")
+        if adaptive and clock_out is not None and cubic is not None:
+            clock_out["clock"]=clock.copy()
         yield q,np.asarray(corrected),dist.copy()

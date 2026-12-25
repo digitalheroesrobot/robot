@@ -248,6 +248,12 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 if atx_bounds is not None:
                     low,high=atx_bounds
                     group_kwargs.update(fixed_x_min_paint_speed_mm_s=low,fixed_x_paint_speed_mm_s=high)
+                    if confirmed_only and np.isclose(low,high,atol=1e-9,rtol=0) and all(
+                            r.get("_atx_curvature_surface") is True and r.get("_atx_calculated_speed") is True
+                            and r.get("surface_point_source")=="PICKED_SURFACE"
+                            and not r.get("_hole_route") and r.get("_atx_side_source_group") is None
+                            for r in rows):
+                        group_kwargs["exterior_adaptive_cap_mm_s"]=min(350.,float(kwargs.get("fixed_x_paint_speed_mm_s") or 350.))
                     if np.isclose(low,high,atol=1e-9,rtol=0):
                         if all("_atx_window_s" in r for r in rows):
                             first=rows[0]; window=float(first["_atx_window_s"])
@@ -410,6 +416,8 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                         plan["atx_certified_speed_mm_s"]=certified_speed
                         if any((s.get("timing") or {}).get("profile")=="SIDE_ADAPTIVE_WINDOW_C2" for s in plan["sections"]):
                             log(f"[AT2] Certified adaptive side profile; nominal ATX average {certified_speed:.3f} mm/s; selected X unchanged.")
+                        elif any((s.get("timing") or {}).get("profile")=="EXTERIOR_ADAPTIVE_WINDOW_C2" for s in plan["sections"]):
+                            log(f"[AT2] Certified adaptive exterior profile; nominal ATX average {certified_speed:.3f} mm/s; selected X and duration unchanged.")
                         else:
                             log(f"[AT2] Certified ATX cruise {certified_speed:.3f} mm/s (preferred {high:.3f}); selected X unchanged.")
                     except (ValueError,TypeError,KeyError) as exc:

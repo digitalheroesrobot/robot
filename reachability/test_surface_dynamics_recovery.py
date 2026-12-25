@@ -116,6 +116,67 @@ class SurfaceDynamicsTests(unittest.TestCase):
         self.assertTrue(np.all(axis[:,2]>=np.cos(np.radians(45.))))
         self.assertGreater(np.linalg.norm(p-pts),1e-5)
 
+    def test_exterior_adaptive_window_retains_source_and_limits(self):
+        from Painting_Timing import retime_exterior_window,EXTERIOR_ADAPTIVE_PROFILE,paint_timing_summary
+        targets,poses,constraints,q=source(31)
+        model=Model();v=np.full(7,5.);a=np.full(7,10.);speed=.0936
+        q[15,6]=.12
+        window=.468/speed
+        node=NS(args=NS(fixed_x_max_tilt_deg=45.,orientation_limit_deg=180.),check_stop=lambda:None)
+        def geometry(plan):
+            validate_paint_geometry(plan,model,poses,list(validation_samples(plan)),
+                sample_validator=surface_sample_validator(node,targets,constraints,model,np.full(len(q),.05)))
+        with self.assertRaises(PlanRejected):
+            retime_paint(q,model,v,a,paint_speed=speed,geometry_check=geometry,actual_tcp_arc=True)
+        plan=retime_exterior_window(q,model,v,a,paint_speed=speed,window=window,
+                                   geometry_check=geometry,maximum_speed=.35)
+        self.assertEqual(plan["speed_profile"],EXTERIOR_ADAPTIVE_PROFILE)
+        self.assertAlmostEqual(plan["duration"],window)
+        np.testing.assert_allclose(plan["spline"](plan["side_source_times_s"]),q,atol=1e-9)
+        self.assertGreater(plan["max_cruise_speed"],speed)
+        self.assertLessEqual(plan["max_cruise_speed"],.35+1e-8)
+        self.assertAlmostEqual(paint_timing_summary(plan)["target_mm_s"],93.6)
+        validate_bounds(plan["spline"],model.lower,model.upper,v,a,subdivide_derivatives=True)
+        with self.assertRaises(PlanRejected):
+            retime_exterior_window(q,model,v,a,paint_speed=speed,window=.1,
+                                   geometry_check=geometry,maximum_speed=.35)
+
+    def test_adaptive_joint_optimizer_produces_clock_and_all_source_witnesses(self):
+        from Painting_Timing import retime_exterior_window
+        targets,poses,constraints,q=source(12)
+        q[:,6]=.04*(-1.)**np.arange(len(q))
+        model=Model();v=np.full(7,5.);a=np.full(7,10.)
+        clock={}
+        candidate=next(surface_dynamics_candidates(model,targets,poses,q,constraints,v,a,.0936,
+            45.,180.,budget=8.,adaptive_window=5.,adaptive_cap=.35,clock_out=clock))
+        self.assertAlmostEqual(clock["clock"][-1],5.)
+        self.assertEqual(len(clock["clock"]),len(q))
+        self.assertEqual(len(candidate[0]),len(q))
+        np.testing.assert_allclose(candidate[1][:,:3],poses[:,:3],atol=1e-4)
+        def geometry(plan):
+            validate_paint_geometry(plan,model,candidate[1],list(validation_samples(plan)))
+        plan=retime_exterior_window(candidate[0],model,v,a,paint_speed=.0936,window=5.,
+            geometry_check=geometry,preferred_clock=clock["clock"])
+        self.assertAlmostEqual(plan["duration"],5.)
+
+    def test_exterior_adaptive_opt_in_requires_complete_explicit_window(self):
+        from Fixed_X_Dynamics import _exterior_adaptive_window
+        targets,_,constraints,_=source(6);rows=list(constraints)
+        node=NS(alternative_constraints=constraints,fixed_x_curvature_rows=set(rows),
+                fixed_x_exterior_windows={r:(5.,.35) for r in rows})
+        for prefix in ("openarmx","openarmx_robot2","openarmx_robot3"):
+            model=Model();model.names=[f"{prefix}_left_joint{i}" for i in range(1,8)]
+            self.assertEqual(_exterior_adaptive_window(model,node,rows,.0936),(5.,.35))
+            self.assertIsNone(_exterior_adaptive_window(model,node,rows[:-1],.0936))
+            node.fixed_x_hole_rows={rows[0]}
+            self.assertIsNone(_exterior_adaptive_window(model,node,rows,.0936))
+            node.fixed_x_hole_rows=set()
+            node.fixed_x_side_windows={rows[0]:5.}
+            self.assertIsNone(_exterior_adaptive_window(model,node,rows,.0936))
+            node.fixed_x_side_windows={}
+        node.fixed_x_exterior_windows[rows[0]]=(4.,.35)
+        self.assertIsNone(_exterior_adaptive_window(model,node,rows,.0936))
+
     def test_task_space_guide_preserves_every_hit_and_standoff(self):
         pts=np.c_[np.r_[np.arange(12),np.full(12,11.)],
                   np.r_[np.zeros(12),np.arange(1,13)],np.zeros(24)]*.005

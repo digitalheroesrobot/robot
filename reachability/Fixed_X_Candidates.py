@@ -67,6 +67,10 @@ def cache_key(node,targets):
         # Preserve the legacy cache identity for all untagged routes.
         if all(t.row_index in getattr(node,"fixed_x_curvature_rows",set()) for t in targets):
             identity["surface_policy"]="CURVATURE_SURFACE_V1"
+            windows=getattr(node,"fixed_x_exterior_windows",{})
+            if all(t.row_index in windows for t in targets):
+                identity["surface_policy"]="EXTERIOR_ADAPTIVE_WINDOW_V1"
+                identity["exterior_window"]=[windows[t.row_index] for t in targets]
         return hashlib.sha256(json.dumps(identity,sort_keys=True,allow_nan=False).encode()).hexdigest()
     except (AttributeError,ValueError,TypeError,KeyError):
         return None

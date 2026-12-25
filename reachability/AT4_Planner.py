@@ -16,7 +16,7 @@ from scipy.spatial.transform import Rotation, Slerp
 
 from AT4_Progress import NullProgress
 from Painting_Timing import (PlanRejected,
-    validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path, bore_surface_distance, surface_path_points, SIDE_ADAPTIVE_PROFILE, SIDE_MAX_SPEED_M_S)
+    validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path, bore_surface_distance, surface_path_points, SIDE_ADAPTIVE_PROFILE, SIDE_MAX_SPEED_M_S, EXTERIOR_ADAPTIVE_PROFILE)
 from Fixed_X_Dynamics import surface_sample_validator, hole_sample_validator
 from Painting_Dynamics import hole_corner_allowance
 from Waypoint_Alternatives import SurfaceConstraint, AIM_TOL_M, axial_roll_deg
@@ -460,6 +460,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
     # User-approved freedom of roll about the nozzle axis, exclusively for
     # the moving-side profile. TCP position and original spray direction,
     # surface witnesses, joint dynamics and live collisions remain mandatory.
+    exterior_adaptive=ref.get("speed_profile")==EXTERIOR_ADAPTIVE_PROFILE
     side_roll_free=bool(ref.get("_at4_moving_side") and
         ref.get("speed_profile")==SIDE_ADAPTIVE_PROFILE and
         getattr(check,"at4_allow_axial_roll",False))
@@ -482,7 +483,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 sample_validator=source_validator,maximum_speed=ref.get("maximum_speed"),
                 surface_distance_m=ref.get("paint_surface_distance_m"),
                 source_times=source_times,axial_roll_free=side_roll_free)
-        if ref.get("_at4_moving_side"):
+        if ref.get("_at4_moving_side") or exterior_adaptive:
             for key in ("side_source_times_s","min_cruise_speed","max_cruise_speed"):
                 plan[key]=relative[key]
         if candidate_validator is not None:
@@ -514,7 +515,8 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             log(f"[AT4 CONSTRAINED] smooth within-window source clock redistribution {warp:+.1%}; start/end unchanged")
         for spline in constrained_spline_candidates(fit_times,fit_targets,seed,model,limits,velocity,
                 offset,ref["cruise_speed"],stop,log,deadline,
-                source_times=source_times,surface=getattr(check,"at4_surface_fit",None)):
+                source_times=source_times,surface=getattr(check,"at4_surface_fit",None),
+                **({"adaptive_speed_cap":ref["side_max_speed"]} if exterior_adaptive else {})):
             try:
                 return certify(spline,source_times)
             except PlanRejected as exc:
@@ -525,7 +527,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         # Solve the five spray-relevant constraints continuously, then fit
         # the entire stroke with bounded C2 coefficients. Only nozzle roll
         # is free; the original XYZ, axis, standoff, timing and speed remain.
-        if (ik is not full_pose_ik or not getattr(check,"at4_allow_axial_roll",False)
+        if (exterior_adaptive or ik is not full_pose_ik or not getattr(check,"at4_allow_axial_roll",False)
                 or not hasattr(model,"solve") or len(ts)>1500):
             return None
         source_times=ref.get("_at4_ordered_source_times")
@@ -681,7 +683,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 previous=_continuation_ik(model,p,r,joint,seed,
                                           previous,stop,ik,log,step_budget=budget)
                 q[i]=previous; old=joint
-            if ref.get("speed_profile")==SIDE_ADAPTIVE_PROFILE:
+            if ref.get("speed_profile") in (SIDE_ADAPTIVE_PROFILE,EXTERIOR_ADAPTIVE_PROFILE):
                 # The already validated stationary guide has continuous
                 # derivatives. Fit only the conveyor compensation correction.
                 correction=CubicSpline(ts,q-stationary,axis=0,bc_type="natural")
@@ -758,7 +760,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     except PlanRejected as rejected:
                         errors.append(str(rejected))
             if not reverse: log(f"[AT4 IK] Forward continuation rejected: {exc}; trying reverse")
-    if ref.get("_at4_pose_proposal") and (ref.get("speed_profile")!=SIDE_ADAPTIVE_PROFILE or ref.get("_at4_moving_side")):
+    if ref.get("_at4_pose_proposal") and (ref.get("speed_profile") not in (SIDE_ADAPTIVE_PROFILE,EXTERIOR_ADAPTIVE_PROFILE) or ref.get("_at4_moving_side")):
         # Try both small timing shifts, not a different start/end X, cruise
         # target, or duration. All exact source witnesses are still checked.
         for warp in (-.03,.03):
@@ -841,7 +843,7 @@ def atx_timing(source, x, settings):
     return dict(speed=speed/1000.,end_x=end,window=window,nominal=nominal)
 
 
-def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.005, surface_distance_m=None, *, side_clock=None, side_max_speed=None, side_guide=None):
+def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.005, surface_distance_m=None, *, side_clock=None, side_max_speed=None, side_guide=None, adaptive_profile=SIDE_ADAPTIVE_PROFILE):
     """Uncertified task-space proposal: exact selected AT2 poses with joint warm starts.
 
     The stationary path need not meet the new time law: only the fully
@@ -863,6 +865,8 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
     u=np.r_[0.,np.cumsum(ds)]
     u/=u[-1]  # same accumulator at both endpoints; Slerp requires exact [0,1]
     if side_clock is not None:
+        if adaptive_profile not in (SIDE_ADAPTIVE_PROFILE,EXTERIOR_ADAPTIVE_PROFILE):
+            raise PlanRejected("Unknown adaptive timing profile")
         clock=np.asarray(side_clock,float)
         if (surface_distance_m is not None or clock.shape!=(len(poses),) or not np.isfinite(clock).all()
                 or not np.all(np.diff(clock)>0) or abs(clock[0])>1e-9 or abs(clock[-1]-duration)>1e-8
@@ -891,7 +895,7 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
         for row in seed:
             stop();fk.append(model.fk(row)[:2])
         return dict(times=ts,positions=seed,spline=spline,duration=duration,paint=True,
-            cruise_speed=speed,ramp=0.,speed_profile=SIDE_ADAPTIVE_PROFILE,side_max_speed=side_max_speed,
+            cruise_speed=speed,ramp=0.,speed_profile=adaptive_profile,side_max_speed=side_max_speed,
             _at4_reference_fk=fk,_at4_pose_proposal=True,_at4_ordered_source_times=clock)
     else:
         divisions=[max(1,math.ceil(d/spacing)) for d in ds]
@@ -1136,7 +1140,24 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             reserved_duration=duration
             side_timing=section.get("timing") or {}
             side_adaptive=side_timing.get("profile")==SIDE_ADAPTIVE_PROFILE
+            exterior_adaptive=side_timing.get("profile")==EXTERIOR_ADAPTIVE_PROFILE
             side_clock=None;side_cap=None
+            if exterior_adaptive:
+                if (len(sections)!=1 or corridor is not None or baseline_first or section.get("internal_bore",False)
+                        or not all(r.get("_atx_curvature_surface") is True and r.get("_atx_calculated_speed") is True
+                            and r.get("surface_point_source")=="PICKED_SURFACE" and not r.get("_hole_route")
+                            and r.get("_atx_side_source_group") is None for r in source)):
+                    raise PlanRejected("Adaptive exterior requires one explicitly tagged calculated exterior stroke")
+                try:
+                    side_clock=np.asarray(side_timing["side_source_times_s"],float)
+                    side_cap=float(side_timing["side_speed_limit_mm_s"])/1000.
+                    if (not np.isfinite(side_cap) or not timing["speed"]<=side_cap<=min(.350,settings["paint_speed"])+1e-9
+                            or not math.isclose(float(side_timing["duration_s"]),duration,abs_tol=1e-8,rel_tol=0)
+                            or not math.isclose(float(side_timing["target_mm_s"]),target,abs_tol=1e-7,rel_tol=0)):
+                        raise ValueError("Adaptive exterior clock, target or configured speed cap changed")
+                except (KeyError,TypeError,ValueError) as exc:
+                    raise PlanRejected(f"Invalid adaptive AT2 exterior clock: {exc}") from exc
+                log(f"[AT4 EXTERIOR TIMING] Group {g['group_id']}: adaptive source clock, {duration:.6f}s, unchanged X window; cap {side_cap*1000:.1f} mm/s")
             if side_adaptive:
                 if (corridor is None or section.get("internal_bore",False) or any(
                         r.get("_hole_route") or r.get("surface_point_source") in ("INTERNAL_BORE_SURFACE","HOLE_INSERTION_PLANE")
@@ -1171,7 +1192,8 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             try:
                 ref=moving_pose_reference(section["segments"][-1]["positions"],poses,model,
                     duration,timing["speed"],stop,surface_distance_m=bore_surface_distance(section),
-                    side_clock=side_clock,side_max_speed=side_cap,side_guide=side_timing if side_adaptive else None)
+                    side_clock=side_clock,side_max_speed=side_cap,side_guide=side_timing if side_adaptive or exterior_adaptive else None,
+                    **({"adaptive_profile":EXTERIOR_ADAPTIVE_PROFILE} if exterior_adaptive else {}))
             except PlanRejected as exc:
                 raise PlanRejected(f"Group {g['group_id']} stroke {section['section']}: {exc}") from exc
             if getattr(check,"at4_manual_hole",False):
@@ -1184,7 +1206,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             if duration<reserved_duration:
                 prepared[-1]["reserved_end_x"]=x+settings["conveyor"]*reserved_duration
         log(f"[AT4] Group {g['group_id']}: fixed X={x:.6f}m, {target:.3f} mm/s, "
-            f"{duration:.3f}s painting; {'adaptive side clock' if side_adaptive else 'conveyor compensation only'}")
+            f"{duration:.3f}s painting; {'adaptive side clock' if side_adaptive else 'adaptive exterior clock' if exterior_adaptive else 'conveyor compensation only'}")
     return prepared
 
 

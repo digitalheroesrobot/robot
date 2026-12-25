@@ -313,7 +313,7 @@ def paint_timing_summary(plan):
                 duration_s=float(plan["duration"]))
     if "cruise_reference_knots" in plan:
         summary["cruise_reference_knots"]=plan["cruise_reference_knots"]
-    if plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE:
+    if plan.get("speed_profile") in (SIDE_ADAPTIVE_PROFILE,EXTERIOR_ADAPTIVE_PROFILE):
         summary["side_source_times_s"]=list(plan["side_source_times_s"])
         summary["side_speed_limit_mm_s"]=float(plan["side_max_speed"])*1000.
         # Store the exact validated C2 guide, not just an average speed or
@@ -530,6 +530,7 @@ def retime_actual_tcp_arc(points,model,velocity,acceleration,*,paint_speed,jerk=
 
 SIDE_ADAPTIVE_PROFILE = "SIDE_ADAPTIVE_WINDOW_C2"
 SIDE_MAX_SPEED_M_S = .350
+EXTERIOR_ADAPTIVE_PROFILE = "EXTERIOR_ADAPTIVE_WINDOW_C2"
 
 
 def retime_side_window(points, model, velocity, acceleration, *, paint_speed, window,
@@ -606,6 +607,150 @@ def retime_side_window(points, model, velocity, acceleration, *, paint_speed, wi
             dt=.2*dt+.8*revised
         errors.append(f"peak local dynamic/speed ratio {float(np.max(ratios)):.3f}")
     raise PlanRejected(f"Side adaptive timing not certified in {window:.3f}s: "+"; ".join(dict.fromkeys(errors)))
+
+
+def exterior_proposal_clock(q,xyz,v,a,window,cap,stop=lambda:None):
+    """Allocate source time by local joint curvature; proposal, not validation."""
+    length=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    delta=np.abs(np.diff(q,axis=0))
+    floor=np.maximum.reduce((length/cap,np.max(delta/v,axis=1),np.full(len(length),.0001)))
+    if not np.isfinite(floor).all() or floor.sum()>=window:
+        raise PlanRejected("Exterior clock has insufficient available time")
+    def distribute(w):
+        w=np.maximum(w,1e-12)
+        return floor+(window-floor.sum())*w/w.sum()
+    dt=distribute(length)
+    best=None
+    for _ in range(25):
+        stop()
+        t=np.r_[0.,np.cumsum(dt)];t[-1]=window
+        c=CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(7)),(1,np.zeros(7))))
+        probe=t[:-1,None]+np.diff(t)[:,None]*np.array([0.,.5,1.])
+        ratios=np.maximum(np.max(np.abs(c(probe,1))/v,axis=(1,2)),
+                          np.sqrt(np.max(np.abs(c(probe,2))/a,axis=(1,2))))
+        ratios=np.maximum(ratios,length/dt/cap)
+        score=float(np.max(ratios))
+        if best is None or score<best[0]:best=score,t.copy()
+        if score<=.90:break
+        demand=np.maximum(ratios,.2)
+        demand=np.maximum(demand,np.r_[demand[0],demand[:-1]]*.8)
+        demand=np.maximum(demand,np.r_[demand[1:],demand[-1]]*.8)
+        dt=.2*dt+.8*distribute(np.maximum(dt-floor,1e-7)*np.clip(demand,.35,4.)**.8)
+    return best[1]
+
+
+def retime_exterior_window(points, model, velocity, acceleration, *, paint_speed, window,
+                           jerk=None, geometry_check, maximum_speed=SIDE_MAX_SPEED_M_S,
+                           stop=lambda:None, preferred_clock=None):
+    """Adaptive exterior-only time law, with full pose/geometry and exact limits.
+
+    Unlike fixed-cruise timing, the clock redistributes time between original
+    joints while preserving the exact total ATX painting slot. Neither the
+    source poses nor the controller limits are modified.
+    """
+    q=clean_positions(points)
+    v,a=np.asarray(velocity,float),np.asarray(acceleration,float)
+    j=None if jerk is None else np.asarray(jerk,float)
+    if (not 2<=len(q)<=2048 or not callable(geometry_check)
+            or not np.isfinite([paint_speed,window,maximum_speed]).all()
+            or not 0<paint_speed<=maximum_speed<=SIDE_MAX_SPEED_M_S or window<=0
+            or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
+            or (j is not None and (j.shape!=(7,) or np.isnan(j).any() or np.any(j<=0)))
+            or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9)):
+        raise PlanRejected("Invalid exterior adaptive window or joint path")
+    xyz=np.asarray([model.fk(x)[0] for x in q])
+    lengths=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    delta=np.abs(np.diff(q,axis=0))
+    if not np.isfinite(lengths).all() or lengths.sum()<=1e-8:
+        raise PlanRejected("Degenerate exterior TCP path")
+    floor=np.maximum.reduce((lengths/maximum_speed,np.max(delta/v,axis=1),np.full(len(lengths),.0001)))
+    if floor.sum()>=window:
+        raise PlanRejected(f"Exterior adaptive necessary time {floor.sum():.3f}s exceeds {window:.3f}s window")
+    def distribute(weights):
+        weights=np.maximum(weights,1e-12)
+        return floor+(window-float(floor.sum()))*weights/weights.sum()
+    def certify(curve,t):
+        validate_bounds(curve,model.lower,model.upper,v,a,j,subdivide_derivatives=True)
+        plan=dict(times=t,positions=q,velocities=curve(t,1),accelerations=curve(t,2),
+            spline=curve,duration=window,ramp=0.,paint=True,cruise_speed=paint_speed,
+            target_speed=paint_speed,side_max_speed=maximum_speed,
+            path_mode="EXTERIOR_EXACT_KNOT_C2",speed_profile=EXTERIOR_ADAPTIVE_PROFILE)
+        geometry_check(plan)
+        if "side_source_times_s" not in plan:
+            raise PlanRejected("Exterior adaptive geometry must certify ordered source times")
+        return plan
+    errors=[]
+    weights_list=[lengths,np.maximum(lengths,paint_speed*np.max(delta/v,axis=1)),
+                  np.sqrt(np.maximum(lengths,1e-8))]
+    # A curvature-biased alternative gives additional time to sharp turns.
+    edge=np.diff(xyz,axis=0)
+    if len(edge)>1:
+        tang=edge/np.maximum(lengths[:,None],1e-12)
+        turns=np.sqrt(np.maximum(0.,(1.-np.sum(tang[:-1]*tang[1:],axis=1))*.5))
+        demand=np.maximum(np.r_[0.,turns],np.r_[turns,0.])
+        weights_list.append(lengths*(1.+3.*demand))
+    starts=[np.diff(exterior_proposal_clock(q,xyz,v,a,window,maximum_speed,stop))]+[distribute(w) for w in weights_list]
+    if preferred_clock is not None:
+        clock=np.asarray(preferred_clock,float)
+        if (clock.shape== (len(q),) and np.isfinite(clock).all() and abs(clock[0])<1e-9
+                and abs(clock[-1]-window)<1e-8 and np.all(np.diff(clock)>0)):
+            starts.insert(0,np.diff(clock))
+    for start in starts:
+        dt=start.copy()
+        for iteration in range(32):
+            stop()
+            t=np.r_[0.,np.cumsum(dt)];t[-1]=window
+            curve=BPoly.from_power_basis(CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(7)),(1,np.zeros(7)))))
+            # Use actual extrema of polynomial derivatives for clock guidance.
+            # The final Bernstein subdivision remains the hard certificate.
+            probe=t[:-1,None]+np.diff(t)[:,None]*np.array([0.,.25,.5,.75,1.])
+            ratios=np.maximum(np.max(np.abs(curve(probe,1))/v,axis=(1,2)),
+                              np.sqrt(np.max(np.abs(curve(probe,2))/a,axis=(1,2))))
+            if j is not None:
+                ratios=np.maximum(ratios,np.cbrt(np.max(np.abs(curve(probe,3))/j,axis=(1,2))))
+            if np.max(ratios)<=1.05:
+                speed_ratios=np.array([max(np.linalg.norm(model.fk(curve(x))[2]@curve(x,1))
+                                                 for x in row)/maximum_speed for row in probe])
+                ratios=np.maximum(ratios,speed_ratios)
+            if np.max(ratios)<=1.000001:
+                try:
+                    return certify(curve,t)
+                except PlanRejected as exc:
+                    errors.append(str(exc))
+                # Only repair joints whose cubic hull exceeds a position
+                # limit. Applying bounded interpolation to all seven joints
+                # needlessly creates acceleration peaks on smooth axes.
+                violations=_position_violations(curve.c,model.lower,model.upper)
+                if violations:
+                    changed=sorted({k for _,k in violations})
+                    bounded=_bounded_joint_path(t,q)
+                    vel=curve(t,1);acc=curve(t,2)
+                    vel[:,changed]=bounded(t,1)[:,changed]
+                    acc[:,changed]=0.
+                    vel[[0,-1]]=0.
+                    mixed=BPoly.from_derivatives(t,np.stack((q,vel,acc),axis=1))
+                    try:
+                        return certify(mixed,t)
+                    except PlanRejected as exc:
+                        errors.append(str(exc))
+                # Bounded C2 with zero endpoint velocity: a different
+                # candidate, never a clipped joint spline.
+                bounded=_bounded_joint_path(t,q)
+                deriv=bounded(t,1);deriv[[0,-1]]=0.
+                bounded=BPoly.from_derivatives(t,np.stack((q,deriv,np.zeros_like(q)),axis=1))
+                try:
+                    return certify(bounded,t)
+                except PlanRejected as exc:
+                    errors.append(str(exc))
+                break
+            demand=np.maximum(ratios,.12)
+            demand=np.maximum(demand,np.r_[demand[0],demand[:-1]]*.8)
+            demand=np.maximum(demand,np.r_[demand[1:],demand[-1]]*.8)
+            revised=distribute(np.maximum(dt-floor,1e-7)*np.clip(demand,.35,4.)**.8)
+            if np.max(np.abs(revised-dt))<1e-7:break
+            dt=.2*dt+.8*revised
+        errors.append(f"peak local dynamic/speed ratio {float(np.max(ratios)):.3f}")
+    raise PlanRejected(f"Exterior adaptive timing not certified in {window:.3f}s: "+"; ".join(dict.fromkeys(errors)))
 
 
 def retime_paint(points, model, velocity, acceleration, *, paint_speed, jerk=None, surface_distance_m=None,
@@ -1115,6 +1260,8 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     xyz=poses[:,:3]
     orientations=Rotation.from_quat(poses[:,3:])
     side_adaptive=plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE
+    exterior_adaptive=plan.get("speed_profile")==EXTERIOR_ADAPTIVE_PROFILE
+    window_adaptive=side_adaptive or exterior_adaptive
     # Explicitly scoped to conveyor-aware side-surface painting. A caller
     # cannot enable this policy on a circle, edge, hole or stationary plan.
     if axial_roll_free and (not side_adaptive or not plan.get("_at4_moving_side")):
@@ -1137,7 +1284,7 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
     # sampled witnesses so a nearest-match cannot consume a later, clustered
     # waypoint. This is an alternative correspondence, not a looser tolerance.
     explicit_source_clock=source_times is not None
-    if not explicit_source_clock and plan.get("speed_profile")==SIDE_ADAPTIVE_PROFILE and len(plan["times"])==len(xyz):
+    if not explicit_source_clock and window_adaptive and len(plan["times"])==len(xyz):
         source_times=plan["times"]
     if source_times is not None:
         requested=np.asarray(source_times,float)
@@ -1151,8 +1298,8 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
                 and np.allclose(actual[indices],requested,rtol=0,atol=1e-12)
                 and all(match(i,j) for i,j in enumerate(indices))):
             matched=indices.tolist()
-    if side_adaptive and explicit_source_clock and len(matched)==1:
-        raise PlanRejected("Missing exact adaptive side source-time witnesses")
+    if window_adaptive and explicit_source_clock and len(matched)==1:
+        raise PlanRejected("Missing exact adaptive side source-time witnesses" if side_adaptive else "Missing exact adaptive exterior source-time witnesses")
     if len(matched)==1:
         for i in range(1,len(xyz)-1):
             # First chronological local match, selecting the nearest within its
@@ -1175,7 +1322,7 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
             raise PlanRejected("Degenerate source segment")
         sl=Slerp([0.,1.],orientations[i:i+2])
         fractions=np.clip((points[a:b+1]-xyz[i])@edge/norm,0.,1.)
-        if side_adaptive:
+        if window_adaptive:
             position_error=float(np.max(np.linalg.norm(
                 points[a:b+1]-(xyz[i]+fractions[:,None]*edge),axis=1)))
             angle_error=float(np.max(orientation_error(sl(fractions),rotations[a:b+1])))
@@ -1193,17 +1340,17 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
             for j,alpha in enumerate(fractions,a):
                 sample_validator(i,float(alpha),samples[j][1],fk[j][0],fk[j][1])
     target=plan["cruise_speed"]
-    if side_adaptive:
+    if window_adaptive:
         cap=float(plan.get("side_max_speed",0.))
         if not 0<cap<=SIDE_MAX_SPEED_M_S or surface_distance_m is not None or maximum_speed is not None:
-            raise PlanRejected("Invalid adaptive side speed cap or metric")
+            raise PlanRejected("Invalid adaptive side speed cap or metric" if side_adaptive else "Invalid adaptive exterior speed cap or metric")
         actual=np.array([np.linalg.norm(jac@plan["spline"](t,1))
                          for (t,_),(_,_,jac,_) in zip(samples,fk)])
         if not np.isfinite(actual).all() or np.max(actual)>cap+1e-8:
-            raise PlanRejected(f"Adaptive side TCP speed exceeds {cap*1000:.1f} mm/s cap")
+            raise PlanRejected(f"Adaptive {'side' if side_adaptive else 'exterior'} TCP speed exceeds {cap*1000:.1f} mm/s cap")
         witnesses=np.asarray([samples[i][0] for i in matched],float)
         if np.any(np.diff(witnesses)<=0.) or not np.isclose(witnesses[-1],plan["duration"],atol=1e-9,rtol=0):
-            raise PlanRejected("Invalid adaptive side waypoint clock")
+            raise PlanRejected("Invalid adaptive side waypoint clock" if side_adaptive else "Invalid adaptive exterior waypoint clock")
         plan["side_source_times_s"]=witnesses.tolist()
         plan["min_cruise_speed"]=float(np.min(actual))
         plan["max_cruise_speed"]=float(np.max(actual))

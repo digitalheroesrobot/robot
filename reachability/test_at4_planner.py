@@ -106,6 +106,44 @@ class AT4Tests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"complete selected conveyor"):
             prepare([bad],self.model,self.limits,self.settings,lambda:None)
 
+    def test_exterior_adaptive_profile_preserves_clock_and_rejects_other_modes(self):
+        from Painting_Timing import (retime_exterior_window,validate_paint_geometry,validation_samples,
+                                    paint_timing_summary,EXTERIOR_ADAPTIVE_PROFILE)
+        from core.trajectory_4 import at4_source_records
+        g=self.atx_group(1,.72,30.)
+        job=g["validated_job"];section=job["plan"]["sections"][0]
+        q=section["segments"][0]["positions"]
+        q[10,6]=.05
+        for r in job["source_records"]:
+            r.update(_atx_curvature_surface=True,_atx_calculated_speed=True,surface_point_source="PICKED_SURFACE")
+        job["source_records"]=at4_source_records(job["source_records"])
+        def geometry(plan):
+            validate_paint_geometry(plan,self.model,section["poses"],list(validation_samples(plan)))
+        plan=retime_exterior_window(q,self.model,*self.limits[:2],paint_speed=.03,
+                                   window=5.,geometry_check=geometry,maximum_speed=.3)
+        section["timing"]=paint_timing_summary(plan)
+        item=prepare([g],self.model,self.limits,self.settings,lambda:None)[0]
+        self.assertEqual(item["ref"]["speed_profile"],EXTERIOR_ADAPTIVE_PROFILE)
+        self.assertAlmostEqual(item["ref"]["duration"],5.)
+        np.testing.assert_allclose(item["ref"]["_at4_ordered_source_times"],plan["side_source_times_s"])
+        phases,_=self.run_schedule([item])
+        paint=[p for _,p,i in phases if i][0]
+        self.assertEqual(paint["speed_profile"],EXTERIOR_ADAPTIVE_PROFILE)
+        self.assertAlmostEqual(paint["duration"],5.)
+        self.assertLessEqual(paint["max_cruise_speed"],.3+1e-8)
+        for field,value in (("_atx_curvature_surface",False),("_hole_route",True),
+                            ("surface_point_source","INTERNAL_BORE_SURFACE"),("_atx_side_source_group",1)):
+            bad=copy.deepcopy(g)
+            for r in bad["validated_job"]["source_records"]:r[field]=value
+            with self.assertRaises(PlanRejected):
+                prepare([bad],self.model,self.limits,self.settings,lambda:None)
+        bad=copy.deepcopy(g);bad["validated_job"]["plan"]["sections"][0]["timing"]["duration_s"]=4.
+        with self.assertRaisesRegex(PlanRejected,"exterior clock"):
+            prepare([bad],self.model,self.limits,self.settings,lambda:None)
+        bad=copy.deepcopy(g);bad["validated_job"]["plan"]["sections"][0]["timing"]["side_speed_limit_mm_s"]=351.
+        with self.assertRaisesRegex(PlanRejected,"exterior clock"):
+            prepare([bad],self.model,self.limits,self.settings,lambda:None)
+
     def test_at4_simulation_acceleration_25_preserves_live_limits(self):
         from unittest.mock import patch
         from AT4_Simulation import simulation_limits

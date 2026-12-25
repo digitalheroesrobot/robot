@@ -5672,14 +5672,17 @@ class MainWindow(QMainWindow):
                     low,high=job["plan"]["at2_speed_range_mm_s"]
                     adaptive_side=any((s.get("timing") or {}).get("profile")=="SIDE_ADAPTIVE_WINDOW_C2"
                                       for s in job["plan"]["sections"])
+                    adaptive_exterior=any((s.get("timing") or {}).get("profile")=="EXTERIOR_ADAPTIVE_WINDOW_C2"
+                                          for s in job["plan"]["sections"])
                     lines.append(f"  ATX nominal average: {high:.1f} mm/s (moving pose preflight)" if g.get("preflight_scope")=="MOVING_SIDE_POSE_PREFLIGHT"
                                  else f"  ATX nominal average: {high:.1f} mm/s (adaptive side timing)" if adaptive_side
+                                 else f"  ATX nominal average: {high:.1f} mm/s (adaptive exterior timing)" if adaptive_exterior
                                  else f"  AT2 permitted cruise: {low:.1f}–{high:.1f} mm/s")
                     for section in job["plan"]["sections"]:
                         timing=section.get("timing",{})
                         if timing.get("profile")=="MOVING_SIDE_POSE_PREFLIGHT":
                             lines.append(f"  All source poses checked at scheduled conveyor X; {timing['duration_s']:.3f}s. Continuous dynamics not yet certified.")
-                        elif timing.get("profile")=="SIDE_ADAPTIVE_WINDOW_C2":
+                        elif timing.get("profile") in ("SIDE_ADAPTIVE_WINDOW_C2","EXTERIOR_ADAPTIVE_WINDOW_C2"):
                             lines.append(f"  Section {section['section']}: certified adaptive TCP speed "
                                 f"{timing['min_cruise_mm_s']:.1f}–{timing['max_cruise_mm_s']:.1f} mm/s "
                                 f"(includes ramps); {timing['duration_s']:.3f}s; full continuous source route")
