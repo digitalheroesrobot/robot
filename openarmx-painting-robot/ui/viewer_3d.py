@@ -350,6 +350,7 @@ class ProductViewer(QWidget):
 
         # Currently selected Stage 2 surface patch.
         self.selected_patch_id = None
+        self._selected_surface_group = None
         self.hole_candidates = []
         self.hole_candidates = []
         self.hook_diameter_mm = 4.5
@@ -4846,6 +4847,7 @@ class ProductViewer(QWidget):
         self.trajectory_data = None
         self.face_surface_types = None
         self.selected_patch_id = None
+        self._selected_surface_group = None
 
         self.display_mode = "product"
         self._set_trajectory_controls_visible(False)
@@ -4908,6 +4910,7 @@ class ProductViewer(QWidget):
 
         # Reset transient selection when a new surface dataset is loaded.
         self.selected_patch_id = None
+        self._selected_surface_group = None
         self._last_surface_click = None
         self._surface_excluded_ids = set()
 
@@ -4943,7 +4946,8 @@ class ProductViewer(QWidget):
             return
         from core.painting_geometry import surface_picker_rgba
         colors=surface_picker_rgba(self._surface_selection_base_rgb,self.patch_labels,
-                                     self.selected_patch_id,self._surface_excluded_ids)
+                                     getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
+                                     self._surface_excluded_ids)
         # Modify the active mapper's cell colors, not the CAD actor, scene or
         # camera. The original triangle order remains the picking index.
         # Explicitly invalidate the direct RGBA scalar array and mapper so
@@ -4970,8 +4974,23 @@ class ProductViewer(QWidget):
             patch_id=int(patch_id)
             if not np.any(self.patch_labels==patch_id):
                 raise ValueError(f"Surface {patch_id} does not exist.")
-        changed=self.selected_patch_id!=patch_id
+        changed=self.selected_patch_id!=patch_id or getattr(self,"_selected_surface_group",None) is not None
         self.selected_patch_id=patch_id
+        self._selected_surface_group=None
+        self._last_surface_click=None
+        if changed:self._refresh_surface_picker_colors()
+
+    def set_selected_surface_group(self, patch_ids, primary):
+        """Focus all original CAD surfaces of a group, without changing their paint status."""
+        if self.display_mode!="patches" or self.patch_labels is None:
+            raise RuntimeError("Surfaces have not been loaded.")
+        ids=tuple(sorted(set(map(int,patch_ids))))
+        primary=int(primary)
+        if primary not in ids or not np.isin(ids,self.patch_labels).all():
+            raise ValueError("Group selection contains an unknown surface.")
+        changed=(getattr(self,"_selected_surface_group",None)!=ids or self.selected_patch_id!=primary)
+        self.selected_patch_id=primary
+        self._selected_surface_group=ids
         self._last_surface_click=None
         if changed:self._refresh_surface_picker_colors()
 
@@ -12502,12 +12521,20 @@ class ProductViewer(QWidget):
             if patch_id is None:
                 self._last_surface_click=None
                 return
-            repeated=(self._last_surface_click==patch_id and self.selected_patch_id==patch_id)
-            self.set_selected_patch(patch_id)
-            self._last_surface_click=patch_id
-            self.patch_selected.emit(patch_id)
+            now=time.monotonic()
+            previous=self._last_surface_click
+            interval=QApplication.styleHints().mouseDoubleClickInterval()/1000.0
+            repeated=(previous is not None and previous[0]==patch_id
+                      and self.selected_patch_id==patch_id and 0<=now-previous[1]<=interval
+                      and max(abs(a-b) for a,b in zip(previous[2],position))<=8)
             if repeated:
+                # A double click changes the transient selection, not Paint/No Paint.
+                self._last_surface_click=None
                 self.surface_reclicked.emit(patch_id)
+            else:
+                self.set_selected_patch(patch_id)
+                self._last_surface_click=(patch_id,now,position)
+                self.patch_selected.emit(patch_id)
         except Exception as exc:
             self._last_surface_click=None
             print(f"[SURFACE PICKING WARNING] {type(exc).__name__}: {exc}")
@@ -12561,6 +12588,7 @@ class ProductViewer(QWidget):
         self.trajectory_data = None
         self.face_surface_types = None
         self.selected_patch_id = None
+        self._selected_surface_group = None
 
         self.display_mode = "classification"
         self._set_trajectory_controls_visible(False)
@@ -12876,6 +12904,7 @@ class ProductViewer(QWidget):
                 )
             self.face_status_labels = status_labels.astype(np.uint8, copy=True)
         self.selected_patch_id = None
+        self._selected_surface_group = None
         self.trajectory_data = data
         self._correction_preview_appended = False
         self.trajectory_correction_apply_button.setEnabled(False)
@@ -14867,7 +14896,8 @@ class ProductViewer(QWidget):
                 base=palette[inverse.reshape(-1)%len(palette)]
             self._surface_selection_base_rgb=base
             polydata.cell_data["Surface Selection RGBA"]=surface_picker_rgba(
-                base,self.patch_labels,self.selected_patch_id,self._surface_excluded_ids)
+                base,self.patch_labels,getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
+                self._surface_excluded_ids)
             self._pose_actor=self.plotter.add_mesh(
                 polydata,scalars="Surface Selection RGBA",rgb=True,
                 preference="cell",show_scalar_bar=False,

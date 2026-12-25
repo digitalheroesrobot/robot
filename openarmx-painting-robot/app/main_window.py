@@ -233,6 +233,7 @@ class SurfaceReviewCheckBox(QCheckBox):
 class SurfaceSelectionRow(QFrame):
     """Focus a surface from anywhere in its row without consuming editor clicks."""
     surfaceFocused=Signal(int)
+    groupFocused=Signal(int)
 
     def __init__(self,surface_id,parent=None):
         super().__init__(parent)
@@ -244,6 +245,10 @@ class SurfaceSelectionRow(QFrame):
             widget.installEventFilter(self)
 
     def eventFilter(self,watched,event):
+        if (event.type()==QEvent.MouseButtonDblClick and event.button()==Qt.LeftButton
+                and (watched is self or isinstance(watched,(QLabel,QPushButton)))):
+            self.groupFocused.emit(self.surface_id)
+            return True
         if event.type()==QEvent.MouseButtonPress and event.button()==Qt.LeftButton:
             self.surfaceFocused.emit(self.surface_id)
         return False
@@ -2486,6 +2491,7 @@ class MainWindow(QMainWindow):
 
     def _clear_patch_rows(self):
         self._highlighted_patch_row_id=None
+        self._highlighted_patch_row_ids=set()
         self.patch_row_widgets.clear()
 
         while self.patch_rows_layout.count():
@@ -2631,6 +2637,7 @@ class MainWindow(QMainWindow):
             row = SurfaceSelectionRow(patch_id)
             row.setObjectName("PatchRow")
             row.surfaceFocused.connect(self._select_patch_in_viewer)
+            row.groupFocused.connect(self._on_viewer_surface_reclicked)
 
             outer=QVBoxLayout(row)
             outer.setContentsMargins(8,6,8,6)
@@ -2845,27 +2852,30 @@ class MainWindow(QMainWindow):
         if self.active_stage!=STAGE_SURFACE_IDENTIFICATION or not self.current_stage1_result:
             return
         focused=getattr(self,"_highlighted_patch_row_id",None)
+        group_focused=len(getattr(self,"_highlighted_patch_row_ids",()))>1
         self._build_patch_rows()
         catalogue=self._effective_geometry_groups()
         self.viewer.update_painting_catalogue(catalogue)
         if self.current_stage2_result is None:
             self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
-        if focused is not None:self._highlight_patch_row(focused,scroll=False)
+        if focused is not None:
+            if group_focused:self._on_viewer_surface_reclicked(focused)
+            else:self._highlight_patch_row(focused,scroll=False)
 
     def _highlight_patch_row(self, patch_id, scroll=True):
-        """Highlight and reveal the row matching a selected 3D Patch ID."""
-        patch_id = int(patch_id)
-        widgets = self.patch_row_widgets.get(patch_id)
-        if widgets is None:
-            return
+        """Highlight a single surface, clearing any previous group selection."""
+        self._highlight_patch_rows((int(patch_id),),int(patch_id),scroll)
 
-        previous=getattr(self,"_highlighted_patch_row_id",None)
-        # Avoid re-polishing row editors on duplicate press/click signals.
-        for current_id in ({previous,patch_id} if previous!=patch_id else ()):
+    def _highlight_patch_rows(self, patch_ids, primary=None, scroll=True):
+        """Synchronize all selected surface rows with the current viewer focus."""
+        selected_ids={int(pid) for pid in patch_ids if int(pid) in self.patch_row_widgets}
+        previous=getattr(self,"_highlighted_patch_row_ids",set())
+        # Re-polish only rows whose selection state actually changed.
+        for current_id in previous.symmetric_difference(selected_ids):
             row_widgets=self.patch_row_widgets.get(current_id)
             if row_widgets is None:
                 continue
-            selected = int(current_id) == patch_id
+            selected = current_id in selected_ids
             row = row_widgets["row"]
             row.setStyleSheet(
                 "QFrame#PatchRow {"
@@ -2882,12 +2892,13 @@ class MainWindow(QMainWindow):
                 else ""
             )
 
-        self._highlighted_patch_row_id=patch_id
-        if scroll:
+        self._highlighted_patch_row_ids=selected_ids
+        self._highlighted_patch_row_id=primary if primary in selected_ids else None
+        if scroll and primary in selected_ids:
             self._expand_patch_inspection_section()
             self.patch_inspection_panel.show()
             self.patch_scroll.ensureWidgetVisible(
-                widgets["row"],
+                self.patch_row_widgets[primary]["row"],
                 0,
                 24,
             )
@@ -2919,12 +2930,7 @@ class MainWindow(QMainWindow):
 
         self.selected_patch_id = None
 
-        # Remove only the previously focused row highlight.
-        widgets=self.patch_row_widgets.get(getattr(self,"_highlighted_patch_row_id",None))
-        if widgets:
-            widgets["row"].setStyleSheet("")
-            widgets["select_button"].setStyleSheet("")
-        self._highlighted_patch_row_id=None
+        self._highlight_patch_rows((),scroll=False)
 
         self.status_bar.showMessage(
             "FULL PRODUCT VIEW  |  ALL SURFACES VISIBLE"
@@ -2943,27 +2949,24 @@ class MainWindow(QMainWindow):
         )
 
     def _on_viewer_surface_reclicked(self,patch_id):
-        """Match the ATX picker's second-click inclusion gesture.
-
-        A focus click is never an approval. Unresolved/uninspected geometry
-        requires an explicit inspection decision, never a shortcut gesture.
-        """
+        """Double-click highlights the complete current Group ID in CAD and list."""
         if self._operation_running or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
             return
-        state=self.patch_inspection.get(patch_id)
-        widgets=self.patch_row_widgets.get(patch_id)
-        if not state or not widgets:
+        patch_id=int(patch_id)
+        if patch_id not in self.patch_inspection:
             return
-        record=next((r for r in self._effective_geometry_groups()["patches"]
-                     if r["patch_id"]==patch_id),None)
-        if (not state.get("inspected") or state.get("decision") not in (DECISION_PAINT,DECISION_NO_PAINT)
-                or record is None or record["type"] in ("review","invalid")
-                or record.get("recommended_method") is None):
-            self.status_bar.showMessage("Review this surface using its painting decision dropdown.")
+        records=self._effective_geometry_groups()["patches"]
+        record=next((r for r in records if r["patch_id"]==patch_id),None)
+        if record is None:
+            self._select_patch_in_viewer(patch_id)
             return
-        decision=DECISION_NO_PAINT if state["decision"]==DECISION_PAINT else DECISION_PAINT
-        combo=widgets["decision"]
-        combo.setCurrentIndex(combo.findData(decision))
+        group_id=record["group_id"]
+        members=tuple(sorted(r["patch_id"] for r in records
+                             if r["group_id"]==group_id and r["patch_id"] in self.patch_inspection))
+        self.viewer.set_selected_surface_group(members,patch_id)
+        self.selected_patch_id=patch_id
+        self._highlight_patch_rows(members,patch_id,scroll=True)
+        self.status_bar.showMessage(f"SELECTED GROUP {group_id}  |  {len(members)} SURFACES")
 
     def _sync_surface_selection_colors(self):
         excluded={pid for pid,state in self.patch_inspection.items()

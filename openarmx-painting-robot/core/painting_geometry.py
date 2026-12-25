@@ -273,7 +273,7 @@ SURFACE_EXCLUDED_RGB=(101,108,115)
 
 
 def surface_picker_rgba(base_rgb, labels, focused=None, excluded=()):
-    """Retain display colors and fade only the non-focused CAD triangles."""
+    """Retain display colors; focus one original surface or a group of surface IDs."""
     base=np.asarray(base_rgb,dtype=np.uint8)
     labels=np.asarray(labels)
     if base.shape!=(len(labels),3):
@@ -285,7 +285,7 @@ def surface_picker_rgba(base_rgb, labels, focused=None, excluded=()):
     if excluded:
         result[np.isin(labels,excluded),:3]=SURFACE_EXCLUDED_RGB
     if focused is not None:
-        mask=labels==focused
+        mask=labels==focused if np.isscalar(focused) else np.isin(labels,tuple(focused))
         if mask.any():
             result[~mask,3]=SURFACE_BACKGROUND_ALPHA
     return result

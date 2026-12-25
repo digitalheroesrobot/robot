@@ -212,6 +212,9 @@ class TestPaintingGeometry(unittest.TestCase):
         np.testing.assert_array_equal(result[3,:3],colors[3])
         np.testing.assert_array_equal(result[:,3],[255,255,SURFACE_BACKGROUND_ALPHA,SURFACE_BACKGROUND_ALPHA])
         np.testing.assert_array_equal(colors,original)
+        group=surface_picker_rgba(colors,labels,(11,20),{20})
+        np.testing.assert_array_equal(group[:,3],[255,255,255,SURFACE_BACKGROUND_ALPHA])
+        np.testing.assert_array_equal(group[2,:3],SURFACE_EXCLUDED_RGB)
         restored=surface_picker_rgba(colors,labels,None,{20})
         np.testing.assert_array_equal(restored[:,3],255)
         np.testing.assert_array_equal(restored[2,:3],SURFACE_EXCLUDED_RGB)
@@ -233,7 +236,9 @@ class TestPaintingGeometry(unittest.TestCase):
         if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
         node=next(n for n in ast.walk(ast.parse(path.read_text()))
                   if isinstance(n,ast.FunctionDef) and n.name=="_on_surface_picker_click")
-        ns={}
+        clock=Mock(side_effect=[1.,1.2,2.,3.])
+        ns=dict(time=SimpleNamespace(monotonic=clock),
+                QApplication=SimpleNamespace(styleHints=lambda:SimpleNamespace(mouseDoubleClickInterval=lambda:400)))
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
         picker=Mock(); actor=object();picker.Pick.return_value=True;picker.GetActor.return_value=actor
         picker.GetCellId.return_value=1
@@ -257,14 +262,19 @@ class TestPaintingGeometry(unittest.TestCase):
             convert.assert_called_once_with((50,50),(400,300),(800,600))
             handler(view,(50,50))
             view.surface_reclicked.emit.assert_called_once_with(20)
+            self.assertEqual(view.patch_selected.emit.call_count,1)
+            # A later slow repeat is ordinary single-surface inspection.
+            handler(view,(50,50))
+            handler(view,(50,50))
+            self.assertEqual(view.surface_reclicked.emit.call_count,1)
             picker.GetActor.return_value=object()
             handler(view,(50,50))
             self.assertIsNone(view._last_surface_click)
             view.display_mode="trajectory"
             handler(view,(50,50))
-            self.assertEqual(view.patch_selected.emit.call_count,2)
+            self.assertEqual(view.patch_selected.emit.call_count,3)
 
-    def test_reclick_never_approves_unresolved_surface(self):
+    def test_double_click_selects_group_without_editing_decisions(self):
         import ast
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -274,25 +284,68 @@ class TestPaintingGeometry(unittest.TestCase):
                   if isinstance(n,ast.FunctionDef) and n.name=="_on_viewer_surface_reclicked")
         ns=dict(STAGE_SURFACE_IDENTIFICATION=2,DECISION_PAINT="paint",DECISION_NO_PAINT="no_paint")
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
-        combo=Mock();combo.findData.return_value=1
-        state=dict(inspected=True,decision="paint")
-        record=dict(patch_id=20,type="side_surface",recommended_method="side_surface")
-        window=SimpleNamespace(_operation_running=False,active_stage=2,
-            patch_inspection={20:state},patch_row_widgets={20:{"decision":combo}},
-            _effective_geometry_groups=lambda:{"patches":[record]},status_bar=Mock())
+        states={20:dict(inspected=True,decision="paint"),21:dict(inspected=False,decision="requires"),
+                22:dict(inspected=True,decision="no_paint"),23:dict(inspected=True,decision="paint")}
+        original={p:dict(state) for p,state in states.items()}
+        records=[dict(patch_id=20,group_id=7),dict(patch_id=21,group_id=7),
+                 dict(patch_id=22,group_id=7),dict(patch_id=23,group_id=8)]
+        window=SimpleNamespace(_operation_running=False,active_stage=2,patch_inspection=states,
+            viewer=Mock(),_highlight_patch_rows=Mock(),_effective_geometry_groups=lambda:{"patches":records},
+            status_bar=Mock())
         click=ns["_on_viewer_surface_reclicked"]
         click(window,20)
-        combo.findData.assert_called_once_with("no_paint")
-        combo.setCurrentIndex.assert_called_once_with(1)
-        combo.reset_mock()
-        record["type"]="review";record["recommended_method"]=None
-        click(window,20)
-        combo.setCurrentIndex.assert_not_called()
-        record["type"]="side_surface";record["recommended_method"]="side_surface"
-        state["inspected"]=False
-        click(window,20)
-        combo.setCurrentIndex.assert_not_called()
+        window.viewer.set_selected_surface_group.assert_called_once_with((20,21,22),20)
+        window._highlight_patch_rows.assert_called_once_with((20,21,22),20,scroll=True)
+        self.assertEqual(states,original)
+        self.assertEqual(window.selected_patch_id,20)
+        window._operation_running=True
+        click(window,23)
+        self.assertEqual(window.viewer.set_selected_surface_group.call_count,1)
 
+    def test_group_highlight_clears_to_single_and_full_product(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text())
+        names={"_highlight_patch_rows","_highlight_patch_row","_show_full_product_view"}
+        nodes=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in names]
+        ns={}
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),"exec"),ns)
+        rows={i:{"row":Mock(),"select_button":Mock()} for i in (1,2,3)}
+        window=SimpleNamespace(patch_row_widgets=rows,viewer=Mock(display_mode="patches",patch_labels=[1,2,3]),
+                               status_bar=Mock())
+        window._highlight_patch_rows=lambda ids,primary=None,scroll=True:ns["_highlight_patch_rows"](window,ids,primary,scroll)
+        window._highlight_patch_rows((1,2),1,False)
+        self.assertEqual(window._highlighted_patch_row_ids,{1,2})
+        ns["_highlight_patch_row"](window,3,False)
+        for i in (1,2):rows[i]["row"].setStyleSheet.assert_called_with("")
+        self.assertEqual(window._highlighted_patch_row_ids,{3})
+        ns["_show_full_product_view"](window)
+        window.viewer.set_selected_patch.assert_called_once_with(None)
+        rows[3]["row"].setStyleSheet.assert_called_with("")
+        self.assertEqual(window._highlighted_patch_row_ids,set())
+
+    def test_viewer_group_focus_clears_on_single_click(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("viewer_3d.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+        tree=ast.parse(path.read_text())
+        nodes=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in
+               ("set_selected_patch","set_selected_surface_group")]
+        ns=dict(np=np)
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),"exec"),ns)
+        view=SimpleNamespace(display_mode="patches",patch_labels=np.array([1,2,3]),selected_patch_id=1,
+                             _refresh_surface_picker_colors=Mock())
+        ns["set_selected_surface_group"](view,[2,1],1)
+        self.assertEqual(view._selected_surface_group,(1,2))
+        ns["set_selected_patch"](view,1)
+        self.assertIsNone(view._selected_surface_group)
+        self.assertEqual(view._refresh_surface_picker_colors.call_count,2)
+        with self.assertRaises(ValueError):ns["set_selected_surface_group"](view,[1,99],1)
 
     def test_list_row_click_does_not_consume_editor_events_and_focuses_viewer(self):
         import ast
@@ -303,15 +356,21 @@ class TestPaintingGeometry(unittest.TestCase):
         tree=ast.parse(path.read_text())
         row=next(n for n in ast.walk(tree) if isinstance(n,ast.ClassDef) and n.name=="SurfaceSelectionRow")
         node=next(n for n in row.body if isinstance(n,ast.FunctionDef) and n.name=="eventFilter")
-        ns=dict(QEvent=SimpleNamespace(MouseButtonPress=1),Qt=SimpleNamespace(LeftButton=1))
+        ns=dict(QEvent=SimpleNamespace(MouseButtonPress=1,MouseButtonDblClick=2),Qt=SimpleNamespace(LeftButton=1),
+                QLabel=type("Label",(),{}),QPushButton=type("Button",(),{}))
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
-        widget=SimpleNamespace(surface_id=32,surfaceFocused=Mock())
+        widget=SimpleNamespace(surface_id=32,surfaceFocused=Mock(),groupFocused=Mock())
         event=SimpleNamespace(type=lambda:1,button=lambda:1)
         self.assertFalse(ns["eventFilter"](widget,object(),event))
         widget.surfaceFocused.emit.assert_called_once_with(32)
         event.button=lambda:2
         self.assertFalse(ns["eventFilter"](widget,object(),event))
         self.assertEqual(widget.surfaceFocused.emit.call_count,1)
+        event.type=lambda:2;event.button=lambda:1
+        self.assertTrue(ns["eventFilter"](widget,ns["QLabel"](),event))
+        widget.groupFocused.emit.assert_called_once_with(32)
+        self.assertFalse(ns["eventFilter"](widget,object(),event))
+        self.assertEqual(widget.groupFocused.emit.call_count,1)
         node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_select_patch_in_viewer")
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
         window=SimpleNamespace(patch_inspection={32:{}},viewer=Mock(),_highlight_patch_row=Mock(),status_bar=Mock())
@@ -363,7 +422,7 @@ class TestPaintingGeometry(unittest.TestCase):
         window=SimpleNamespace(patch_inspection={i:dict(inspected=i!=2,decision=decisions[i]) for i in range(8)},
             _clear_patch_rows=Mock(),patch_inspection_panel=panel,patch_rows_layout=layout,patch_row_widgets={},
             _effective_geometry_groups=lambda:{"patches":records},_select_patch_in_viewer=Mock(),
-            _on_patch_inspected_changed=Mock(),_on_patch_decision_changed=Mock(),_edit_geometry_group=Mock())
+            _on_viewer_surface_reclicked=Mock(),_on_patch_inspected_changed=Mock(),_on_patch_decision_changed=Mock(),_edit_geometry_group=Mock())
         ns["_build_patch_rows"](window)
         scroll.setWidget(body)
         scroll.show()
@@ -382,6 +441,19 @@ class TestPaintingGeometry(unittest.TestCase):
             self.assertEqual(first["group"].currentData(),1)
             self.assertEqual(first["group"].currentText(),"1")
             self.assertEqual(first["group"].itemData(first["group"].count()-1),9)
+            # The real Qt double-click on the row header must not be undone by
+            # a second ordinary QPushButton.clicked signal on mouse release.
+            button=first["select_button"]
+            pos=QtCore.QPointF(button.rect().center())
+            for typ,buttons in [(QtCore.QEvent.MouseButtonPress,QtCore.Qt.LeftButton),
+                                (QtCore.QEvent.MouseButtonRelease,QtCore.Qt.NoButton)]:
+                app.sendEvent(button,QtGui.QMouseEvent(typ,pos,QtCore.Qt.LeftButton,buttons,QtCore.Qt.NoModifier))
+            single_count=window._select_patch_in_viewer.call_count
+            for typ,buttons in [(QtCore.QEvent.MouseButtonDblClick,QtCore.Qt.LeftButton),
+                                (QtCore.QEvent.MouseButtonRelease,QtCore.Qt.NoButton)]:
+                app.sendEvent(button,QtGui.QMouseEvent(typ,pos,QtCore.Qt.LeftButton,buttons,QtCore.Qt.NoModifier))
+            window._on_viewer_surface_reclicked.assert_called_once_with(0)
+            self.assertEqual(window._select_patch_in_viewer.call_count,single_count)
             for i,expected in enumerate(decisions):
                 self.assertEqual(window.patch_row_widgets[i]["decision"].currentData(),expected)
                 self.assertEqual(window.patch_row_widgets[i]["decision"].currentText(),
@@ -447,6 +519,10 @@ class TestPaintingGeometry(unittest.TestCase):
         mesh.GetCellData.return_value.GetArray.return_value.Modified.assert_called_once()
         viewer._pose_actor.GetMapper.return_value.Update.assert_called_once()
         viewer.plotter.render.assert_called_once()
+        viewer._selected_surface_group=(1,2)
+        refresh(viewer)
+        np.testing.assert_array_equal(rgba[:,3],255)
+        viewer._selected_surface_group=None
         viewer.selected_patch_id=None
         refresh(viewer)
         np.testing.assert_array_equal(rgba[:,3],255)
