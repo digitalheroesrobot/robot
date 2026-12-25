@@ -155,8 +155,32 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
                 or not np.isfinite(np.r_[nozzle,target,quat]).all()
                 or abs(np.linalg.norm(quat)-1)>1e-5):
             raise ValueError(prefix+": invalid TCP, target or quaternion.")
+        face=int(p["face"])
+        if not 0<=face<len(search.ok) or not search.ok[face] or search.labels[face]!=p["surface_id"]:
+            raise ValueError(prefix+": invalid selected CAD face. Adjust this control and retry.")
         from scipy.spatial.transform import Rotation
         axis=Rotation.from_quat(quat).as_matrix()[:,2]
+        # Manual controls may use a longer spray distance than the automatic
+        # setting. Search the complete forward CAD extent, not an arbitrary
+        # standoff cap. Only expand the connection range to a real hit.
+        ray_end=float(np.max((search.v-nozzle)@axis))+1e-3
+        hit=search.surface.first_hit(nozzle,nozzle+axis*ray_end) if ray_end>0 else None
+        if hit is None:
+            # A manually aimed pose with no center-ray impact can still be
+            # scanned for IK and collision. It is NOT a verified paint target.
+            # Recheck saved pose-only markers; never infer them on reload.
+            if normalize or p.get("manual_pose_only") is True:
+                if (search.surface.closest_point(nozzle)[2]<search.minimum-1e-6
+                        or search.clearance.too_close(nozzle,p["surface_id"],search.minimum)):
+                    raise ValueError(prefix+": insufficient physical clearance. Adjust this control and retry.")
+                if search.surface.collides(nozzle,axis):
+                    raise ValueError(prefix+": sprayer body intersects CAD. Adjust this control and retry.")
+                p["manual_pose_only"]=True
+                continue
+        elif p.get("manual_pose_only") is True:
+            raise ValueError(prefix+": saved pose-only marker does not match the actual CAD ray. Rerun manual ATX.")
+        else:
+            search.maximum=max(search.maximum,float(np.linalg.norm(hit[0]-nozzle)))
         if normalize:
             # No distance/normal-offset limit between the mouse pick and the
             # real spray hit. Preserve the original pick for diagnostics,
@@ -172,8 +196,7 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
         elif exact_anchor(p,search) is not None:
             # Saved catalogues and downstream replay stay strict.
             continue
-        hit=search.surface.first_hit(nozzle,nozzle+axis*(search.maximum+1e-4))
-        if hit is None:reason="spray axis does not hit CAD within the approved standoff"
+        if hit is None:reason="saved control has no checked CAD impact; rerun manual ATX"
         else:
             point,face=hit
             gap=float(np.linalg.norm(point-nozzle))
@@ -223,6 +246,10 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     # Emit exactly the sparse standard CAD poses that will be scanned.  The
     # GUI owns all rendering; this worker never touches Qt or VTK widgets.
     preview_callback(poses)
+    pose_only=[p["pose_id"] for p in poses if p.get("manual_pose_only") is True]
+    if pose_only:
+        progress_callback("[ATX] Manual pose-only controls (no CAD ray impact): "+
+            ", ".join(map(str,pose_only))+". IK and collision scan will proceed; these controls are not verified painting targets.")
     progress_callback(f"[ATX] {'Manual' if manual_records is not None else 'Standard'} waypoints prepared ({len(poses)}); automatically starting independent X analysis.")
     stop()
     directory=Path(directory)
@@ -284,7 +311,8 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     result["robot_world_transform"]=request["robot"]
     result["control_generation"]="Standard geometry and coverage repair; sparse control scan"
     if manual_records is not None:
-        result["control_generation"]="Manual hole insertion-plane controls" if hole_ik_only else "Manual CAD controls"
+        result["control_generation"]=("Manual hole insertion-plane controls" if hole_ik_only else
+            "Manual mixed CAD and pose-only controls" if pose_only else "Manual CAD controls")
         result["manual_controls"]=True
     if side_config is not None:
         result["_side_schedule"]=side_config

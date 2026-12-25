@@ -152,6 +152,48 @@ class ManualTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"clearance"):
             self.controls(rows)
 
+    def test_manual_long_standoff_reaches_real_cad(self):
+        from core.trajectory_x_pose import validate_manual_controls
+        rows=copy.deepcopy(self.rows)
+        for row in rows:
+            row["nozzle_point_product"][2]=200.
+        poses=self.controls(rows)
+        for pose,row in zip(poses,rows):
+            self.assertEqual(pose["nozzle_mm"],row["nozzle_point_product"])
+            self.assertFalse(pose.get("manual_pose_only",False))
+            self.assertAlmostEqual(np.linalg.norm(np.array(pose["surface_mm"])-pose["nozzle_mm"]),200.)
+        search=validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+        self.assertGreaterEqual(search.maximum,200.)
+        c=dict(self.catalogue,manual_controls=True,poses=poses)
+        route=select_sampled_groups(c)["groups"][0]
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        records=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        out=finish_sparse_groups(records,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.)
+        self.assertTrue(all(abs(r["nozzle_point_product"][2]-200.)<1e-6 for r in out))
+
+    def test_manual_ray_miss_is_pose_only_and_not_painting(self):
+        from core.trajectory_x_pose import validate_manual_controls
+        rows=copy.deepcopy(self.rows)
+        rows[1]["nozzle_point_product"]=[30.,20.,90.]
+        rows[1]["quaternion_product_xyzw"]=[0.,2**-.5,0.,2**-.5]
+        poses=self.controls(rows)
+        self.assertTrue(poses[1]["manual_pose_only"])
+        self.assertEqual(poses[1]["nozzle_mm"],rows[1]["nozzle_point_product"])
+        self.assertEqual(poses[1]["quat_xyzw"],rows[1]["quaternion_product_xyzw"])
+        validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+        c=dict(self.catalogue,manual_controls=True,poses=poses)
+        selected=select_sampled_groups(c)
+        self.assertFalse(selected["groups"])
+        self.assertIn("control(s) 2",selected["failed_groups"][0]["reason"])
+        # No actual hit does not waive physical clearance.
+        rows[1]["nozzle_point_product"][2]=49.
+        with self.assertRaisesRegex(ValueError,"clearance"):
+            self.controls(rows)
+        bad=copy.deepcopy(poses)
+        bad[1]["quat_xyzw"]=self.rows[1]["quaternion_product_xyzw"]
+        with self.assertRaisesRegex(ValueError,"marker"):
+            validate_manual_controls(bad,*self.mesh,self.profile,5.,45.,lambda:None)
+
     def hole_rows(self):
         return [dict(group_id=1,face_index=-1,_hole_route=True,
             nozzle_point_product=[float(i)*4,0.,0.],surface_point_product=[float(i)*4,0.,0.],

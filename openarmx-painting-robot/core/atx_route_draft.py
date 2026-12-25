@@ -349,6 +349,12 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             failed.append(dict(group=gid,reason="Single sampled X conflicts with another group's current or later X area."))
             continue
         selected=[poses[i] for i in sorted(common)]
+        if catalogue.get("manual_controls") is True:
+            pose_only=[p["pose_id"] for p in selected if p.get("manual_pose_only") is True]
+            if pose_only:
+                failed.append(dict(group=gid,reason="Manual ATX reachability is available, but control(s) "+
+                    ", ".join(map(str,pose_only))+" have no CAD spray-ray impact. Adjust spray aim before applying a painting route."))
+                continue
         all_poses=[poses[i] for i in sorted(rows)]
         patches=sorted(int(p) for p,g in catalogue["surface_groups"].items() if int(g)==gid)
         chosen={p["pose_id"] for p in selected}
@@ -815,7 +821,11 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 path=hole_plane_path(route["poses"],spacing,hole_sample_validator)
                 strokes=[dict(points=path,surface=-1,internal=False,hole_route=True)]
             else:
+                if any(p.get("manual_pose_only") is True for p in route["poses"]):
+                    raise ValueError(f"Group {gid}: manual pose-only controls require a real CAD spray hit before painting.")
                 anchors=[exact_anchor(p,search) for p in route["poses"]]
+                if any(a is None for a in anchors):
+                    raise ValueError(f"Group {gid}: manual CAD anchor rejected.")
                 path=[anchors[0]]
                 for anchor in anchors[1:]:
                     bridge=search.connect(path[-1],anchor)
