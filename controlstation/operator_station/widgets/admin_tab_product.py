@@ -130,7 +130,10 @@ class AdminTabProduct(QWidget):
         self.delete_button.setEnabled(bool(self.selected_names))
 
     def _add_product(self):
-        dialog = AdminAddProductDialog(self.megapose_widget, self)
+        dialog = AdminAddProductDialog(
+            self.megapose_widget, self,
+            existing_product_names=[item.get("name", "") for item in self.catalog.products()],
+        )
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         values = dialog.values()
