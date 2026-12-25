@@ -297,13 +297,4 @@ def main():
     window.showMaximized()
     if startup_recovery_ok:
         QTimer.singleShot(0, lambda: environment.activate("REAL"))
-    else:
-        QTimer.singleShot(
-            0,
-            lambda: QMessageBox.critical(
-                window,
-                "STARTUP RECOVERY BLOCKED",
-                painting_orchestrator.startup_recovery_error,
-            ),
-        )
     return app.exec()
