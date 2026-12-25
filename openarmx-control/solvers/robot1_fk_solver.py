@@ -3,6 +3,7 @@
 
 import json
 import math
+import time
 import traceback
 
 import PyKDL
@@ -102,28 +103,73 @@ class Robot1KdlFkSolver(Node):
         ]
 
     def _on_request(self, message):
+        request_started_at = time.monotonic()
+        request_id = "unknown"
+        stage = "request parsing"
         try:
             request = json.loads(message.data)
             request_id = str(request["request_id"])
             rows = request["joint_positions"]
             if not isinstance(rows, list) or not rows:
                 raise ValueError("joint_positions must be a non-empty list.")
+
+            payload_bytes = len(message.data.encode("utf-8"))
+            self.get_logger().info(
+                f"REQUEST_RECEIVED: request_id={request_id} "
+                f"waypoints={len(rows)} payload_bytes={payload_bytes}."
+            )
+
+            stage = "FK calculation"
+            fk_started_at = time.monotonic()
+            self.get_logger().info(
+                f"FK_STARTED: request_id={request_id} waypoints={len(rows)}."
+            )
             poses = [self._calculate_pose(row) for row in rows]
+            fk_elapsed_ms = (time.monotonic() - fk_started_at) * 1000.0
+            self.get_logger().info(
+                f"FK_COMPLETED: request_id={request_id} poses={len(poses)} "
+                f"elapsed_ms={fk_elapsed_ms:.2f} "
+                f"ms_per_waypoint={fk_elapsed_ms / len(poses):.3f}."
+            )
             response = {
                 "request_id": request_id,
                 "poses": poses,
                 "count": len(poses),
             }
         except Exception as error:
+            elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
+            self.get_logger().error(
+                f"REQUEST_FAILED: request_id={request_id} stage={stage} "
+                f"elapsed_ms={elapsed_ms:.2f} error={error}\n"
+                f"{traceback.format_exc()}"
+            )
             response = {
-                "request_id": str(locals().get("request", {}).get("request_id", "")),
+                "request_id": str(
+                    locals().get("request", {}).get("request_id", "")
+                ),
                 "error": str(error),
                 "traceback": traceback.format_exc(),
             }
 
         output = String()
         output.data = json.dumps(response, separators=(",", ":"))
-        self.response_pub.publish(output)
+        response_bytes = len(output.data.encode("utf-8"))
+        try:
+            self.response_pub.publish(output)
+            total_elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
+            self.get_logger().info(
+                f"RESPONSE_PUBLISHED: request_id={request_id} "
+                f"poses={response.get('count', 0)} "
+                f"response_bytes={response_bytes} "
+                f"total_elapsed_ms={total_elapsed_ms:.2f}."
+            )
+        except Exception as error:
+            self.get_logger().error(
+                f"RESPONSE_PUBLISH_FAILED: request_id={request_id} "
+                f"response_bytes={response_bytes} error={error}\n"
+                f"{traceback.format_exc()}"
+            )
+            raise
 
 
 def main():
