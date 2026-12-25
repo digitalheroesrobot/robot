@@ -837,7 +837,7 @@ class PaintingOrchestrator(QObject):
         if not self.IPC_DIR.is_dir():
             return
         suffixes = (
-            ".ready", ".trigger", ".stop_ack", ".stop_retry",
+            ".ready", ".trigger", ".stop_ack", ".stop_retry", ".stop_failed",
             ".phase", ".pause", ".resume", ".pause_ack",
         )
         for path in self.IPC_DIR.iterdir():
