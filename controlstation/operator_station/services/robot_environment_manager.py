@@ -161,7 +161,7 @@ class RobotEnvironmentManager(QObject):
         supervisor_code = (
             "import ctypes, os, signal, sys; "
             "parent=int(sys.argv[1]); "
-            "ctypes.CDLL(None).prctl(1, signal.SIGTERM); "
+            "ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0); "
             "os.getppid() == parent or os.kill(os.getpid(), signal.SIGTERM); "
             "os.execv(sys.argv[2], sys.argv[2:])"
         )
