@@ -389,6 +389,68 @@ def assign_robot_area(assignments, selected, eligible, catalogue, robot):
     return updated, selected & eligible
 
 
+def complete_nearest_painting_areas(vertices, faces, labels, eligible, assignments, catalogue):
+    """Fill missing approved patches from the nearest original assigned CAD patch.
+
+    Compare sampled surface points (vertices and triangle centroids); use
+    centroid distance and patch ID as deterministic tie-breaks. Never use
+    newly assigned patches as seeds, and preserve all existing shared owners.
+    """
+    from scipy.spatial import cKDTree
+    eligible = set(map(int, eligible))
+    updated = {int(p): assigned_robots(r) for p,r in assignments.items()
+               if int(p) in eligible and assigned_robots(r)}
+    missing = eligible - updated.keys()
+    if not missing or not updated:
+        return updated, set()
+    vertices, faces, labels = np.asarray(vertices,float), np.asarray(faces,int), np.asarray(labels,int)
+    if labels.shape != (len(faces),):
+        raise ValueError("Painting patch labels must match the CAD triangles.")
+    # Index samples once per patch; actual boundary samples work better than
+    # center-only distance on long or curved CAD faces.
+    points, centers = {}, {}
+    for pid in sorted(eligible):
+        cells = faces[labels == pid]
+        if not len(cells):
+            raise ValueError(f"No CAD triangles for eligible Surface {pid}.")
+        triangles = vertices[cells]
+        centroids = triangles.mean(axis=1)
+        points[pid] = np.concatenate((vertices[np.unique(cells)], centroids))
+        weights = np.linalg.norm(np.cross(triangles[:,1]-triangles[:,0], triangles[:,2]-triangles[:,0]),axis=1)
+        centers[pid] = np.average(centroids,axis=0,weights=weights) if weights.sum()>0 else centroids.mean(axis=0)
+    seeds = sorted(updated)
+    trees = {pid:cKDTree(points[pid]) for pid in seeds}
+    def nearest(pid):
+        # A shared edge gives zero distance; among touching seeds choose
+        # the one with the closer area-weighted surface center.
+        return min(seeds,key=lambda seed:(
+            float(trees[seed].query(points[pid],k=1)[0].min()),
+            float(np.linalg.norm(centers[pid]-centers[seed])),seed))
+    linked = {int(r["patch_id"]):int(r["attached_to"]) for r in catalogue.get("patches",[])
+              if r.get("attached_to") is not None}
+    # Keep a small-bore member with its flange when the latter is eligible.
+    for pid in sorted(missing):
+        if pid in linked and linked[pid] in eligible:
+            continue
+        children = [c for c,parent in linked.items() if parent==pid and c in updated and c in seeds]
+        updated[pid] = updated[min(children)] if children else updated[nearest(pid)]
+    for pid in sorted(missing):
+        if pid not in updated:
+            parent=linked.get(pid)
+            updated[pid] = updated[parent] if parent in updated else updated[nearest(pid)]
+    return updated, set(missing)
+
+
+def route_exclusion_rgb(rgb, excluded_mask):
+    """Direct opaque color on the original triangle IDs, not an offset overlay."""
+    colors = np.asarray(rgb,dtype=np.uint8).copy()
+    if excluded_mask is not None:
+        mask = np.asarray(excluded_mask,dtype=bool)
+        if mask.shape == (len(colors),):
+            colors[mask] = (255,48,48)
+    return colors
+
+
 def painting_area_counts(eligible, assignments):
     """Count unique assigned surfaces separately from overlapping robot memberships."""
     eligible = set(eligible)

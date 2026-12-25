@@ -73,6 +73,55 @@ class TestPaintingGeometry(unittest.TestCase):
         self.assertEqual(painting_area_counts({1,2},updated)["assigned"],2)
         self.assertEqual(painting_area_counts({1,2},updated)["unassigned"],0)
 
+    def test_nearest_assignment_preserves_shared_owners_and_approved_scope(self):
+        from core.painting_geometry import complete_nearest_painting_areas
+        vertices=[];faces=[]
+        for x in (0.,1.,9.,10.,20.,11.):
+            n=len(vertices)
+            vertices.extend(((x,0,0),(x,1,0),(x,0,1)))
+            faces.append((n,n+1,n+2))
+        labels=np.arange(6)
+        owners={0:("robot1","robot3"),3:("robot2",)}
+        eligible={0,1,2,3,5}
+        catalogue={"patches":[{"patch_id":5,"attached_to":1}]}
+        new,changed=complete_nearest_painting_areas(vertices,faces,labels,eligible,owners,catalogue)
+        self.assertEqual(changed,{1,2,5})
+        self.assertEqual(new,{0:("robot1","robot3"),1:("robot1","robot3"),2:("robot2",),
+                              3:("robot2",),5:("robot1","robot3")})
+        self.assertNotIn(4,new)
+        self.assertEqual(owners,{0:("robot1","robot3"),3:("robot2",)})
+        self.assertEqual(complete_nearest_painting_areas(vertices,faces,labels,eligible,new,catalogue),(new,set()))
+        self.assertEqual(complete_nearest_painting_areas(vertices,faces,labels,eligible,{},catalogue),({},set()))
+
+    def test_route_exclusion_rgb_marks_every_excluded_triangle_opaquely(self):
+        from core.painting_geometry import route_exclusion_rgb
+        rgb=np.array([[168,168,168],[20,40,50],[168,168,168],[30,40,50]],np.uint8)
+        before=rgb.copy()
+        result=route_exclusion_rgb(rgb,[True,False,True,False])
+        np.testing.assert_array_equal(result,[[255,48,48],[20,40,50],[255,48,48],[30,40,50]])
+        np.testing.assert_array_equal(rgb,before)
+        np.testing.assert_array_equal(route_exclusion_rgb(rgb,None),rgb)
+
+    def test_viewer_route_rgb_and_simulation_rgb_are_separate(self):
+        import ast
+        from types import SimpleNamespace
+        path=Path(__file__).with_name("viewer_3d.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+        method=next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n,ast.FunctionDef)
+                    and n.name=="_interactive_paint_rgb")
+        ns={"np":np,"map_film_thickness_to_rgb":lambda thickness,target:np.full((len(thickness),3),168,np.uint8)}
+        exec(compile(ast.Module(body=[method],type_ignores=[]),str(path),"exec"),ns)
+        viewer=SimpleNamespace(current_mesh=SimpleNamespace(faces=[0,1,2]),
+            _interactive_spray_face_thickness_um=np.zeros(3),_interactive_spray_paint_target_um=20.,
+            _interactive_spray_display_mode="film",_interactive_route_generation_only=True,
+            _interactive_spray_excluded_face_mask=np.array([True,False,True]))
+        color=ns["_interactive_paint_rgb"]
+        np.testing.assert_array_equal(color(viewer),[[255,48,48],[168,168,168],[255,48,48]])
+        viewer._interactive_spray_excluded_face_mask=np.array([False,True,False])
+        np.testing.assert_array_equal(color(viewer),[[168,168,168],[255,48,48],[168,168,168]])
+        viewer._interactive_route_generation_only=False
+        np.testing.assert_array_equal(color(viewer),np.full((3,3),168,np.uint8))
+
     def test_partial_assignment_can_continue_without_reviewing_every_surface(self):
         import ast
         from types import SimpleNamespace, MethodType

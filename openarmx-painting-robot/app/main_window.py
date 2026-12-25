@@ -2052,7 +2052,7 @@ class MainWindow(QMainWindow):
         )
         self.patch_progress_label.setObjectName("MetricValue")
         patch_layout.addWidget(self.patch_progress_label)
-        surface_hint=QLabel("Click a surface to select it. Shift-click adds/removes surfaces; double-click selects its Group ID. Click one or more robot buttons to add the selection to each robot.")
+        surface_hint=QLabel("Click a surface to select it. Shift-click adds/removes surfaces; double-click selects its Group ID. Click one or more robot buttons to add the selection to each robot. Remaining approved surfaces are assigned to the nearest selected area when you continue.")
         surface_hint.setWordWrap(True)
         patch_layout.addWidget(surface_hint)
         from core.painting_geometry import ROBOT_AREA_COLORS
@@ -3232,6 +3232,23 @@ class MainWindow(QMainWindow):
         action=f"ADDED TO {robot.upper()}" if robot else "ALL ROBOT ASSIGNMENTS CLEARED"
         self.status_bar.showMessage(f"{len(changed)} SURFACES · {action}",8000)
 
+    def _complete_unassigned_painting_areas(self):
+        """Fill only approved unassigned areas when the operator advances."""
+        from core.painting_geometry import complete_nearest_painting_areas
+        updated, changed = complete_nearest_painting_areas(
+            self.current_mesh.vertices, self.current_mesh.faces,
+            self.current_stage1_result["patch_labels"], self._eligible_painting_areas(),
+            self.painting_area_assignments, self._effective_geometry_groups())
+        if changed:
+            self.painting_area_assignments = updated
+            self._atx_handoff = None
+            self._side_optimization_handoff = None
+            self._manual_atx_mesh = None
+            self._save_painting_areas()
+            self._refresh_patch_progress()
+            self.status_bar.showMessage(f"{len(changed)} remaining surfaces assigned by CAD proximity",10000)
+        return changed
+
     def _painting_area_storage(self):
         from core.painting_geometry import painting_area_fingerprint
         path=Path(self.result_manager.result_path(self.current_stl_path,stage_number=2,
@@ -4116,6 +4133,13 @@ class MainWindow(QMainWindow):
             return
 
         previous_stage = self.active_stage
+        if (previous_stage == STAGE_SURFACE_IDENTIFICATION
+                and stage_index == STAGE_SPRAY_TRAJECTORY and self._painting_area_editable()):
+            try:
+                self._complete_unassigned_painting_areas()
+            except Exception as exc:
+                QMessageBox.warning(self,"Automatic Painting Area Assignment",str(exc))
+                return
         self.active_stage = stage_index
         if stage_index == STAGE_SPRAY_TRAJECTORY:
             self.stage_completed[STAGE_SURFACE_IDENTIFICATION] = True
@@ -4620,7 +4644,7 @@ class MainWindow(QMainWindow):
                 self.patch_inspection_status_label.hide()
             else:
                 self.patch_inspection_status_label.setText(
-                    "PARTIAL ASSIGNMENT · UNASSIGNED SURFACES CAN BE LEFT FOR LATER"
+                    "PARTIAL ASSIGNMENT · REMAINING PAINTABLE SURFACES WILL BE AUTO-ASSIGNED"
                 )
                 self.patch_inspection_status_label.setStyleSheet(
                     "color: #FFD740; font-weight: bold;"
@@ -8106,7 +8130,9 @@ class MainWindow(QMainWindow):
             else []
         )
         excluded_count = (
-            int(np.count_nonzero(stage2_labels != FACE_PAINTABLE_CANDIDATE))
+            int(np.count_nonzero(~self._robot_paintable_mask(
+                np.asarray(self.current_stage1_result["patch_labels"]),
+                stage2_labels == FACE_PAINTABLE_CANDIDATE)))
             if stage2_labels.shape == (len(self.current_mesh.faces),)
             else len(self.current_mesh.faces)
         )
@@ -8117,14 +8143,14 @@ class MainWindow(QMainWindow):
             else "START SPRAYING"
         )
         self.status_bar.showMessage(
-            f"STAGE 2: {excluded_count} NON-PAINTABLE FACES | "
+            f"{self.selected_robot.upper()}: {excluded_count} EXCLUDED FACES | "
             f"{action_text} | CAMERA VIEW ACTIVE | PRESS SPACE FOR SPRAY MODE"
         )
         self.analysis_summary.setText(
             "SPRAY TRAJECTORY\n\n"
-            f"STAGE 2 PAINTABLE TRIANGLES: {paintable_count:,}\n"
-            f"STAGE 2 EXCLUDED / UNCONFIRMED TRIANGLES: {excluded_count:,}\n"
-            "Excluded and unconfirmed regions are highlighted RED.\n"
+            f"ROBOT PAINTABLE TRIANGLES: {paintable_count:,}\n"
+            f"ROBOT EXCLUDED / UNCONFIRMED TRIANGLES: {excluded_count:,}\n"
+            "Regions excluded for the selected robot are highlighted RED.\n"
             "The sprayer turns RED and deposition is disabled over those regions.\n\n"
             "Camera navigation is active on entry.\n"
             "Press SPACE to switch to spray mode.\n"

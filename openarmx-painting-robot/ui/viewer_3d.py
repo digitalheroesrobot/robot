@@ -1582,13 +1582,14 @@ class ProductViewer(QWidget):
 
         if route_page and self._interactive_spray_texture_actors:
             # Remove simulation-only coating textures when returning to route
-            # editing. Rebuild the neutral product plus Stage 2 exclusion mask.
+            # editing. Rebuild the CAD with the per-cell exclusion colors.
             self._render_product(reset_camera=False)
             self._interactive_spray_texture_actors = {}
             self._interactive_spray_texture_layout = {}
             self._interactive_spray_texture_objects = {}
-            self._interactive_build_excluded_face_overlay()
         # Fast Analysis uses a single mesh color buffer, never B-Rep textures.
+        if self.display_mode == "spray_point_preview" and self._pose_actor is not None:
+            self._interactive_refresh_paint_visual(render=False)
 
         self.recorded_path_replay_button.setVisible(not route_page)
         self.recorded_path_stop_button.setVisible(not route_page)
@@ -5136,9 +5137,8 @@ class ProductViewer(QWidget):
                 "target_dry_film_thickness_um"
             ]
         self._render_product(reset_camera=False)
-        # Route generation must show the neutral CAD surface. STEP UV coating
-        # textures are created later, only when the simulation page is opened.
-        self._interactive_build_excluded_face_overlay()
+        # The original CAD actor carries the route exclusion colors. STEP UV
+        # coating textures are created later, in the simulation page.
 
         self._interactive_spray_standoff = float(standoff)
         self._interactive_spray_cone_angle_deg = float(cone_angle_deg)
@@ -5276,56 +5276,6 @@ class ProductViewer(QWidget):
         # so legacy status-update paths remain harmless no-ops.
         self._interactive_hud_actor = None
         self.plotter.render()
-
-    def _interactive_build_excluded_face_overlay(self):
-        """Show Stage 2 non-paintable triangles as a persistent red overlay."""
-        mask = self._interactive_spray_excluded_face_mask
-        if mask is None or not np.any(mask) or self.current_mesh is None:
-            return False
-        excluded_ids = np.flatnonzero(mask)
-        if not len(excluded_ids):
-            return False
-        try:
-            source = self._to_polydata(self.current_mesh)
-            excluded_surface = source.extract_cells(excluded_ids).extract_surface().triangulate()
-            if excluded_surface.n_cells == 0:
-                return False
-            excluded_surface = excluded_surface.compute_normals(
-                point_normals=True,
-                cell_normals=False,
-                auto_orient_normals=False,
-                inplace=False,
-            )
-            points = np.asarray(excluded_surface.points, dtype=np.float64)
-            normals = np.asarray(
-                excluded_surface.point_data.get("Normals", np.zeros_like(points)),
-                dtype=np.float64,
-            )
-            diagonal = float(np.linalg.norm(
-                np.asarray(self.current_mesh.bounds[1], dtype=np.float64)
-                - np.asarray(self.current_mesh.bounds[0], dtype=np.float64)
-            ))
-            offset = max(diagonal * 3e-6, 1e-8)
-            if normals.shape == points.shape:
-                excluded_surface.points = points + normals * offset
-            actor = self.plotter.add_mesh(
-                excluded_surface,
-                color="#FF3030",
-                opacity=0.42,
-                lighting=False,
-                show_edges=False,
-                pickable=False,
-                name="stage2_excluded_face_overlay",
-            )
-            actor.SetOrigin(0.0, 0.0, 0.0)
-            actor.SetUserMatrix(
-                self._vtk_matrix_from_numpy(self._actor_matrix_array())
-            )
-            self._interactive_spray_excluded_overlay_actor = actor
-            return True
-        except Exception:
-            self._interactive_spray_excluded_overlay_actor = None
-            return False
 
     def _interactive_build_brep_texture_actors(self):
         """Create one UV-textured render surface per original STEP B-Rep Face.
@@ -5563,11 +5513,16 @@ class ProductViewer(QWidget):
                 np.asarray(thickness, dtype=np.float64) / max(target * 0.02, 0.25),
                 0.0, 1.0,
             )
-            return np.rint(
+            rgb = np.rint(
                 168.0 * (1.0 - coverage[:, None])
                 + paint_rgb[None, :] * coverage[:, None]
             ).astype(np.uint8)
-        return map_film_thickness_to_rgb(thickness, target)
+        else:
+            rgb = map_film_thickness_to_rgb(thickness, target)
+        if getattr(self, "_interactive_route_generation_only", False):
+            from core.painting_geometry import route_exclusion_rgb
+            rgb = route_exclusion_rgb(rgb, self._interactive_spray_excluded_face_mask)
+        return rgb
 
     def _interactive_refresh_paint_visual(self, render=True):
         """Refresh the single persistent product actor after coating changes."""
@@ -5593,7 +5548,9 @@ class ProductViewer(QWidget):
             polydata = self._pose_actor.GetMapper().GetInput()
             if polydata is None or polydata.GetNumberOfCells() != len(rgb):
                 return
+            polydata = pv.wrap(polydata)
             polydata.cell_data["Interactive Paint RGB"] = rgb
+            polydata.GetCellData().GetArray("Interactive Paint RGB").Modified()
             polydata.Modified()
             self._pose_actor.GetMapper().Modified()
             if render:
@@ -15040,12 +14997,15 @@ class ProductViewer(QWidget):
                         polydata,
                         scalars="Interactive Paint RGB",
                         rgb=True,
+                        preference="cell",
                         opacity=1.0,
                         show_edges=False,
                         edge_color="#555555",
                         line_width=1.0,
                         smooth_shading=False,
-                        specular=0.35,
+                        ambient=0.65 if self._interactive_route_generation_only else 0.0,
+                        diffuse=0.35 if self._interactive_route_generation_only else 1.0,
+                        specular=0.08 if self._interactive_route_generation_only else 0.35,
                         specular_power=25,
                         pickable=True,
                     )
