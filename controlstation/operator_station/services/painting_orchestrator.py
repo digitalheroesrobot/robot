@@ -65,7 +65,6 @@ class PaintingOrchestrator(QObject):
         self._current = {robot: None for robot in ACTIVE_ROBOTS}
         self._reset_processes = {}
         self._reset_launch_failures = []
-        self._startup_recovery_error = None
         self._pause_started_at = None
         self._pause_wait_started_at = None
         self._timer = QTimer(self)
@@ -82,9 +81,6 @@ class PaintingOrchestrator(QObject):
             self.state_changed.emit(
                 "FAILED", f"START is unavailable while the system state is {self._state}."
             )
-            return False
-        if self._startup_recovery_error is not None:
-            self.state_changed.emit("FAILED", self._startup_recovery_error)
             return False
         if not isinstance(selected_product, dict):
             self.state_changed.emit("FAILED", "Select a product before START.")
@@ -782,12 +778,8 @@ class PaintingOrchestrator(QObject):
         )
 
     @property
-    def startup_recovery_error(self):
-        return self._startup_recovery_error
-
-    @property
     def can_switch_mode(self):
-        return self.can_shutdown and self._startup_recovery_error is None
+        return self.can_shutdown
 
     @staticmethod
     def _process_is_alive(pid):
@@ -852,50 +844,33 @@ class PaintingOrchestrator(QObject):
                 except FileNotFoundError:
                     pass
 
-    def recover_stale_state(self):
-        """Stop leftover robot controllers, then remove their stale IPC markers."""
+    def cleanup_previous_run(self):
+        """Terminate leftover robot controllers and clear their IPC markers."""
         self.IPC_DIR.mkdir(parents=True, exist_ok=True)
         processes = self._find_existing_robot_processes()
         if processes:
-            groups = {
-                item["pid"]
-                for item in processes
-                if self._safe_process_group(item["pid"]) == item["pid"]
-            }
             self._write_log(
-                "STARTUP_RECOVERY",
-                f"Stopping leftover robot processes: {tuple((item['robot'], item['kind'], item['pid']) for item in processes)}",
+                "PREVIOUS_RUN_CLEANUP",
+                f"Terminating leftover robot processes: {tuple((item['robot'], item['kind'], item['pid']) for item in processes)}",
             )
 
-            for group in groups:
-                try:
-                    os.killpg(group, signal.SIGINT)
-                except ProcessLookupError:
-                    pass
-                except OSError as error:
-                    self._write_log("STARTUP_RECOVERY_SIGNAL_FAILED", f"pgid={group} signal=SIGINT error={error}")
+            def signal_processes(items, sig):
+                for item in items:
+                    pid = item["pid"]
+                    try:
+                        if self._safe_process_group(pid) == pid:
+                            os.killpg(pid, sig)
+                        else:
+                            os.kill(pid, sig)
+                    except ProcessLookupError:
+                        pass
+                    except OSError as error:
+                        self._write_log(
+                            "PREVIOUS_RUN_CLEANUP_SIGNAL_FAILED",
+                            f"pid={pid} signal={sig} error={error}",
+                        )
 
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                remaining = self._find_existing_robot_processes()
-                if not remaining:
-                    break
-                time.sleep(0.05)
-
-            remaining = self._find_existing_robot_processes()
-            remaining_groups = {
-                item["pid"]
-                for item in remaining
-                if self._safe_process_group(item["pid"]) == item["pid"]
-            }
-            for group in remaining_groups:
-                try:
-                    os.killpg(group, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                except OSError as error:
-                    self._write_log("STARTUP_RECOVERY_SIGNAL_FAILED", f"pgid={group} signal=SIGTERM error={error}")
-
+            signal_processes(processes, signal.SIGINT)
             deadline = time.monotonic() + 1.0
             while time.monotonic() < deadline:
                 remaining = self._find_existing_robot_processes()
@@ -904,45 +879,36 @@ class PaintingOrchestrator(QObject):
                 time.sleep(0.05)
 
             remaining = self._find_existing_robot_processes()
-            remaining_groups = {
-                item["pid"]
-                for item in remaining
-                if self._safe_process_group(item["pid"]) == item["pid"]
-            }
-            for group in remaining_groups:
-                try:
-                    os.killpg(group, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                except OSError as error:
-                    self._write_log("STARTUP_RECOVERY_SIGNAL_FAILED", f"pgid={group} signal=SIGKILL error={error}")
+            if remaining:
+                signal_processes(remaining, signal.SIGTERM)
+                deadline = time.monotonic() + 0.75
+                while time.monotonic() < deadline:
+                    remaining = self._find_existing_robot_processes()
+                    if not remaining:
+                        break
+                    time.sleep(0.05)
 
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline:
-                remaining = self._find_existing_robot_processes()
-                if not remaining:
-                    break
-                time.sleep(0.05)
+            remaining = self._find_existing_robot_processes()
+            if remaining:
+                signal_processes(remaining, signal.SIGKILL)
+                deadline = time.monotonic() + 0.75
+                while time.monotonic() < deadline:
+                    remaining = self._find_existing_robot_processes()
+                    if not remaining:
+                        break
+                    time.sleep(0.05)
 
-            processes = self._find_existing_robot_processes()
+            remaining = self._find_existing_robot_processes()
+            if remaining:
+                self._write_log(
+                    "PREVIOUS_RUN_PROCESSES_REMAIN",
+                    f"Continuing startup after forced termination attempt: {tuple((item['robot'], item['kind'], item['pid']) for item in remaining)}",
+                )
 
-        if processes:
-            details = tuple(
-                f"robot={item['robot']} kind={item['kind']} pid={item['pid']}"
-                for item in processes
-            )
-            self._startup_recovery_error = (
-                "A previous robot controller could not be stopped automatically: "
-                + "; ".join(details)
-            )
-            self._write_log("STARTUP_RECOVERY_FAILED", self._startup_recovery_error)
-            return False
-
-        self._startup_recovery_error = None
         self._cleanup_ipc_files()
         self._write_log(
-            "STARTUP_STATE_CLEANED",
-            "Leftover robot processes were stopped and stale IPC markers were removed.",
+            "PREVIOUS_RUN_CLEANED",
+            "Previous robot processes were terminated where possible and stale IPC markers were removed.",
         )
         return True
 
@@ -962,6 +928,5 @@ class PaintingOrchestrator(QObject):
             return False
         self._armed = False
         self._timer.stop()
-        if self._startup_recovery_error is None:
-            self._cleanup_ipc_files()
+        self._cleanup_ipc_files()
         return True
