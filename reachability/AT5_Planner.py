@@ -411,7 +411,7 @@ def export_schedule(phases, model, settings, robot_name):
     """
     result=[];origin=float(phases[0]["group"]["world_x_m"][0]);speed=float(settings["conveyor"])
     transfer_count=0
-    for phase in phases:
+    for index,phase in enumerate(phases):
         s=phase["plan"]["spline"];start=phase["start"];g=phase["group"]
         if g is not None:
             # Keep original timestamps/poses. All spline knots are these rows.
@@ -430,7 +430,17 @@ def export_schedule(phases, model, settings, robot_name):
             q=s(local);fk=[model.fk(j) for j in q]
             poses=np.array([np.r_[p,Rotation.from_matrix(r).as_quat()] for p,r,*_ in fk])
             xs=[origin+speed*t for t in absolute]
-            gid=f"T{transfer_count}";velocity="0";status=[0]*len(q);kind="TRANSFER"
+            # AT4's scalar velocity is in m/s. For a spray-off transfer,
+            # report the sampled TCP travel distance / full assigned gap,
+            # including both neighbouring painting endpoints, not just the
+            # interior samples or the straight-line endpoint displacement.
+            path=np.vstack((phases[index-1]["group"]["poses"][-1][:3],
+                            poses[:,:3],phases[index+1]["group"]["poses"][0][:3]))
+            gap=float(s.x[-1])
+            mean_speed=float(np.linalg.norm(np.diff(path,axis=0),axis=1).sum()/gap)
+            if not math.isfinite(mean_speed) or mean_speed<0:
+                raise PlanRejected("Invalid transfer TCP speed")
+            gid=f"T{transfer_count}";velocity=str(mean_speed);status=[0]*len(q);kind="TRANSFER"
         entry=dict(group_id=gid,velocity=velocity,phase=kind,spray_on=status,
                    time_s=absolute,world_x_m=xs,joints=q.tolist(),poses=poses.tolist(),
                    joint_velocity_rad_s=s(local,1).tolist(),joint_acceleration_rad_s2=s(local,2).tolist(),

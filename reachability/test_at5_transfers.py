@@ -15,7 +15,7 @@ from AT5_Boundary_Recovery import boundary_candidates, needs_recovery
 from AT5_Paint_Spline import PaintHermite
 from Painting_Timing import PlanRejected
 from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
-from core.trajectory_5 import load_at5_groups, build_at5_payload, save_at5_exports
+from core.trajectory_5 import AT5_COLUMNS, load_at5_groups, build_at5_payload, save_at5_exports
 
 
 class Model:
@@ -61,10 +61,15 @@ class AT5Tests(unittest.TestCase):
             self.assertTrue(not (.35<q[0]<.65 and q[1]<.30 and .44<.4+.03*(1+t)<.54))
         result=export_schedule(phases,self.m,self.s,"robot1")
         payload=build_at5_payload(result,"robot1",self.groups)
-        rows=list(csv.DictReader(io.StringIO(payload["csv"].decode())))
+        reader=csv.DictReader(io.StringIO(payload["csv"].decode()))
+        rows=list(reader)
+        self.assertEqual(tuple(reader.fieldnames),AT4_WAYPOINT_COLUMNS+("spray_on",))
+        self.assertEqual(tuple(reader.fieldnames),AT5_COLUMNS)
         self.assertEqual(payload["transfers"],1)
         self.assertEqual(result[0]["spray_on"],[1,1,0])
-        self.assertTrue(all(int(r["spray_on"])==0 for r in rows if r["phase"]=="TRANSFER"))
+        self.assertTrue(all(int(r["spray_on"])==0 for r in rows if r["group_id"]=="T1"))
+        self.assertEqual([int(r["spray_on"]) for r in rows if r["group_id"]=="1"],[1,1,0])
+        self.assertEqual([int(r["spray_on"]) for r in rows if r["group_id"]=="2"],[1,1,0])
         self.assertEqual(float(rows[-1]["t"]),6.)
         self.assertEqual(float(rows[-1]["world_x_m"]),.58)
         self.assertFalse(result[1]["executable"])
@@ -72,6 +77,16 @@ class AT5Tests(unittest.TestCase):
         # Verify the published q/v/a spline exactly reproduces the checked
         # bridge, including its two adjacent painting boundary samples.
         z=result[1];start=result[0];end=result[2]
+        path=np.vstack([start["poses"][-1][:3],np.asarray(z["poses"])[:,:3],end["poses"][0][:3]])
+        distance=np.linalg.norm(np.diff(path,axis=0),axis=1).sum()
+        self.assertGreater(distance,np.linalg.norm(path[-1]-path[0])) # detour, not chord
+        self.assertAlmostEqual(float(z["velocity"]),distance/4.)
+        self.assertEqual(start["velocity"],self.groups[0]["velocity"])
+        self.assertEqual(end["velocity"],self.groups[1]["velocity"])
+        self.assertEqual(json.loads(payload["joints"])[1]["velocity"],z["velocity"])
+        wrong=json.loads(payload["joints"]);wrong[1]["velocity"]="0"
+        with self.assertRaisesRegex(ValueError,"transfer velocity does not match"):
+            build_at5_payload(wrong,"robot1",self.groups)
         ts=np.r_[start["time_s"][-1],z["time_s"],end["time_s"][0]]
         vals=[]
         for key in ("joints","joint_velocity_rad_s","joint_acceleration_rad_s2"):
@@ -84,6 +99,21 @@ class AT5Tests(unittest.TestCase):
             self.assertTrue(csv_path.is_file() and joint.is_file())
             self.assertFalse(Path(str(path)+".plan.json").exists())
             with self.assertRaises(ValueError):save_at5_exports(path,payload)
+
+    def test_stationary_tcp_transfer_zero_is_valid_for_all_robots(self):
+        groups=[group(1,[0.,.5,1.],[.4,.415,.43],[[0,0,0]]*3),
+                group(2,[5.,5.5,6.],[.55,.565,.58],[[0,0,0]]*3)]
+        phases=build_schedule(groups,self.s,self.m,self.limits,lambda *_:True)
+        for robot in ("robot1","robot2","robot3"):
+            with self.subTest(robot=robot):
+                self.m.names=[f"openarmx_{robot}_left_joint{i}" if robot!="robot1" else f"openarmx_left_joint{i}" for i in range(1,8)]
+                result=export_schedule(phases,self.m,self.s,robot)
+                payload=build_at5_payload(result,robot,groups)
+                self.assertEqual(float(result[1]["velocity"]),0.)
+                self.assertTrue(all(row==[0.]*7 for row in result[1]["joint_velocity_rad_s"]))
+                self.assertEqual(tuple(next(csv.reader(io.StringIO(payload["csv"].decode())))),AT5_COLUMNS)
+                self.assertEqual(result[1]["validation_scope"],"PAINT_AND_TRANSFER_SIMULATION")
+                self.assertTrue(result[1]["execution_preflight_required"])
 
     def test_fixed_3333_second_detour_with_near_duplicate_points(self):
         # Reproduce the class of failure caused by badly clustered MoveIt

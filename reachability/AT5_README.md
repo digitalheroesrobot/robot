@@ -67,8 +67,9 @@ before result publication. There is no new minimum transfer duration.
 
 ## Export format and integration contract
 
-- CSV retains the original ten AT4 columns and appends `phase`, `spray_on`,
-  `validation_scope` and `execution_preflight_required`.
+- CSV retains the original ten AT4 columns and appends only `spray_on`.
+  The phase and validation metadata remain in the matched joint JSON, not
+  in the CSV. Always keep the matching JSON with the CSV.
 - Joint JSON remains an ordered list of phases: painting groups and transfer
   groups (`T1`, `T2`, etc.). It includes shared timestamps, World X, joints,
   TCP poses, velocity and acceleration vectors, group/robot identity,
@@ -76,6 +77,13 @@ before result publication. There is no new minimum transfer duration.
   also record the analysis and live acceleration vectors and a simulation
   envelope flag. A transfer exceeding live dynamics is not executable and
   is identified in the completion dialog.
+- The AT4-style `velocity` string is in m/s: original painting target speed
+  for painting groups, sampled robot-base TCP path length divided by the
+  complete assigned transfer gap for spray-off groups (including both
+  neighbouring painting endpoints). This is a descriptive average, not a
+  constant-speed command or joint velocity; it may be zero for a stationary
+  TCP or rotation-only transfer. Exact joint derivatives and timing remain
+  unchanged. CSV has no velocity column, matching AT4's base schema.
 - `spray_on` is **the state for the following interval**. The last painting
   sample switches the spray off; all intermediate transfer samples are off;
   the next painting start switches it on. There are no duplicate timestamps.

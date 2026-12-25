@@ -13,7 +13,7 @@ import numpy as np
 from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
 from core.at4_merge import _number, save_merged_at4
 
-AT5_COLUMNS=AT4_WAYPOINT_COLUMNS+("phase","spray_on","validation_scope","execution_preflight_required")
+AT5_COLUMNS=AT4_WAYPOINT_COLUMNS+("spray_on",)
 SCOPE="PAINT_AND_TRANSFER_SIMULATION"
 
 
@@ -134,20 +134,26 @@ def build_at5_payload(phases, robot_name, source_groups):
         n=len(g["time_s"])
         if n<1 or any(len(g[k])!=n for k in ("world_x_m","poses","joints","spray_on","joint_velocity_rad_s","joint_acceleration_rad_s2")):
             raise ValueError("AT5 result sample counts differ")
-        for j,(t,x,pose,q,v,a,on) in enumerate(zip(g["time_s"],g["world_x_m"],g["poses"],g["joints"],
+        for j,(t,x,pose,q,v,acc,on) in enumerate(zip(g["time_s"],g["world_x_m"],g["poses"],g["joints"],
                                   g["joint_velocity_rad_s"],g["joint_acceleration_rad_s2"],g["spray_on"])):
-            if (not np.isfinite([t,x,*pose,*q,*v,*a]).all() or len(pose)!=7 or any(len(y)!=7 for y in (q,v,a))
+            if (not np.isfinite([t,x,*pose,*q,*v,*acc]).all() or len(pose)!=7 or any(len(y)!=7 for y in (q,v,acc))
                     or abs(np.linalg.norm(pose[3:])-1)>1e-7
                     or (previous is not None and (t<=previous or x<=previous_world))
                     or abs(x-origin-speed*t)>3e-9
                     or on!=int(paint and j<n-1)):
                 raise ValueError("Invalid AT5 output sample or spray flag")
-            if not paint and np.any(np.abs(a)>analysis_acc+1e-9):
+            if not paint and np.any(np.abs(acc)>analysis_acc+1e-9):
                 raise ValueError("AT5 transfer sample exceeds its declared acceleration limit")
-            if not paint and g["live_dynamics_passed"] and np.any(np.abs(a)>live_acc+1e-9):
+            if not paint and g["live_dynamics_passed"] and np.any(np.abs(acc)>live_acc+1e-9):
                 raise ValueError("AT5 live transfer dynamics flag contradicts sample")
-            rows.append([t,x,*pose,g["group_id"],g["phase"],on,SCOPE,1]);previous=t;previous_world=x
-        if not paint:count+=1
+            rows.append([t,x,*pose,g["group_id"],on]);previous=t;previous_world=x
+        if not paint:
+            path=np.vstack((a["poses"][-1][:3],np.asarray(g["poses"],float)[:,:3],b["poses"][0][:3]))
+            average=float(np.linalg.norm(np.diff(path,axis=0),axis=1).sum()/(b["time_s"][0]-a["time_s"][-1]))
+            velocity=float(_number(g.get("velocity"),"transfer TCP speed"))
+            if velocity<0 or not math.isclose(velocity,average,rel_tol=1e-9,abs_tol=1e-12):
+                raise ValueError("AT5 transfer velocity does not match sampled TCP distance and assigned gap")
+            count+=1
     stream=io.StringIO(newline="")
     writer=csv.writer(stream);writer.writerow(AT5_COLUMNS);writer.writerows(rows)
     return dict(csv=stream.getvalue().encode("utf-8"),joints=json.dumps(phases,allow_nan=False,indent=2).encode("utf-8"),
