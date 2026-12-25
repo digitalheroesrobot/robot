@@ -73,7 +73,7 @@ class OperatorHMI(QMainWindow):
     page_selected = Signal(str)
     product_selected = Signal(object)
     start_requested = Signal(object)
-    stop_requested = Signal()
+    pause_resume_requested = Signal()
     reset_requested = Signal()
     retry_environment = Signal()
     MENU = (("REAL", "📷"), ("SIMULATION", "🎮"), ("ANALYSIS", "📊"),
@@ -86,13 +86,14 @@ class OperatorHMI(QMainWindow):
         self.selected_product = ""
         self._environment_ready = False
         self._operation_state = "READY"
-        self._operation_started_since_reset = False
+        self._operation_safety_check = None
         self._operation_elapsed_seconds = 0.0
         self._operation_timer_started_at = None
         self._last_robot_mode = "REAL"
         self.active_page = "REAL"
         self.expanded_view = None
         self._shutdown_callback = None
+        self._shutdown_guard = None
         self._shutdown_started = False
         self._build_ui()
         self._clock = QTimer(self)
@@ -300,12 +301,12 @@ class OperatorHMI(QMainWindow):
         reset_button.setIconSize(QSize(30, 30))
         reset_button.setMinimumSize(230, 68)
         reset_button.setEnabled(False)
-        reset_button.setToolTip("RESET is available only after STOP has completed.")
+        reset_button.setToolTip("RESET is available after all robots are paused.")
         controls.addWidget(reset_button)
         self.control_buttons.append(reset_button)
         self.start_button, self.stop_button, self.reset_button = self.control_buttons
         self.start_button.clicked.connect(lambda: self.start_requested.emit(self.selected_product))
-        self.stop_button.clicked.connect(self.stop_requested.emit)
+        self.stop_button.clicked.connect(self.pause_resume_requested.emit)
         self.reset_button.clicked.connect(self.reset_requested.emit)
         center_layout.addLayout(controls)
 
@@ -780,9 +781,14 @@ class OperatorHMI(QMainWindow):
         environment_ready = has_product and self._environment_ready
         state = self._operation_state
 
-        self.start_button.setEnabled(environment_ready and state == "READY")
+        operation_safe = (
+            self._operation_safety_check is None or self._operation_safety_check()
+        )
+        self.start_button.setEnabled(
+            environment_ready and state == "READY" and operation_safe
+        )
         self.stop_button.setEnabled(state in ("RUNNING", "PAUSED", "PAUSE_FAILED"))
-        self.reset_button.setEnabled(state in ("PAUSED", "PAUSE_FAILED", "RESET_FAILED", "STOPPED"))
+        self.reset_button.setEnabled(state in ("PAUSED", "PAUSE_FAILED", "RESET_FAILED"))
 
         self.start_button.setText("START")
         if state == "PAUSING":
@@ -821,7 +827,7 @@ class OperatorHMI(QMainWindow):
             else "PAUSE is available only while painting is active."
         )
         self.reset_button.setToolTip(
-            "Return all active robots to HOME, then clear the saved task state." if state in ("PAUSED", "PAUSE_FAILED", "STOPPED", "RESET_FAILED")
+            "Return all active robots to HOME, then clear the saved task state." if state in ("PAUSED", "PAUSE_FAILED", "RESET_FAILED")
             else "RESET is available after all robots are paused."
         )
 
@@ -830,18 +836,16 @@ class OperatorHMI(QMainWindow):
         previous = self._operation_state
         if normalized in (
             "READY", "RUNNING", "PAUSING", "PAUSED", "PAUSE_FAILED",
-            "STOPPING", "STOPPED", "STOP_FAILED", "RESETTING", "RESET_FAILED",
+            "RESETTING", "RESET_FAILED",
         ):
             self._operation_state = normalized
         if normalized == "RUNNING":
-            self._operation_started_since_reset = True
             if self._operation_timer_started_at is None:
                 self._operation_timer_started_at = time.monotonic()
         elif normalized == "READY" and previous == "RESETTING":
             if self._operation_timer_started_at is not None:
                 self._operation_elapsed_seconds += max(0.0, time.monotonic() - self._operation_timer_started_at)
                 self._operation_timer_started_at = None
-            self._operation_started_since_reset = False
         self._refresh_start_enabled()
         if message:
             self.start_button.setToolTip(message)
@@ -900,8 +904,11 @@ class OperatorHMI(QMainWindow):
 
         if page in ("REAL", "SIMULATION") and page != self._last_robot_mode:
             if (
-                self._operation_started_since_reset
-                or self._operation_state != "READY"
+                self._operation_state != "READY"
+                or (
+                    self._operation_safety_check is not None
+                    and not self._operation_safety_check()
+                )
             ):
                 for name, button in self.menu_buttons.items():
                     button.setChecked(name == self.active_page)
@@ -970,6 +977,13 @@ class OperatorHMI(QMainWindow):
     def set_shutdown_callback(self, callback):
         self._shutdown_callback = callback
 
+    def set_shutdown_guard(self, callback):
+        self._shutdown_guard = callback
+
+    def set_operation_safety_check(self, callback):
+        self._operation_safety_check = callback
+        self._refresh_start_enabled()
+
     def update_shutdown_progress(self, message):
         if not hasattr(self, "_shutdown_dialog"):
             dialog = QDialog(self)
@@ -1009,6 +1023,24 @@ class OperatorHMI(QMainWindow):
     def closeEvent(self, event):
         if self._shutdown_started:
             event.accept()
+            return
+        if self._operation_state != "READY":
+            event.ignore()
+            QMessageBox.warning(
+                self,
+                "RESET REQUIRED",
+                "The Operator Station can close only after RESET has successfully "
+                "returned every active robot to HOME.",
+            )
+            return
+        if self._shutdown_guard is not None and not self._shutdown_guard():
+            event.ignore()
+            QMessageBox.warning(
+                self,
+                "ROBOT PROCESS STILL ACTIVE",
+                "The Operator Station cannot close while a painting or HOME process "
+                "is still running. Verify that RESET has completed.",
+            )
             return
         self._shutdown_started = True
         event.ignore()
