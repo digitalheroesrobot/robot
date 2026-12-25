@@ -2789,10 +2789,12 @@ class MainWindow(QMainWindow):
                 row_layout.addWidget(group_editor)
                 method_editor=SurfaceListComboBox()
                 method_editor.setAccessibleName("Surface type and painting method")
-                method_editor.addItem("Needs review",None)
-                for method,label in METHOD_LABELS.items():
-                    method_editor.addItem(label,method)
-                method_editor.setCurrentIndex(max(0,method_editor.findData(suggested.get("recommended_method"))))
+                if suggested["type"]=="invalid":
+                    method_editor.addItem("Invalid geometry",None)
+                else:
+                    for method,label in METHOD_LABELS.items():
+                        method_editor.addItem(label,method)
+                    method_editor.setCurrentIndex(max(0,method_editor.findData(suggested.get("recommended_method") or "auto")))
                 method_editor.setToolTip("Painting surface type / method; existing CAD and ATX checks still apply.")
                 method_editor.setMinimumWidth(0)
                 method_editor.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
@@ -2898,6 +2900,8 @@ class MainWindow(QMainWindow):
         self._build_patch_rows()
         catalogue=self._effective_geometry_groups()
         self.viewer.update_painting_catalogue(catalogue)
+        if self.current_stage2_result is not None:
+            self._refresh_patch_progress()
         if self.current_stage2_result is None:
             self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
         if focused is not None:

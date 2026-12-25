@@ -112,7 +112,7 @@ class TestPaintingGeometry(unittest.TestCase):
     def test_small_and_incomplete_bore_remain_visible(self):
         for params in [dict(radius=10),dict(complete=False)]:
             v,f=cylinder(inward=True,**params); p=self.classify(v,f)['patches'][0]
-            self.assertEqual(p['type'],'hole'); self.assertIsNone(p['recommended_method'])
+            self.assertEqual(p['type'],'hole'); self.assertEqual(p['recommended_method'],'auto')
 
     def flange(self,radius=10.,threshold=45.,two_rims=False):
         v,f=cylinder(radius,inward=True)
@@ -167,7 +167,7 @@ class TestPaintingGeometry(unittest.TestCase):
         restored=effective_painting_catalogue(result,sprayer_diameter_mm=15.)
         self.assertNotIn('attached_to',restored['patches'][0])
         self.assertEqual(restored['patches'][0]['type'],'hole')
-        self.assertIsNone(restored['patches'][0]['recommended_method'])
+        self.assertEqual(restored['patches'][0]['recommended_method'],'auto')
         self.assertEqual(restored['group_count'],3)
         self.assertEqual(result['patches'][0]['attached_to'],2)
 
@@ -209,14 +209,24 @@ class TestPaintingGeometry(unittest.TestCase):
         self.assertEqual(colors.shape,(len(f),3))
         self.assertFalse(np.array_equal(colors[0],colors[-1]))
 
-    def test_uncertain_and_invalid_are_not_recommended(self):
+    def test_uncertain_defaults_to_automatic_but_invalid_is_not_recommended(self):
         v,f=square(); c=self.classify(v,f,classification='uncertain')
-        self.assertEqual(c['patches'][0]['type'],'review')
-        self.assertEqual(recommended_methods(c,[0,0,1]),{})
+        self.assertEqual(c['patches'][0]['type'],'surface')
+        self.assertEqual(recommended_methods(c,[0,0,1]),{13:'auto'})
         f[0]=[0,0,1]; c=self.classify(v,f,classification='planar')
         self.assertEqual(c['patches'][0]['type'],'invalid')
         self.assertEqual(recommended_methods(c,[0,0,1]),{})
         self.assertEqual(len(set(color for _,color in TYPES.values())),len(TYPES))
+
+    def test_legacy_catalogue_automatic_fallback_keeps_ids_and_invalid_blocked(self):
+        legacy={"patches":[dict(patch_id=1,group_id=4,type="review",recommended_method=None),
+                           dict(patch_id=2,group_id=5,type="invalid",recommended_method=None)]}
+        result=effective_painting_catalogue(legacy)
+        self.assertEqual(result["patches"][0]["recommended_method"],"auto")
+        self.assertEqual(result["patches"][0]["group_id"],4)
+        self.assertIsNone(result["patches"][1]["recommended_method"])
+        self.assertEqual(result["patches"][1]["type"],"invalid")
+        self.assertIsNone(legacy["patches"][0]["recommended_method"])
 
     def test_invalid_vertical(self):
         with self.assertRaises(ValueError):self.classify(*square(),vertical=[0,0,0])
@@ -263,8 +273,8 @@ class TestPaintingGeometry(unittest.TestCase):
         self.assertEqual(rotated['patches'][0]['group_id'],99)
         self.assertEqual(rotated['patches'][0]['type'],'circle')
         review=effective_painting_catalogue(c,overrides={'13':{'method':None}})
-        self.assertEqual(review['patches'][0]['type'],'review')
-        self.assertIsNone(review['patches'][0]['recommended_method'])
+        self.assertEqual(review['patches'][0]['type'],'surface')
+        self.assertEqual(review['patches'][0]['recommended_method'],'auto')
 
     def test_group_type_validation(self):
         self.assertEqual(mixed_painting_groups({1:7,2:7},{1:'side_surface',2:'circular'}),[7])
@@ -508,7 +518,8 @@ class TestPaintingGeometry(unittest.TestCase):
             self.assertIn("Vertical side surface",first["type_marker"].text())
             self.assertEqual(first["method"].currentData(),"side_surface")
             self.assertEqual(window.patch_row_widgets[1]["method"].currentText(),"Circular")
-            self.assertEqual(window.patch_row_widgets[2]["method"].currentText(),"Needs review")
+            self.assertEqual(window.patch_row_widgets[2]["method"].currentText(),"Automatic")
+            self.assertEqual(window.patch_row_widgets[2]["method"].findText("Needs review"),-1)
             for editor in (first["method"],first["decision"],first["group"]):
                 self.assertGreaterEqual(editor.height(),26, f"Collapsed {editor.accessibleName()}: {editor.height()}px")
                 self.assertTrue(editor.currentText())

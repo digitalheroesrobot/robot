@@ -7,7 +7,7 @@ from core.internal_bore import detect_bore
 # Stable colors shared by the viewer and summary, independent of patch id.
 TYPES={"hole":("Hole / bore", "#F59E42"), "circle":("Circle / round surface", "#3B9CFF"),
        "side_surface":("Vertical side surface", "#2AC5A0"), "surface":("Automatic surface", "#B59AF5"),
-       "review":("Needs review", "#F4D35E"), "invalid":("Invalid geometry", "#E65C63")}
+       "review":("Automatic surface (unclassified)", "#F4D35E"), "invalid":("Invalid geometry", "#E65C63")}
 
 
 def _vertical(value):
@@ -23,6 +23,18 @@ def _surface_method(normal,coherence,vertical):
     if coherence>=.25 and abs(np.dot(normal,vertical))<=.5:
         return "side_surface","side_surface"
     return "surface","auto"
+
+
+def _automatic_method_fallback(record):
+    """Supply a generic planner for unresolved valid geometry, never for invalid CAD."""
+    if record.get("type")=="invalid":
+        return record
+    if record.get("recommended_method") is None:
+        if record.get("type")=="review":
+            record["type"]="surface"
+        record["recommended_method"]="auto"
+        record["reason"]=record.get("reason","Unclassified geometry")+"; Automatic method fallback"
+    return record
 
 
 def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(0.,0.,1.), *, sprayer_diameter_mm=None):
@@ -91,6 +103,7 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
     assignments=automatic_painting_groups(records,neighbors)
     for r in records:
         r['group_id']=assignments[r['patch_id']]
+        _automatic_method_fallback(r)
     return dict(patches=records,counts=dict(Counter(r['type'] for r in records)),world_vertical_local=vertical.tolist(),
                 neighbors={str(pid):sorted(adj) for pid,adj in neighbors.items()},
                 group_count=len(set(assignments.values())),sprayer_diameter_mm=sprayer_diameter_mm,scope='GEOMETRY_SUGGESTIONS_ONLY')
@@ -101,7 +114,8 @@ def recommended_methods(catalogue,world_vertical):
     vertical=_vertical(world_vertical);result={}
     for r in catalogue.get('patches',[]):
         if r.get('attached_to') is not None:continue
-        method=r.get('recommended_method')
+        if r.get('type')=='invalid':continue
+        method=r.get('recommended_method') or 'auto'
         # Side designation is pose-dependent; circle and hole are intrinsic.
         if r.get('type') in ('surface','side_surface') and 'normal_local' in r:
             _,method=_surface_method(r['normal_local'],r['normal_coherence'],vertical)
@@ -247,9 +261,11 @@ def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None,
         if 'method' in edit:
             method=edit['method']
             if r['type']!='invalid' and method is None:
-                r.update(type='review',recommended_method=None)
+                r.update(type='surface',recommended_method='auto')
             elif method in METHOD_TYPES and r['type']!='invalid':
                 r.update(type=METHOD_TYPES[method],recommended_method=method)
+    for r in records:
+        _automatic_method_fallback(r)
     by_id={r['patch_id']:r for r in records}
     for r in records:
         if r.get('attached_to') is not None:
