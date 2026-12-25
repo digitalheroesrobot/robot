@@ -794,8 +794,10 @@ class PaintingOrchestrator(QObject):
         try:
             stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
             return stat.rsplit(")", 1)[-1].strip().split()[0] != "Z"
-        except (FileNotFoundError, IndexError, OSError):
+        except FileNotFoundError:
             return False
+        except (IndexError, OSError):
+            return True
 
     @staticmethod
     def _process_argument(raw_command, name):
@@ -868,12 +870,12 @@ class PaintingOrchestrator(QObject):
             for item in processes:
                 try:
                     groups.add(os.getpgid(item["pid"]))
-                except ProcessLookupError:
+                except OSError:
                     pass
             for group in groups:
                 try:
                     os.killpg(group, signal.SIGINT)
-                except ProcessLookupError:
+                except OSError:
                     pass
             deadline = time.monotonic() + 2.0
             while time.monotonic() < deadline and any(
@@ -888,7 +890,7 @@ class PaintingOrchestrator(QObject):
                 ):
                     try:
                         os.killpg(group, signal.SIGTERM)
-                    except ProcessLookupError:
+                    except OSError:
                         pass
             deadline = time.monotonic() + 1.0
             while time.monotonic() < deadline and any(
@@ -903,7 +905,7 @@ class PaintingOrchestrator(QObject):
                 ):
                     try:
                         os.killpg(group, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except OSError:
                         pass
             deadline = time.monotonic() + 1.0
             while time.monotonic() < deadline and any(
