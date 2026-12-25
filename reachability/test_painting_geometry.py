@@ -336,7 +336,8 @@ class TestPaintingGeometry(unittest.TestCase):
         path=Path(__file__).with_name("main_window.py")
         if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
         tree=ast.parse(path.read_text())
-        names={"SurfaceListComboBox","SurfaceListSpinBox","SurfaceReviewCheckBox","SurfaceSelectionRow","_scroll_surface_list"}
+        names={"SurfaceListComboBox","SurfaceReviewCheckBox","SurfaceSelectionRow","_scroll_surface_list",
+               "_surface_group_choices","_fill_surface_group_selector"}
         ns={**vars(QtCore),**vars(QtGui),**vars(QtWidgets),
             "DECISION_PAINT":"paint","DECISION_NO_PAINT":"no_paint","DECISION_REQUIRES_INSPECTION":"requires"}
         nodes=[n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name in names]
@@ -347,10 +348,17 @@ class TestPaintingGeometry(unittest.TestCase):
         scroll.setWidgetResizable(True)
         scroll.resize(370,220)
         body=QtWidgets.QWidget()
+        hud_style=next(n.args[0].value for n in ast.walk(tree)
+                       if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)
+                       and n.func.attr=="setStyleSheet" and isinstance(n.func.value,ast.Attribute)
+                       and n.func.value.attr=="patch_rows_container")
+        body.setStyleSheet(hud_style)
         layout=QtWidgets.QVBoxLayout(body)
         panel=QtWidgets.QWidget()
         records=[dict(patch_id=i,type="side_surface",recommended_method="side_surface",group_id=i+1,
                       reason="Vertical surface") for i in range(8)]
+        records[1].update(type="circle",recommended_method="circular",reason="Circular face")
+        records[2].update(type="hole",recommended_method=None,reason="Bore needs review")
         decisions=["paint","no_paint","requires"]+["paint"]*5
         window=SimpleNamespace(patch_inspection={i:dict(inspected=i!=2,decision=decisions[i]) for i in range(8)},
             _clear_patch_rows=Mock(),patch_inspection_panel=panel,patch_rows_layout=layout,patch_row_widgets={},
@@ -366,9 +374,19 @@ class TestPaintingGeometry(unittest.TestCase):
             self.assertTrue(first["checkbox"].isChecked())
             self.assertIn("Vertical side surface",first["type_marker"].text())
             self.assertEqual(first["method"].currentData(),"side_surface")
-            self.assertEqual(first["group"].value(),1)
+            self.assertEqual(window.patch_row_widgets[1]["method"].currentText(),"Circular")
+            self.assertEqual(window.patch_row_widgets[2]["method"].currentText(),"Needs review")
+            for editor in (first["method"],first["decision"],first["group"]):
+                self.assertGreaterEqual(editor.height(),26, f"Collapsed {editor.accessibleName()}: {editor.height()}px")
+                self.assertTrue(editor.currentText())
+            self.assertEqual(first["group"].currentData(),1)
+            self.assertEqual(first["group"].currentText(),"1")
+            self.assertEqual(first["group"].itemData(first["group"].count()-1),9)
             for i,expected in enumerate(decisions):
                 self.assertEqual(window.patch_row_widgets[i]["decision"].currentData(),expected)
+                self.assertEqual(window.patch_row_widgets[i]["decision"].currentText(),
+                                 {"paint":"Paint","no_paint":"No Paint","requires":"Review required"}[expected])
+                self.assertTrue(window.patch_row_widgets[i]["method"].currentText())
             checkbox=first["checkbox"]
             pos=QtCore.QPointF(checkbox.rect().center())
             checked=checkbox.grab().toImage().pixelColor(5,5)
@@ -378,7 +396,7 @@ class TestPaintingGeometry(unittest.TestCase):
             self.assertFalse(checkbox.isChecked())
             self.assertNotEqual(checked,checkbox.grab().toImage().pixelColor(5,5))
             window._on_patch_inspected_changed.assert_called_once_with(0,False)
-            for editor in (first["decision"],first["method"],first["group"],first["group"].lineEdit()):
+            for editor in (first["decision"],first["method"],first["group"]):
                 editor.setFocus()
                 app.processEvents()
                 scroll.verticalScrollBar().setValue(0)
@@ -390,8 +408,18 @@ class TestPaintingGeometry(unittest.TestCase):
                 self.assertGreater(scroll.verticalScrollBar().value(),0)
                 self.assertEqual(first["decision"].currentData(),"paint")
                 self.assertEqual(first["method"].currentData(),"side_surface")
-                self.assertEqual(first["group"].value(),1)
+                self.assertEqual(first["group"].currentData(),1)
             window._on_patch_decision_changed.assert_not_called()
+            window._edit_geometry_group.assert_not_called()
+            # Explicit selections still work and newly allocated groups become normal options.
+            first["group"].setCurrentIndex(first["group"].findData(9))
+            window._edit_geometry_group.assert_called_once_with(0,group_id=9)
+            window._edit_geometry_group.reset_mock()
+            records[0]["group_id"]=9
+            choices=ns["_surface_group_choices"]({"patches":records})
+            self.assertEqual(choices[-1],("New: 10",10))
+            ns["_fill_surface_group_selector"](first["group"],choices,9)
+            self.assertEqual(first["group"].currentText(),"9")
             window._edit_geometry_group.assert_not_called()
         finally:
             scroll.close()

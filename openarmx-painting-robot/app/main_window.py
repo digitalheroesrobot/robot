@@ -154,25 +154,45 @@ def _scroll_surface_list(editor, event):
 
 
 class SurfaceListComboBox(QComboBox):
-    """Mouse wheel belongs to the surface list, never the closed editor."""
+    """HUD dropdown with a consistent arrow and non-editing wheel behavior."""
     def wheelEvent(self, event):
         _scroll_surface_list(self, event)
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # The HUD stylesheet reserves the arrow area; draw a visible chevron
+        # even when the platform theme supplies no native dropdown icon.
+        painter=QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        pen=QPen(QColor("#39D9ED" if self.isEnabled() else "#7496A5"),1.8)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        x,y=self.width()-11,self.height()//2
+        painter.drawLine(x-4,y-2,x,y+2)
+        painter.drawLine(x,y+2,x+4,y-2)
+        painter.end()
 
-class SurfaceListSpinBox(QSpinBox):
-    """Allow clicks and keyboard edits, but let wheel scrolling reach the list."""
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.lineEdit().installEventFilter(self)
 
-    def wheelEvent(self, event):
-        _scroll_surface_list(self, event)
+def _surface_group_choices(catalogue):
+    """Offer every assigned ID and one new ID, without expanding sparse IDs."""
+    ids = sorted({int(r["group_id"]) for r in catalogue.get("patches", [])})
+    new_id = (ids[-1]+1) if ids else 1
+    if new_id > 2147483647:
+        used = set(ids)
+        new_id = next(i for i in range(1,len(ids)+2) if i not in used)
+    return [(str(gid),gid) for gid in ids]+[(f"New: {new_id}",new_id)]
 
-    def eventFilter(self, watched, event):
-        if watched is self.lineEdit() and event.type() == QEvent.Wheel:
-            _scroll_surface_list(self, event)
-            return True
-        return super().eventFilter(watched, event)
+
+def _fill_surface_group_selector(combo, choices, selected_id):
+    """Refresh available groups without persisting implicit selection changes."""
+    blocked = combo.blockSignals(True)
+    try:
+        combo.clear()
+        for label,group_id in choices:
+            combo.addItem(label,group_id)
+        combo.setCurrentIndex(combo.findData(int(selected_id)))
+    finally:
+        combo.blockSignals(blocked)
 
 
 class SurfaceReviewCheckBox(QCheckBox):
@@ -2129,17 +2149,17 @@ class MainWindow(QMainWindow):
                 text-align: left; font-size: 13px; font-weight: 600; padding: 2px 3px;
             }
             QFrame#PatchRow QPushButton:hover { color: #00E5FF; }
-            QFrame#PatchRow QComboBox, QFrame#PatchRow QSpinBox {
+            QFrame#PatchRow QComboBox {
                 background: #142633; color: #DAEAF2; border: 1px solid #304858;
-                border-radius: 4px; padding: 2px 7px; font-size: 13px;
-                min-height: 0px; min-width: 0px;
+                border-radius: 4px; padding: 2px 5px; font-size: 13px;
+                min-height: 24px; max-height: 24px;
             }
-            QFrame#PatchRow QComboBox:disabled, QFrame#PatchRow QSpinBox:disabled {
+            QFrame#PatchRow QComboBox:disabled {
                 color: #91AAB9; background: #14202A;
             }
-            QFrame#PatchRow QComboBox { padding-right: 21px; }
-            QFrame#PatchRow QComboBox::drop-down { width: 20px; border: none; }
-            QFrame#PatchRow QSpinBox::up-button, QFrame#PatchRow QSpinBox::down-button { width: 16px; }
+            QFrame#PatchRow QComboBox { padding-right: 18px; }
+            QFrame#PatchRow QComboBox::drop-down { width: 18px; border: none; }
+            QFrame#PatchRow QComboBox::down-arrow { width: 0px; height: 0px; }
         """)
 
         self.patch_rows_layout = QVBoxLayout(
@@ -2602,6 +2622,7 @@ class MainWindow(QMainWindow):
         from core.painting_geometry import TYPES
         catalogue=self._effective_geometry_groups()
         by_id={int(p["patch_id"]):p for p in catalogue.get("patches",[])}
+        group_choices=_surface_group_choices(catalogue)
         for patch_id in sorted(self.patch_inspection,
                                key=lambda pid:(by_id.get(pid,{}).get("group_id",2147483647),pid)):
 
@@ -2711,14 +2732,12 @@ class MainWindow(QMainWindow):
                 group_label=QLabel("Group")
                 group_label.setToolTip("Painting Group ID")
                 row_layout.addWidget(group_label)
-                group_editor=SurfaceListSpinBox()
+                group_editor=SurfaceListComboBox()
                 group_editor.setAccessibleName("Painting Group ID")
-                group_editor.setRange(1,2147483647)
-                group_editor.setKeyboardTracking(False)
-                group_editor.setValue(suggested["group_id"])
-                group_editor.setToolTip("Change Group ID; matching IDs collect surfaces in the same ATX group.")
-                group_editor.setFixedWidth(66)
-                group_editor.setFixedHeight(25)
+                _fill_surface_group_selector(group_editor,group_choices,suggested["group_id"])
+                group_editor.setToolTip("Select an existing or new Group ID; matching IDs collect surfaces in the same ATX group.")
+                group_editor.setFixedWidth(94)
+                group_editor.setFixedHeight(30)
                 row_layout.addWidget(group_editor)
                 method_editor=SurfaceListComboBox()
                 method_editor.setAccessibleName("Surface type and painting method")
@@ -2740,9 +2759,10 @@ class MainWindow(QMainWindow):
                     method_editor.setToolTip(suggested["reason"])
                 edit_row.addWidget(QLabel("Method"),0,0)
                 edit_row.addWidget(method_editor,1,0)
-                edit_row.setColumnStretch(0,3)
-                edit_row.setColumnStretch(1,2)
-                group_editor.valueChanged.connect(lambda value,pid=patch_id:self._edit_geometry_group(pid,group_id=value))
+                edit_row.setColumnStretch(0,5)
+                edit_row.setColumnStretch(1,4)
+                group_editor.currentIndexChanged.connect(lambda index,pid=patch_id,combo=group_editor:
+                    self._edit_geometry_group(pid,group_id=combo.currentData()) if index>=0 else None)
                 method_editor.currentIndexChanged.connect(lambda _,pid=patch_id,combo=method_editor:
                     self._edit_geometry_group(pid,method=combo.currentData()))
             decision_column=1 if suggested else 0
@@ -2803,6 +2823,12 @@ class MainWindow(QMainWindow):
             row=self.patch_row_widgets[patch_id]["row"]
             self.patch_rows_layout.removeWidget(row)
             self.patch_rows_layout.insertWidget(rank,row)
+            # Existing groups and the next new ID must be consistent across all rows.
+            choices=_surface_group_choices(catalogue)
+            for record in catalogue["patches"]:
+                widgets=self.patch_row_widgets.get(record["patch_id"])
+                if widgets and widgets["group"] is not None:
+                    _fill_surface_group_selector(widgets["group"],choices,record["group_id"])
         if "method" in edit:
             from core.painting_geometry import TYPES
             record=next(r for r in catalogue["patches"] if r["patch_id"]==patch_id)
