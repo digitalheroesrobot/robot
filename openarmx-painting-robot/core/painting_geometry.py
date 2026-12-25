@@ -288,8 +288,8 @@ SURFACE_BACKGROUND_ALPHA=41  # ~16% opacity, as in the original inspection view
 SURFACE_EXCLUDED_RGB=(101,108,115)
 
 
-def surface_picker_rgba(base_rgb, labels, focused=None, excluded=()):
-    """Retain display colors; focus one original surface or a group of surface IDs."""
+def surface_picker_rgba(base_rgb, labels, focused=None, excluded=(), *, opaque_selection=False):
+    """Focus original surfaces; assignment mode uses opaque contrast instead of fading CAD."""
     base=np.asarray(base_rgb,dtype=np.uint8)
     labels=np.asarray(labels)
     if base.shape!=(len(labels),3):
@@ -303,7 +303,14 @@ def surface_picker_rgba(base_rgb, labels, focused=None, excluded=()):
     if focused is not None:
         mask=labels==focused if np.isscalar(focused) else np.isin(labels,tuple(focused))
         if mask.any():
-            result[~mask,3]=SURFACE_BACKGROUND_ALPHA
+            if opaque_selection:
+                # Highlight selected cells without obscuring any other surface.
+                # White/shared areas are darkened; darker areas are brightened.
+                selected=result[mask,:3].astype(float)
+                bright=selected.mean(axis=1,keepdims=True)>=200.
+                result[mask,:3]=np.rint(np.where(bright,selected*.65,selected*.45+255*.55)).astype(np.uint8)
+            else:
+                result[~mask,3]=SURFACE_BACKGROUND_ALPHA
     return result
 
 

@@ -302,6 +302,22 @@ class TestPaintingGeometry(unittest.TestCase):
         np.testing.assert_array_equal(surface_picker_rgba(colors,labels,20,{20})[2],
                                       [*SURFACE_EXCLUDED_RGB,255])
 
+    def test_assignment_selection_keeps_all_surfaces_opaque(self):
+        from core.painting_geometry import robot_area_colors
+        labels=np.array([11,11,20,31,40])
+        memberships={11:("robot1",),20:("robot1","robot2","robot3"),31:("robot3",)}
+        colors=robot_area_colors(labels,memberships)
+        original=colors.copy()
+        rgba=surface_picker_rgba(colors,labels,(11,20),{40},opaque_selection=True)
+        np.testing.assert_array_equal(rgba[:,3],255)
+        self.assertFalse(np.array_equal(rgba[0,:3],colors[0]))
+        self.assertFalse(np.array_equal(rgba[2,:3],colors[2])) # bright shared area is highlighted too
+        np.testing.assert_array_equal(rgba[3,:3],colors[3])
+        np.testing.assert_array_equal(rgba[4,:3],SURFACE_EXCLUDED_RGB)
+        restored=surface_picker_rgba(colors,labels,None,{40},opaque_selection=True)
+        np.testing.assert_array_equal(restored[:4,:3],colors[:4])
+        np.testing.assert_array_equal(colors,original)
+
     def test_cell_mapping_never_uses_overlay_or_out_of_range_indices(self):
         labels=np.array([100,9,-1,9])
         self.assertEqual(surface_click_patch(labels,1),9)
@@ -604,6 +620,16 @@ class TestPaintingGeometry(unittest.TestCase):
         mesh.GetCellData.return_value.GetArray.return_value.Modified.assert_called_once()
         viewer._pose_actor.GetMapper.return_value.Update.assert_called_once()
         viewer.plotter.render.assert_called_once()
+        # Assignment mode never fades the neighboring cells or the CAD contours.
+        viewer._surface_robot_assignments={}
+        refresh(viewer)
+        np.testing.assert_array_equal(rgba[:,3],255)
+        viewer._product_edge_actor.GetProperty.return_value.SetOpacity.assert_called_with(.92)
+        from core.painting_geometry import robot_area_colors
+        expected=robot_area_colors(viewer.patch_labels,{})
+        np.testing.assert_array_equal(rgba[1,:3],expected[1])
+        self.assertFalse(np.array_equal(rgba[0,:3],expected[0]))
+        viewer._surface_robot_assignments=None
         viewer._selected_surface_group=(1,2)
         refresh(viewer)
         np.testing.assert_array_equal(rgba[:,3],255)

@@ -4960,7 +4960,7 @@ class ProductViewer(QWidget):
             base=robot_area_colors(self.patch_labels,owners)
         colors=surface_picker_rgba(base,self.patch_labels,
                                      getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
-                                     self._surface_excluded_ids)
+                                     self._surface_excluded_ids,opaque_selection=owners is not None)
         # Modify the active mapper's cell colors, not the CAD actor, scene or
         # camera. The original triangle order remains the picking index.
         # Explicitly invalidate the direct RGBA scalar array and mapper so
@@ -4976,7 +4976,7 @@ class ProductViewer(QWidget):
             mapper.Update()
         edge=getattr(self,"_product_edge_actor",None)
         if edge is not None:
-            edge.GetProperty().SetOpacity(.16 if self.selected_patch_id is not None else .92)
+            edge.GetProperty().SetOpacity(.16 if owners is None and self.selected_patch_id is not None else .92)
         self.plotter.render()
 
     def set_selected_patch(self, patch_id):
@@ -14917,7 +14917,7 @@ class ProductViewer(QWidget):
                 base=robot_area_colors(self.patch_labels,self._surface_robot_assignments)
             polydata.cell_data["Surface Selection RGBA"]=surface_picker_rgba(
                 base,self.patch_labels,getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
-                self._surface_excluded_ids)
+                self._surface_excluded_ids,opaque_selection=getattr(self,"_surface_robot_assignments",None) is not None)
             self._pose_actor=self.plotter.add_mesh(
                 polydata,scalars="Surface Selection RGBA",rgb=True,
                 preference="cell",show_scalar_bar=False,
@@ -15121,7 +15121,8 @@ class ProductViewer(QWidget):
                     self._product_edge_actor = self.plotter.add_mesh(
                         edge_mesh,
                         color="#263640",
-                        opacity=(.16 if self.display_mode=="patches" and self.selected_patch_id is not None else .92),
+                        opacity=(.16 if self.display_mode=="patches" and self.selected_patch_id is not None
+                                 and getattr(self,"_surface_robot_assignments",None) is None else .92),
                         style="wireframe",
                         line_width=1.35,
                         lighting=False,
