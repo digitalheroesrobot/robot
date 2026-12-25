@@ -2052,7 +2052,7 @@ class MainWindow(QMainWindow):
         )
         self.patch_progress_label.setObjectName("MetricValue")
         patch_layout.addWidget(self.patch_progress_label)
-        surface_hint=QLabel("Click a surface to select it. Shift-click adds/removes surfaces; double-click selects its Group ID. Assign the selection to a robot below.")
+        surface_hint=QLabel("Click a surface to select it. Shift-click adds/removes surfaces; double-click selects its Group ID. Click one or more robot buttons to add the selection to each robot.")
         surface_hint.setWordWrap(True)
         patch_layout.addWidget(surface_hint)
         from core.painting_geometry import ROBOT_AREA_COLORS
@@ -2065,6 +2065,7 @@ class MainWindow(QMainWindow):
         for i,(robot,color) in enumerate(ROBOT_AREA_COLORS.items(),1):
             button=QPushButton(f"Robot {i}")
             button.setStyleSheet(f"QPushButton {{ color: {color}; border: 1px solid {color}; padding: 6px; font-weight: bold; }}")
+            button.setToolTip(f"Add selected surfaces to Robot {i}; keep all existing robot assignments.")
             button.clicked.connect(lambda checked=False,r=robot:self._assign_selected_painting_area(r))
             buttons.addWidget(button)
             self.robot_area_buttons.append(button)
@@ -2072,7 +2073,7 @@ class MainWindow(QMainWindow):
         self.robot_area_counts=QLabel()
         self.robot_area_counts.setWordWrap(True)
         area_layout.addWidget(self.robot_area_counts)
-        clear_button=QPushButton("Clear selected assignment")
+        clear_button=QPushButton("Clear all robots from selection")
         clear_button.clicked.connect(lambda:self._assign_selected_painting_area(None))
         area_layout.addWidget(clear_button)
         self.robot_area_buttons.append(clear_button)
@@ -3158,9 +3159,9 @@ class MainWindow(QMainWindow):
                 and self.patch_inspection[int(p)]["decision"]==DECISION_PAINT}
 
     def _painting_area_ready(self):
+        from core.painting_geometry import painting_area_counts
         eligible=self._eligible_painting_areas()
-        return bool(eligible) and self._all_patches_inspected() and all(
-            self.painting_area_assignments.get(p) in ("robot1","robot2","robot3") for p in eligible)
+        return bool(eligible) and self._all_patches_inspected() and painting_area_counts(eligible,self.painting_area_assignments)["unassigned"]==0
 
     def _robot_paintable_mask(self, labels, allowed):
         from core.painting_geometry import robot_painting_mask
@@ -3201,6 +3202,9 @@ class MainWindow(QMainWindow):
         if not changed:
             self.status_bar.showMessage("Select reviewed paintable surfaces first.",8000)
             return
+        if updated==self.painting_area_assignments:
+            self.status_bar.showMessage("The selected surfaces already have this assignment.",8000)
+            return
         self.painting_area_assignments=updated
         self._atx_handoff=None
         self._side_optimization_handoff=None
@@ -3209,8 +3213,8 @@ class MainWindow(QMainWindow):
         self._refresh_patch_progress()
         self._refresh_workflow_ui()
         self._show_surface_identification_summary()
-        owner=robot.upper() if robot else "UNASSIGNED"
-        self.status_bar.showMessage(f"{len(changed)} SURFACES · {owner}",8000)
+        action=f"ADDED TO {robot.upper()}" if robot else "ALL ROBOT ASSIGNMENTS CLEARED"
+        self.status_bar.showMessage(f"{len(changed)} SURFACES · {action}",8000)
 
     def _painting_area_storage(self):
         from core.painting_geometry import painting_area_fingerprint
@@ -3225,7 +3229,7 @@ class MainWindow(QMainWindow):
             path,fingerprint=self._painting_area_storage()
             path.parent.mkdir(parents=True,exist_ok=True)
             temporary=path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"mesh_sha256":fingerprint,
+            temporary.write_text(json.dumps({"schema_version":2,"mesh_sha256":fingerprint,
                 "assignments":self.painting_area_assignments},indent=2),encoding="utf-8")
             temporary.replace(path)
         except Exception as exc:
@@ -3237,27 +3241,31 @@ class MainWindow(QMainWindow):
             if path.exists():
                 data=json.loads(path.read_text(encoding="utf-8"))
                 if data.get("mesh_sha256")==fingerprint:
-                    self.painting_area_assignments={int(p):r for p,r in data["assignments"].items()
-                        if int(p) in self.patch_inspection and r in ("robot1","robot2","robot3")}
+                    from core.painting_geometry import assigned_robots
+                    self.painting_area_assignments={int(p):assigned_robots(r) for p,r in data["assignments"].items()
+                        if int(p) in self.patch_inspection and assigned_robots(r)}
         except Exception as exc:
             self.status_bar.showMessage(f"PAINTING AREA RESTORE FAILED: {exc}",15000)
 
     def _refresh_area_display(self):
-        from core.painting_geometry import ROBOT_AREA_COLORS
+        from core.painting_geometry import assigned_robots, robot_area_color, painting_area_counts
         active=self.current_stage2_result is not None
         self.robot_area_controls.setVisible(active and self.active_stage==STAGE_SURFACE_IDENTIFICATION)
         eligible=self._eligible_painting_areas()
         owners=self.painting_area_assignments
         for pid,widgets in self.patch_row_widgets.items():
-            owner=owners.get(pid) if active and pid in eligible else None
+            robots=assigned_robots(owners.get(pid)) if active and pid in eligible else ()
             badge=widgets["owner"]
             badge.setVisible(active)
-            badge.setText(owner.upper() if owner else ("Unassigned" if pid in eligible else "Not assigned"))
-            badge.setStyleSheet("font-weight: 600; color: "+ROBOT_AREA_COLORS.get(owner,"#AFC3D0"))
+            badge.setText(" + ".join(r.upper() for r in robots) if robots else ("Unassigned" if pid in eligible else "Not assigned"))
+            badge.setStyleSheet("font-weight: 600; color: "+(robot_area_color(robots) if robots else "#AFC3D0"))
         if active:
             self.viewer.set_surface_robot_assignments({p:r for p,r in owners.items() if p in eligible})
-        counts=[sum(owners.get(p)==r for p in eligible) for r in ROBOT_AREA_COLORS]
-        self.robot_area_counts.setText(f"R1 {counts[0]}   ·   R2 {counts[1]}   ·   R3 {counts[2]}   ·   Unassigned {len(eligible)-sum(counts)}")
+        counts=painting_area_counts(eligible,owners)
+        per=counts["per_robot"]
+        self.robot_area_counts.setText(
+            f"R1 {per['robot1']}   ·   R2 {per['robot2']}   ·   R3 {per['robot3']}\n"
+            f"Assigned {counts['assigned']}/{len(eligible)}   ·   Shared {counts['overlap']}   ·   Unassigned {counts['unassigned']}")
         self._refresh_area_buttons()
 
     def _refresh_area_buttons(self):
@@ -3271,7 +3279,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_patch_progress(self):
         eligible=self._eligible_painting_areas()
-        selected=sum(p in self.painting_area_assignments for p in eligible)
+        from core.painting_geometry import painting_area_counts
+        selected=painting_area_counts(eligible,self.painting_area_assignments)["assigned"]
         percentage=round(100*selected/len(eligible)) if eligible else 0
         pending=sum(not r.get("inspected") for r in self.patch_inspection.values())
         self.patch_progress_label.setText(f"PAINTING AREAS ASSIGNED: {selected} / {len(eligible)} · {pending} to review")
@@ -9304,13 +9313,17 @@ class MainWindow(QMainWindow):
             else "color: #FFD740;"
         )
 
+        from core.painting_geometry import painting_area_counts
+        eligible=self._eligible_painting_areas()
+        assigned_count=painting_area_counts(eligible,self.painting_area_assignments)["assigned"]
+
         self.analysis_summary.setText(
             f"SURFACE COVERAGE: {total:,} / {total:,} (100%)\n"
             f"PAINT: {paint_count:,}\n"
             f"UNPAINT: {no_paint_count:,}\n"
             f"REVIEW REQUIRED: {requires_count:,}\n"
             f"DECIDED: {inspected:,} / {total:,}\n"
-            f"ASSIGNED: {sum(p in self.painting_area_assignments for p in self._eligible_painting_areas())} / {len(self._eligible_painting_areas())}"
+            f"ASSIGNED: {assigned_count} / {len(eligible)}"
         )
 
 

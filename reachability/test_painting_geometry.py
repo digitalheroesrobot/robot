@@ -33,22 +33,45 @@ class TestPaintingGeometry(unittest.TestCase):
     def classify(self,v,f,classification='curved',vertical=(0,0,1)):
         return classify_painting_geometry(v,f,np.full(len(f),13),[dict(patch_id=13,classification=classification)],vertical)
 
-    def test_robot_ownership_exclusive_and_linked_holes(self):
-        from core.painting_geometry import assign_robot_area, robot_painting_mask, robot_area_colors
+    def test_robot_shared_assignments_and_linked_holes(self):
+        from core.painting_geometry import assign_robot_area, robot_painting_mask, robot_area_colors, painting_area_counts
         catalogue={"patches":[{"patch_id":5,"attached_to":2},{"patch_id":2},{"patch_id":3}]}
         owners,assigned=assign_robot_area({},[2,9],{2,3,5},catalogue,"robot1")
-        self.assertEqual(owners,{2:"robot1",5:"robot1"})
+        self.assertEqual(owners,{2:("robot1",),5:("robot1",)})
         self.assertEqual(assigned,{2,5})
         owners,_=assign_robot_area(owners,[5,3],{2,3,5},catalogue,"robot3")
-        self.assertEqual(owners,{2:"robot3",3:"robot3",5:"robot3"})
+        self.assertEqual(owners,{2:("robot1","robot3"),3:("robot3",),5:("robot1","robot3")})
         labels=np.array([2,3,5,7]); approved=np.array([True,False,True,True])
-        np.testing.assert_array_equal(robot_painting_mask(labels,approved,owners,"robot3"),[True,False,True,False])
-        self.assertFalse(robot_painting_mask(labels,approved,owners,"robot1").any())
+        for robot in ("robot1","robot3"):
+            np.testing.assert_array_equal(robot_painting_mask(labels,approved,owners,robot),[True,False,True,False])
+        self.assertFalse(robot_painting_mask(labels,approved,owners,"robot2").any())
+        owners,_=assign_robot_area(owners,[2],{2,3,5},catalogue,"robot2")
+        self.assertEqual(owners[2],("robot1","robot2","robot3"))
+        self.assertEqual(owners[2],owners[5])
+        counts=painting_area_counts({2,3,5,7},owners)
+        self.assertEqual(counts,dict(assigned=3,overlap=2,unassigned=1,
+                                     per_robot={"robot1":2,"robot2":2,"robot3":3}))
         colors=robot_area_colors(labels,owners)
         np.testing.assert_array_equal(colors[0],colors[2])
         self.assertFalse(np.array_equal(colors[0],colors[3]))
+        self.assertFalse(np.array_equal(colors[0],colors[1]))
+        unchanged,_=assign_robot_area(owners,[2],{2,3,5},catalogue,"robot2")
+        self.assertEqual(unchanged,owners)
         owners,_=assign_robot_area(owners,[2],{2,3,5},catalogue,None)
-        self.assertEqual(owners,{3:"robot3"})
+        self.assertEqual(owners,{3:("robot3",)})
+
+    def test_legacy_assignment_migration_and_unique_coverage(self):
+        import json
+        from core.painting_geometry import assigned_robots, assign_robot_area, painting_area_counts
+        old={1:"robot1",2:"robot2"}
+        updated,_=assign_robot_area(old,[1],{1,2},{},"robot3")
+        self.assertEqual(updated,{1:("robot1","robot3"),2:("robot2",)})
+        roundtrip=json.loads(json.dumps(updated))
+        self.assertEqual(assigned_robots(roundtrip["1"]),("robot1","robot3"))
+        self.assertEqual(assigned_robots(["robot2","robot2","invalid"]),("robot2",))
+        self.assertEqual(assigned_robots("invalid"),())
+        self.assertEqual(painting_area_counts({1,2},updated)["assigned"],2)
+        self.assertEqual(painting_area_counts({1,2},updated)["unassigned"],0)
 
     def test_shift_selection_toggles_without_replacing_previous_selection(self):
         import ast

@@ -4935,7 +4935,7 @@ class ProductViewer(QWidget):
         self._render_product(reset_camera=False)
 
     def set_surface_robot_assignments(self, assignments):
-        """Display exclusive robot ownership while retaining original cell IDs."""
+        """Display shared robot assignments while retaining original cell IDs."""
         self._surface_robot_assignments = None if assignments is None else dict(assignments)
         self._refresh_surface_picker_colors()
 

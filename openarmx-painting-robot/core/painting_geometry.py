@@ -298,29 +298,55 @@ def surface_click_patch(labels,cell_id):
     patch=int(labels[int(cell_id)])
     return patch if patch>=0 else None
 
-# Robot ownership is independent of the geometry classification and Group ID.
+# Robot membership is independent of geometry classification and Group ID.
 ROBOT_AREA_COLORS = {"robot1": "#4BA8FF", "robot2": "#2AC5A0", "robot3": "#F59E42"}
+SHARED_AREA_COLORS = {
+    ("robot1", "robot2"): "#34D9ED",
+    ("robot1", "robot3"): "#B78AFF",
+    ("robot2", "robot3"): "#C5D85A",
+    ("robot1", "robot2", "robot3"): "#F0EFF6",
+}
+
+
+def assigned_robots(value):
+    """Canonical membership, including legacy files containing one robot string."""
+    if isinstance(value, str):
+        value = (value,)
+    if not isinstance(value, (tuple, list, set, frozenset)):
+        return ()
+    return tuple(robot for robot in ROBOT_AREA_COLORS if robot in value)
+
+
+def robot_area_color(value):
+    robots = assigned_robots(value)
+    if len(robots) == 1:
+        return ROBOT_AREA_COLORS[robots[0]]
+    return SHARED_AREA_COLORS.get(robots, "#848F9B")
 
 
 def robot_area_colors(labels, assignments):
     labels = np.asarray(labels)
     colors = np.tile(np.array([132, 143, 155], dtype=np.uint8), (len(labels), 1))
-    for robot, color in ROBOT_AREA_COLORS.items():
-        ids = [int(pid) for pid, owner in assignments.items() if owner == robot]
+    by_membership = {}
+    for pid, value in assignments.items():
+        by_membership.setdefault(assigned_robots(value), []).append(int(pid))
+    for robots, ids in by_membership.items():
+        color = robot_area_color(robots)
         colors[np.isin(labels, ids)] = [int(color[i:i+2], 16) for i in (1, 3, 5)]
     return colors
 
 
 def robot_painting_mask(labels, allowed, assignments, robot):
-    """Restrict paintable targets; leave the complete CAD collision mesh intact."""
+    """Allow shared targets; never remove the complete CAD collision mesh."""
     labels, allowed = np.asarray(labels), np.asarray(allowed, dtype=bool)
     if labels.shape != allowed.shape or robot not in ROBOT_AREA_COLORS:
         raise ValueError("Invalid robot painting area context.")
-    return allowed & np.isin(labels, [int(p) for p, owner in assignments.items() if owner == robot])
+    return allowed & np.isin(labels, [int(p) for p, members in assignments.items()
+                                      if robot in assigned_robots(members)])
 
 
 def assign_robot_area(assignments, selected, eligible, catalogue, robot):
-    """One owner per surface. Linked small holes follow their parent flange."""
+    """Add a robot without removing others. Linked small holes follow their flange."""
     if robot is not None and robot not in ROBOT_AREA_COLORS:
         raise ValueError("Unknown painting robot.")
     eligible, selected = set(map(int, eligible)), set(map(int, selected))
@@ -330,13 +356,24 @@ def assign_robot_area(assignments, selected, eligible, catalogue, robot):
     for child, parent in pairs:
         if child in selected or parent in selected:
             selected.update((child, parent))
-    updated = {int(p): r for p, r in assignments.items() if int(p) in eligible and r in ROBOT_AREA_COLORS}
+    updated = {int(p): assigned_robots(members) for p, members in assignments.items()
+               if int(p) in eligible and assigned_robots(members)}
     for pid in selected & eligible:
         if robot is None:
             updated.pop(pid, None)
         else:
-            updated[pid] = robot
+            updated[pid] = assigned_robots(updated.get(pid, ()) + (robot,))
     return updated, selected & eligible
+
+
+def painting_area_counts(eligible, assignments):
+    """Count unique assigned surfaces separately from overlapping robot memberships."""
+    eligible = set(eligible)
+    members = [assigned_robots(assignments.get(p)) for p in eligible]
+    return dict(assigned=sum(bool(r) for r in members),
+                overlap=sum(len(r)>1 for r in members),
+                unassigned=sum(not r for r in members),
+                per_robot={robot:sum(robot in r for r in members) for robot in ROBOT_AREA_COLORS})
 
 
 def painting_area_fingerprint(vertices, faces, labels, unit):
