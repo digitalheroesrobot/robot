@@ -1,0 +1,5 @@
+float64[] joint_positions
+---
+float64[] poses
+uint32 count
+string error
