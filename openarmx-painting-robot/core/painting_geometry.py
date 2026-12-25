@@ -25,7 +25,7 @@ def _surface_method(normal,coherence,vertical):
     return "surface","auto"
 
 
-def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(0.,0.,1.)):
+def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(0.,0.,1.), *, sprayer_diameter_mm=None):
     """Classify each original Stage 1 patch, using the existing ATX detectors.
 
     Coordinates are a temporary mm view; no source mesh, face IDs, or
@@ -87,18 +87,20 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
                 record.update(type='review',recommended_method=None,reason='Geometric pattern fit failed')
         records.append(record)
     neighbors=geometry_patch_neighbors(v,f,labels)
+    attach_small_circular_holes(records,neighbors,sprayer_diameter_mm)
     assignments=automatic_painting_groups(records,neighbors)
     for r in records:
         r['group_id']=assignments[r['patch_id']]
     return dict(patches=records,counts=dict(Counter(r['type'] for r in records)),world_vertical_local=vertical.tolist(),
                 neighbors={str(pid):sorted(adj) for pid,adj in neighbors.items()},
-                group_count=len(set(assignments.values())),scope='GEOMETRY_SUGGESTIONS_ONLY')
+                group_count=len(set(assignments.values())),sprayer_diameter_mm=sprayer_diameter_mm,scope='GEOMETRY_SUGGESTIONS_ONLY')
 
 
 def recommended_methods(catalogue,world_vertical):
     """Re-evaluate orientation-dependent suggestions using the current pose."""
     vertical=_vertical(world_vertical);result={}
     for r in catalogue.get('patches',[]):
+        if r.get('attached_to') is not None:continue
         method=r.get('recommended_method')
         # Side designation is pose-dependent; circle and hole are intrinsic.
         if r.get('type') in ('surface','side_surface') and 'normal_local' in r:
@@ -141,6 +143,42 @@ def geometry_patch_neighbors(vertices,faces,labels):
     return dict(result)
 
 
+def attach_small_circular_holes(records, neighbors, sprayer_diameter_mm):
+    """An undersized verified bore is a member, not an insertion target.
+
+    Only shared CAD edges qualify. Prefer a planar circular rim; a through-hole
+    must not glue two otherwise separate circular components together.
+    The original recognition is retained for a different sprayer profile.
+    """
+    by_id={int(r['patch_id']):r for r in records}
+    for r in records:
+        source=r.pop('bore_source',None)
+        if source is not None:
+            r.update(source)
+        r.pop('attached_to',None)
+    if sprayer_diameter_mm is None:return
+    threshold=float(sprayer_diameter_mm)
+    if not np.isfinite(threshold) or threshold<=0:return
+    for r in records:
+        diameter=r.get('diameter_mm')
+        if r['type']!='hole' or diameter is None or not 0<float(diameter)<threshold-1e-8:
+            continue
+        parents=[int(p) for p in neighbors.get(r['patch_id'],())
+                 if p in by_id and by_id[p]['type']=='circle' and
+                 by_id[p].get('attached_to') is None and by_id[p].get('recommended_method')=='circular']
+        if not parents:continue
+        parent=min(parents,key=lambda p:(by_id[p]['reason']!='planar_circle',p))
+        r['bore_source']={k:r[k] for k in ('type','recommended_method','reason')}
+        r.update(type='circle',recommended_method='circular',attached_to=parent,
+                 reason=f"Small hole Ø{diameter:.2f} mm < gun Ø{threshold:.2f} mm; included with Surface {parent}; no independent bore path")
+
+
+def independent_painting_targets(labels, allowed, catalogue):
+    """Exclude attached bore walls from automatic target selection only."""
+    attached=[r['patch_id'] for r in catalogue.get('patches',[]) if r.get('attached_to') is not None]
+    return np.asarray(allowed,bool) & ~np.isin(labels,attached)
+
+
 def automatic_painting_groups(records,neighbors):
     """Deterministic connected components of identical recommended method/type."""
     by_id={int(r['patch_id']):r for r in records}
@@ -151,19 +189,21 @@ def automatic_painting_groups(records,neighbors):
     gid=0
     rank={kind:i for i,kind in enumerate(TYPES)}
     for seed in sorted(by_id,key=lambda p:(rank.get(by_id[p]['type'],len(rank)),p)):
-        if seed in assignments:continue
+        if seed in assignments or by_id[seed].get('attached_to') is not None:continue
         gid+=1
         assignments[seed]=gid
         if key(seed)[1] is None:continue  # unresolved patches are individual review groups
         todo=[seed]
         while todo:
             for other in neighbors.get(todo.pop(),()):
-                if other in by_id and other not in assignments and key(other)==key(seed):
+                if other in by_id and other not in assignments and by_id[other].get('attached_to') is None and key(other)==key(seed):
                     assignments[other]=gid;todo.append(other)
+    for p,r in by_id.items():
+        if r.get('attached_to') is not None:assignments[p]=assignments[r['attached_to']]
     return assignments
 
 
-def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None):
+def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None, *, sprayer_diameter_mm=None):
     """Overlay editable choices; retain original recognition and all original IDs.
 
     If product orientation changes, reclassify automatic side/general suggestions
@@ -172,19 +212,23 @@ def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None)
     overrides=overrides or {}
     vertical=_vertical(catalogue.get('world_vertical_local',[0.,0.,1.]) if world_vertical is None else world_vertical)
     records=[dict(r) for r in catalogue.get('patches',[])]
+    neighbors={int(p):adj for p,adj in catalogue.get('neighbors',{}).items()}
+    old_attachments={r['patch_id']:r.get('attached_to') for r in records}
+    threshold=catalogue.get('sprayer_diameter_mm') if sprayer_diameter_mm is None else sprayer_diameter_mm
+    attach_small_circular_holes(records,neighbors,threshold)
+    attachment_changed=any(old_attachments[r['patch_id']]!=r.get('attached_to') for r in records)
     orientation_changed=False
     for r in records:
         if r['type'] in ('surface','side_surface') and 'normal_local' in r:
             kind,method=_surface_method(r['normal_local'],r['normal_coherence'],vertical)
             orientation_changed|=(kind!=r['type'])
             r.update(type=kind,recommended_method=method)
-    if orientation_changed or any('group_id' not in r for r in records):
-        neighbors={int(p):adj for p,adj in catalogue.get('neighbors',{}).items()}
+    if orientation_changed or attachment_changed or any('group_id' not in r for r in records):
         auto=automatic_painting_groups(records,neighbors)
         for r in records:r['group_id']=auto[r['patch_id']]
     # Do not accidentally join a manually reassigned ID to a different automatic
     # component after reclassification. Reserve explicit IDs only when regrouping.
-    if orientation_changed:
+    if orientation_changed or attachment_changed:
         reserved={int(o['group_id']) for o in overrides.values() if 'group_id' in o}
         used=reserved|{int(r['group_id']) for r in records}
         replacements={}
@@ -197,6 +241,7 @@ def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None)
                     used.add(new);replacements[gid]=new
                 r['group_id']=replacements[gid]
     for r in records:
+        if r.get('attached_to') is not None:continue
         edit=overrides.get(str(r['patch_id']),{})
         if 'group_id' in edit:r['group_id']=int(edit['group_id'])
         if 'method' in edit:
@@ -205,7 +250,12 @@ def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None)
                 r.update(type='review',recommended_method=None)
             elif method in METHOD_TYPES and r['type']!='invalid':
                 r.update(type=METHOD_TYPES[method],recommended_method=method)
-    return {**catalogue,'patches':records,'counts':dict(Counter(r['type'] for r in records)),
+    by_id={r['patch_id']:r for r in records}
+    for r in records:
+        if r.get('attached_to') is not None:
+            parent=by_id[r['attached_to']]
+            r.update(group_id=parent['group_id'],type=parent['type'],recommended_method=parent['recommended_method'])
+    return {**catalogue,'sprayer_diameter_mm':threshold,'patches':records,'counts':dict(Counter(r['type'] for r in records)),
             'group_count':len({r['group_id'] for r in records}), 'world_vertical_local':vertical.tolist()}
 
 

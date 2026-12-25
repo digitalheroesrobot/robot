@@ -2026,15 +2026,46 @@ class MainWindow(QMainWindow):
         self.patch_scroll.setMinimumHeight(320)
         self.patch_scroll.setMaximumHeight(520)
         self.patch_scroll.setFrameShape(QFrame.NoFrame)
+        self.patch_scroll.setStyleSheet("""
+            QScrollArea { background: transparent; border: none; }
+            QScrollBar:vertical { background: #0B1620; width: 8px; margin: 0; }
+            QScrollBar::handle:vertical { background: #365264; border-radius: 4px; min-height: 26px; }
+            QScrollBar::handle:vertical:hover { background: #4B788E; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+        """)
 
         self.patch_scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarAlwaysOn
+            Qt.ScrollBarAsNeeded
         )
         self.patch_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarAlwaysOff
         )
 
         self.patch_rows_container = QWidget()
+        # Scope compact HUD controls to the surface list (not other stages).
+        self.patch_rows_container.setStyleSheet("""
+            QFrame#PatchRow { background: #101C28; border: 1px solid #263B49; border-radius: 6px; }
+            QFrame#PatchRow QLabel, QFrame#PatchRow QCheckBox {
+                color: #AFC3D0; font-size: 12px; background: transparent; border: none;
+            }
+            QFrame#PatchRow QPushButton {
+                background: transparent; border: none; color: #E5F1F8;
+                text-align: left; font-size: 13px; font-weight: 600; padding: 2px 3px;
+            }
+            QFrame#PatchRow QPushButton:hover { color: #00E5FF; }
+            QFrame#PatchRow QComboBox, QFrame#PatchRow QSpinBox {
+                background: #142633; color: #DAEAF2; border: 1px solid #304858;
+                border-radius: 4px; padding: 2px 5px; font-size: 12px;
+                min-height: 0px; min-width: 0px;
+            }
+            QFrame#PatchRow QComboBox:disabled, QFrame#PatchRow QSpinBox:disabled {
+                color: #91AAB9; background: #14202A;
+            }
+            QFrame#PatchRow QComboBox::drop-down { width: 18px; border: none; }
+            QFrame#PatchRow QSpinBox::up-button, QFrame#PatchRow QSpinBox::down-button { width: 16px; }
+            QFrame#PatchRow QCheckBox::indicator { width: 13px; height: 13px; }
+        """)
 
         self.patch_rows_layout = QVBoxLayout(
             self.patch_rows_container
@@ -2506,15 +2537,17 @@ class MainWindow(QMainWindow):
             row.surfaceFocused.connect(self._select_patch_in_viewer)
 
             outer=QVBoxLayout(row)
-            outer.setContentsMargins(3,2,3,2)
-            outer.setSpacing(3)
+            outer.setContentsMargins(8,6,8,6)
+            outer.setSpacing(5)
             row_layout = QHBoxLayout()
             row_layout.setSpacing(4)
             outer.addLayout(row_layout)
 
             # Patch selection button
-            select_button = QPushButton(f"SURFACE {patch_id}")
-            select_button.setMinimumWidth(100)
+            select_button = QPushButton(f"Surface {patch_id}")
+            select_button.setMinimumWidth(0)
+            select_button.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
+            select_button.setFixedHeight(25)
             select_button.setToolTip(
                 f"Select Surface {patch_id} in the 3D viewer"
             )
@@ -2524,7 +2557,8 @@ class MainWindow(QMainWindow):
                 select_button.setToolTip(f"{label} — {suggested['reason']} | Surface {patch_id}")
                 # Color-coded category marker independent of inspection state.
                 marker=QLabel("●")
-                marker.setStyleSheet(f"color: {color};")
+                marker.setStyleSheet(f"color: {color}; font-size: 13px;")
+                marker.setFixedWidth(14)
                 marker.setToolTip(label)
                 row_layout.addWidget(marker)
 
@@ -2534,7 +2568,7 @@ class MainWindow(QMainWindow):
             )
 
             # Inspected checkbox
-            inspected_checkbox = QCheckBox("Inspected")
+            inspected_checkbox = QCheckBox("Reviewed")
             inspected_checkbox.setToolTip(
                 "Mark this Patch as visually inspected."
             )
@@ -2548,11 +2582,13 @@ class MainWindow(QMainWindow):
             decision_selector.addItem("Paint", DECISION_PAINT)
             decision_selector.addItem("No Paint", DECISION_NO_PAINT)
             decision_selector.addItem(
-                "Requires Inspection",
+                "Review required",
                 DECISION_REQUIRES_INSPECTION
             )
 
-            decision_selector.setMinimumWidth(125)
+            decision_selector.setMinimumWidth(0)
+            decision_selector.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+            decision_selector.setFixedHeight(30)
             decision_selector.setToolTip(
                 "Manual painting decision for this Patch."
             )
@@ -2587,33 +2623,50 @@ class MainWindow(QMainWindow):
                 )
             )
 
-            row_layout.addWidget(select_button)
+            row_layout.addWidget(select_button,1)
             row_layout.addWidget(inspected_checkbox)
-            row_layout.addWidget(decision_selector, 1)
 
             group_editor=method_editor=None
             if suggested:
                 from core.standard_spray_patterns import METHOD_LABELS
                 edit_row=QHBoxLayout()
-                edit_row.addWidget(QLabel("Group"))
+                edit_row.setSpacing(5)
+                group_label=QLabel("Group")
+                group_label.setToolTip("Painting Group ID")
+                row_layout.addWidget(group_label)
                 group_editor=QSpinBox()
                 group_editor.setRange(1,2147483647)
                 group_editor.setKeyboardTracking(False)
                 group_editor.setValue(suggested["group_id"])
                 group_editor.setToolTip("Change Group ID; matching IDs collect surfaces in the same ATX group.")
-                edit_row.addWidget(group_editor)
+                group_editor.setFixedWidth(66)
+                group_editor.setFixedHeight(25)
+                row_layout.addWidget(group_editor)
                 method_editor=QComboBox()
                 method_editor.addItem("Needs review",None)
                 for method,label in METHOD_LABELS.items():
                     method_editor.addItem(label,method)
                 method_editor.setCurrentIndex(max(0,method_editor.findData(suggested.get("recommended_method"))))
                 method_editor.setToolTip("Painting surface type / method; existing CAD and ATX checks still apply.")
-                method_editor.setEnabled(suggested["type"]!="invalid")
-                edit_row.addWidget(method_editor,1)
+                method_editor.setMinimumWidth(0)
+                method_editor.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+                method_editor.setFixedHeight(30)
+                attached=suggested.get("attached_to") is not None
+                method_editor.setEnabled(suggested["type"]!="invalid" and not attached)
+                group_editor.setEnabled(not attached)
+                if attached:
+                    group_editor.setToolTip(suggested["reason"])
+                    method_editor.clear()
+                    method_editor.addItem("Small hole · linked",None)
+                    method_editor.setToolTip(suggested["reason"])
+                edit_row.addWidget(method_editor, 3)
+                edit_row.addWidget(decision_selector, 2)
                 outer.addLayout(edit_row)
                 group_editor.valueChanged.connect(lambda value,pid=patch_id:self._edit_geometry_group(pid,group_id=value))
                 method_editor.currentIndexChanged.connect(lambda _,pid=patch_id,combo=method_editor:
                     self._edit_geometry_group(pid,method=combo.currentData()))
+            else:
+                outer.addWidget(decision_selector)
 
             row.watch_controls()
             self.patch_rows_layout.addWidget(row)
@@ -2635,7 +2688,8 @@ class MainWindow(QMainWindow):
         from core.painting_geometry import effective_painting_catalogue
         report=(self.current_stage1_result or {}).get("report",{})
         return effective_painting_catalogue(report.get("painting_geometry",{}),world_vertical,
-                                            report.get("painting_group_overrides",{}))
+                                            report.get("painting_group_overrides",{}),
+                                            sprayer_diameter_mm=float(self.sprayer_profile.get("gun_body_diameter_mm",45.)))
 
     def _persist_geometry_group_edits(self, changes, *, refresh_view=False):
         if not changes or not self.current_stage1_result:
@@ -2656,6 +2710,11 @@ class MainWindow(QMainWindow):
             return
         self._persist_geometry_group_edits({patch_id:edit},refresh_view="method" in edit)
         catalogue=self._effective_geometry_groups()
+        if any(r.get("attached_to")==patch_id for r in catalogue["patches"]):
+            QTimer.singleShot(0,self._refresh_surface_catalogue_rows)
+            if self.current_stage2_result is None:
+                self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
+            return
         if "group_id" in edit:
             ids=sorted(catalogue["patches"],key=lambda r:(r["group_id"],r["patch_id"]))
             rank=next(i for i,r in enumerate(ids) if r["patch_id"]==patch_id)
@@ -2672,6 +2731,17 @@ class MainWindow(QMainWindow):
             self.patch_row_widgets[patch_id]["select_button"].setToolTip(f"{label} | Surface {patch_id}")
         if self.current_stage2_result is None:
             self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
+
+    def _refresh_surface_catalogue_rows(self):
+        if self.active_stage!=STAGE_SURFACE_IDENTIFICATION or not self.current_stage1_result:
+            return
+        focused=getattr(self,"_highlighted_patch_row_id",None)
+        self._build_patch_rows()
+        catalogue=self._effective_geometry_groups()
+        self.viewer.update_painting_catalogue(catalogue)
+        if self.current_stage2_result is None:
+            self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
+        if focused is not None:self._highlight_patch_row(focused,scroll=False)
 
     def _highlight_patch_row(self, patch_id, scroll=True):
         """Highlight and reveal the row matching a selected 3D Patch ID."""
@@ -2690,16 +2760,15 @@ class MainWindow(QMainWindow):
             row = row_widgets["row"]
             row.setStyleSheet(
                 "QFrame#PatchRow {"
-                " background-color: #18394A;"
-                " border: 2px solid #00E5FF;"
+                " background-color: #153343;"
+                " border: 1px solid #00D9F2;"
                 " border-radius: 5px;"
                 "}"
                 if selected
                 else ""
             )
             row_widgets["select_button"].setStyleSheet(
-                "background-color: #D6A500; color: #101820; "
-                "font-weight: bold; border: 2px solid #FFF0A6;"
+                "background: transparent; color: #65E8FF; font-weight: bold; border: none;"
                 if selected
                 else ""
             )
@@ -3599,6 +3668,7 @@ class MainWindow(QMainWindow):
             f"SPRAYER PROFILE LOADED: {self.sprayer_profile.get('name', 'Unnamed')}"
         )
         self._on_spray_parameter_changed()
+        self._refresh_surface_catalogue_rows()
 
     def _open_coating_process_settings(self):
         if self._operation_running:
@@ -4804,6 +4874,7 @@ class MainWindow(QMainWindow):
             result_manager=self.result_manager,
             source_unit=manual_override,
             world_vertical=world_vertical,
+            sprayer_diameter_mm=float(self.sprayer_profile.get("gun_body_diameter_mm",45.)),
         )
 
         self._worker.succeeded.connect(
@@ -6702,11 +6773,13 @@ class MainWindow(QMainWindow):
                 up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
                 parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
             if manual_records is None:
+                from core.painting_geometry import independent_painting_targets
                 catalogue=self._effective_geometry_groups(product[:3,:3].T@np.array([0.,0.,1.]))
                 recommendations={r["patch_id"]:r["recommended_method"] for r in catalogue["patches"]
-                                 if r.get("recommended_method") is not None}
-                group_assignments={r["patch_id"]:r["group_id"] for r in catalogue["patches"]}
-                dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
+                                 if r.get("recommended_method") is not None and r.get("attached_to") is None}
+                group_assignments={r["patch_id"]:r["group_id"] for r in catalogue["patches"] if r.get("attached_to") is None}
+                target_allowed=independent_painting_targets(labels,allowed,catalogue)
+                dialog=StandardWaypointDialog(vertices,faces,labels,target_allowed,self,
                     world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True,
                     recommended_methods=recommendations,group_assignments=group_assignments or None,
                     unresolved_patches=set(group_assignments)-set(recommendations))

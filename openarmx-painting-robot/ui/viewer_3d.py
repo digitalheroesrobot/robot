@@ -14855,7 +14855,7 @@ class ProductViewer(QWidget):
         ):
             polydata = self._to_polydata(self.current_mesh)
 
-            from core.painting_geometry import surface_picker_rgba, TYPES
+            from core.painting_geometry import surface_picker_rgba
             type_rgb=getattr(self,"_painting_patch_rgb",None)
             if type_rgb is not None and len(type_rgb)==len(self.patch_labels):
                 base=np.asarray(type_rgb,dtype=np.uint8)
@@ -14877,15 +14877,6 @@ class ProductViewer(QWidget):
             # Use the actual mapper dataset so color changes remain visible
             # even on PyVista versions that wrap the source PolyData.
             self._surface_selection_mesh=pv.wrap(self._pose_actor.GetMapper().GetInput())
-            if type_rgb is not None and len(type_rgb)==len(self.patch_labels):
-                counts=self._painting_catalogue["counts"]
-                legend=[(f"{label} ({counts.get(kind,0)})",color)
-                        for kind,(label,color) in TYPES.items()]
-            else:
-                legend=[]
-            legend.append(("Excluded surface","#656C73"))
-            self.plotter.add_legend(legend,loc="upper right",bcolor="#101C28",size=(.27,.30))
-
             # Keep the exact existing product pose; selection never moves CAD.
             if previous_product_pose is not None:
                 from vtkmodules.vtkCommonTransforms import vtkTransform

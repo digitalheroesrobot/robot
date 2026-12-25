@@ -6,7 +6,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
 from core.painting_geometry import (classify_painting_geometry, recommended_methods, face_type_colors, TYPES,
     geometry_patch_neighbors, automatic_painting_groups, effective_painting_catalogue, mixed_painting_groups,
-    surface_picker_rgba, surface_click_patch, SURFACE_BACKGROUND_ALPHA, SURFACE_EXCLUDED_RGB)
+    surface_picker_rgba, surface_click_patch, SURFACE_BACKGROUND_ALPHA, SURFACE_EXCLUDED_RGB, independent_painting_targets)
 
 
 def cylinder(radius=40.,inward=False,complete=True):
@@ -42,6 +42,75 @@ class TestPaintingGeometry(unittest.TestCase):
         for params in [dict(radius=10),dict(complete=False)]:
             v,f=cylinder(inward=True,**params); p=self.classify(v,f)['patches'][0]
             self.assertEqual(p['type'],'hole'); self.assertIsNone(p['recommended_method'])
+
+    def flange(self,radius=10.,threshold=45.,two_rims=False):
+        v,f=cylinder(radius,inward=True)
+        n=36;a=np.arange(n)*2*np.pi/n
+        faces=[f]; labels=[np.full(len(f),1)]
+        patches=[dict(patch_id=1,classification='curved')]
+        for pid,z,inner in [(2,50.,n)]+([(3,0.,0)] if two_rims else []):
+            base=len(v)
+            v=np.r_[v,np.c_[70*np.cos(a),70*np.sin(a),np.full(n,z)]]
+            g=np.array([[base+i,base+(i+1)%n,inner+(i+1)%n] for i in range(n)]+
+                       [[base+i,inner+(i+1)%n,inner+i] for i in range(n)])
+            faces.append(g if z else g[:,::-1])
+            labels.append(np.full(len(g),pid))
+            patches.append(dict(patch_id=pid,classification='planar'))
+        labels=np.concatenate(labels);faces=np.concatenate(faces)
+        return classify_painting_geometry(v,faces,labels,patches,sprayer_diameter_mm=threshold),labels
+
+    def test_small_flange_hole_inherits_parent_without_independent_target(self):
+        result,labels=self.flange()
+        by_id={r['patch_id']:r for r in result['patches']}
+        child,parent=by_id[1],by_id[2]
+        self.assertEqual(child['attached_to'],2)
+        self.assertEqual(child['group_id'],parent['group_id'])
+        self.assertEqual(child['type'],'circle')
+        self.assertEqual(result['group_count'],1)
+        self.assertAlmostEqual(child['diameter_mm'],20.)
+        self.assertEqual(recommended_methods(result,[0,0,1]),{2:'circular'})
+        allowed=np.ones(len(labels),bool)
+        np.testing.assert_array_equal(independent_painting_targets(labels,allowed,result),labels==2)
+        self.assertTrue(allowed.all()) # full CAD/paint decision preserved
+        self.assertEqual(sum(r['face_count'] for r in result['patches']),len(labels))
+
+    def test_large_equal_and_standalone_holes_not_attached(self):
+        for radius in (22.5,35.):
+            result,_=self.flange(radius)
+            child,parent=result['patches']
+            self.assertIsNone(child.get('attached_to'))
+            self.assertEqual(child['type'],'hole')
+            self.assertNotEqual(child['group_id'],parent['group_id'])
+        v,f=cylinder(10.,True)
+        result=classify_painting_geometry(v,f,np.ones(len(f),int),
+            [dict(patch_id=1,classification='curved')],sprayer_diameter_mm=45.)
+        self.assertIsNone(result['patches'][0].get('attached_to'))
+
+    def test_profile_and_parent_edit_inheritance(self):
+        result,_=self.flange(two_rims=True)
+        by_id={r['patch_id']:r for r in result['patches']}
+        self.assertEqual(by_id[1]['attached_to'],2)
+        self.assertNotEqual(by_id[2]['group_id'],by_id[3]['group_id'])
+        changed=effective_painting_catalogue(result,overrides={'2':{'group_id':91},'1':{'group_id':92}})
+        self.assertEqual(changed['patches'][0]['group_id'],91)
+        restored=effective_painting_catalogue(result,sprayer_diameter_mm=15.)
+        self.assertNotIn('attached_to',restored['patches'][0])
+        self.assertEqual(restored['patches'][0]['type'],'hole')
+        self.assertIsNone(restored['patches'][0]['recommended_method'])
+        self.assertEqual(restored['group_count'],3)
+        self.assertEqual(result['patches'][0]['attached_to'],2)
+
+    def test_atx_dialog_filters_attached_targets_but_preserves_worker_cad(self):
+        import ast
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        node=next(n for n in ast.walk(ast.parse(path.read_text()))
+                  if isinstance(n,ast.FunctionDef) and n.name=="_analyse_trajectory_x")
+        calls=[n for n in ast.walk(node) if isinstance(n,ast.Call)]
+        dialog=next(n for n in calls if isinstance(n.func,ast.Name) and n.func.id=="StandardWaypointDialog")
+        worker=next(n for n in calls if isinstance(n.func,ast.Name) and n.func.id=="OperationWorker")
+        self.assertEqual(dialog.args[3].id,"target_allowed")
+        self.assertEqual([a.id for a in worker.args[3:8]],["vertices","faces","labels","allowed","selected"])
 
     def test_disk(self):
         p=self.classify(*disk(),classification='planar')['patches'][0]
