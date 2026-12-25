@@ -77,7 +77,7 @@ ROBOT_CONTROL_SCRIPTS = {
     3: "openarmx_robot_3_csv_tcp_json_path.py",
 }
 
-# Robot-specific HOME scripts used by the STOP -> RESET workflow.
+# Robot-specific HOME scripts used by the RESET workflow.
 ROBOT_RESET_SCRIPTS = {
     1: "backhome.py",
     2: "backhome2.py",
