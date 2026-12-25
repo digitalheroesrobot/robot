@@ -11,6 +11,7 @@ from scipy.spatial.transform import Rotation, Slerp
 
 from AT4_Planner import check_bounds, sample_times, transfer
 from Painting_Timing import PlanRejected
+from AT5_Transfer_Optimization import boundary_check, optimize_guide, resample_guide
 
 SCOPE = "PAINT_AND_TRANSFER_SIMULATION"
 INTERPOLATION = "QUINTIC_HERMITE_Q_V_A"
@@ -128,7 +129,14 @@ def _checked(plan, start, origin, conveyor, collision, stop, reserve, log, label
         samples=np.unique(np.r_[samples,plan["duration"]/2.])
     if len(samples)>MAX_SAMPLES: raise PlanRejected("AT5 sample budget exceeded")
     reserve(len(samples))
-    for i,t in enumerate(samples):
+    # Quickly reject colliding transfer candidates at representative points.
+    # Accepted candidates still check the identical complete sample set.
+    order = np.arange(len(samples))
+    if not plan["paint"] and len(samples)>9:
+        coarse=np.unique(np.linspace(0,len(samples)-1,9).round().astype(int))
+        order=np.r_[coarse,np.setdiff1d(order,coarse)]
+    for i,index in enumerate(order):
+        t=samples[index]
         stop()
         x=origin+conveyor*(start+float(t))
         if not collision(x,plan["spline"](t)):
@@ -146,6 +154,7 @@ def plan_gap(previous, following, start, gap, origin, conveyor, model, limits,
     lower=float(np.max(np.abs(b[0]-a[0])/limits[0]))
     if lower>gap+1e-9:
         raise PlanRejected(f"Transfer {gap:.3f}s is shorter than joint velocity lower bound {lower:.3f}s")
+    boundary_check(a,b,gap,model,limits)
     errors=[]
     def attempt(candidate, label):
         try:
@@ -158,19 +167,42 @@ def plan_gap(previous, following, start, gap, origin, conveyor, model, limits,
             errors.append(str(exc));log(f"[AT5] rejected {label}: {exc}")
     accepted=attempt(lambda:transfer(model,limits,*a,*b,gap),"Direct C2 transfer")
     if accepted:return accepted
+    def optimized(nodes, label, configurations):
+        for count,tube,warp in configurations:
+            def candidate():
+                spline=optimize_guide(nodes,a,b,gap,model,limits,stop,
+                                      count=count,tube=tube,warp=warp)
+                check_bounds(spline,model,limits)
+                return _plan(spline)
+            accepted=attempt(candidate,f"{label} (n={count}, tube={tube:.2f}, warp={warp:+.2f})")
+            if accepted:return accepted
+
+    straight=np.vstack((a[0],b[0]))
+    accepted=optimized(straight,"Optimized direct transfer",
+                       ((7,.20,0.),(11,.45,0.)))
+    if accepted:return accepted
     # Use representative static scenes only to propose paths. Every actual
     # retimed candidate is subsequently checked along the moving conveyor.
     if propose is not None:
-        for f in (.5,0.,1.):
+        for f in (.5,.25,.75,0.,1.):
             stop()
             path=propose(a[0],b[0],origin+conveyor*(start+gap*f))
             if path is None:continue
+            # Optimize short geometric guides first. Arc-length resampling
+            # avoids the tiny clock intervals of dense planning output.
+            accepted=optimized(path,"Optimized MoveIt detour",
+                               ((7,.10,0.),(11,.15,-.4),(11,.15,.4),(9,.30,0.)))
+            if accepted:return accepted
+            # Retain the original interpolator as a last proposal.
             for power in (1.,.5):
-                accepted=attempt(lambda:waypoint_proposal(path.copy(),a,b,gap,model,limits,power),
+                accepted=attempt(lambda:waypoint_proposal(resample_guide(path,limits[0],min(16,len(path))),a,b,gap,model,limits,power),
                                  "MoveIt detour transfer")
                 if accepted:return accepted
     for ra,rb in retreat_nodes(model,a,b,gap,stop):
         nodes=np.vstack((a[0],ra,rb,b[0]))
+        accepted=optimized(nodes,"Optimized retract / transfer / approach",
+                           ((7,.10,0.),(9,.20,.35),(9,.20,-.35)))
+        if accepted:return accepted
         accepted=attempt(lambda:waypoint_proposal(nodes.copy(),a,b,gap,model,limits),
                          "Retract / transfer / approach")
         if accepted:return accepted
@@ -179,11 +211,16 @@ def plan_gap(previous, following, start, gap, origin, conveyor, model, limits,
             path=propose(ra,rb,origin+conveyor*(start+gap*.5))
             if path is not None:
                 nodes=np.vstack((a[0],path,b[0]))
-                accepted=attempt(lambda:waypoint_proposal(nodes.copy(),a,b,gap,model,limits),
+                accepted=optimized(nodes,"Optimized retract / MoveIt detour / approach",
+                                   ((9,.10,0.),(13,.15,-.4),(13,.15,.4)))
+                if accepted:return accepted
+                guide=resample_guide(nodes,limits[0],min(16,len(nodes)))
+                accepted=attempt(lambda:waypoint_proposal(guide.copy(),a,b,gap,model,limits),
                                  "Retract / MoveIt detour / approach")
                 if accepted:return accepted
     raise PlanRejected(f"No certified spray-off transfer in {gap:.6f}s; painting clock unchanged. "
-                       "Choose a larger gap or revise the group order/area. "+"; ".join(dict.fromkeys(errors[-5:])))
+                       "Bounded search exhausted; no feasible route found (not proof of impossibility). "
+                       "Choose a larger gap or revise the group order/area. "+"; ".join(dict.fromkeys(errors[-8:])))
 
 
 def build_schedule(groups, settings, model, limits, collision, *, stop=lambda:None,

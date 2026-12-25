@@ -115,10 +115,9 @@ def run(directory):
             if any(len(p.positions)!=7 for p in jt.points):return None
             path=np.asarray([[p.positions[i] for i in indices] for p in jt.points],float)
             if not np.isfinite(path).all():return None
-            # Bound number of spline controls; this is a proposal, not a
-            # certificate. Resampling and endpoint replacement are ALWAYS
-            # followed by exact polynomial bounds and moving collision checks.
-            if len(path)>16:path=path[np.unique(np.linspace(0,len(path)-1,16).round().astype(int))]
+            # Preserve the geometry of the proposal, including close points
+            # around corners. AT5 resamples by weighted joint path length,
+            # rather than by arbitrary point index, before bounded fitting.
             return np.vstack((q0,path,q1))
         log(f"[AT5] {robot}: offline planning only, fixed conveyor clock, live transfer limits, AT4 simulation painting envelope, no execution")
         phases=build_schedule(request["groups"],settings,model,limits,collision,

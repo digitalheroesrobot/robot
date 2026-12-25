@@ -8,7 +8,9 @@ from pathlib import Path
 import numpy as np
 from scipy.interpolate import BPoly
 
-from AT5_Planner import build_schedule, export_schedule, connection_state
+from AT5_Planner import build_schedule, export_schedule, connection_state, plan_gap, waypoint_proposal, _plan
+from AT4_Planner import transfer, check_bounds
+from AT5_Transfer_Optimization import optimize_guide, boundary_check
 from Painting_Timing import PlanRejected
 from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
 from core.trajectory_5 import load_at5_groups, build_at5_payload, save_at5_exports
@@ -80,6 +82,59 @@ class AT5Tests(unittest.TestCase):
             self.assertTrue(csv_path.is_file() and joint.is_file())
             self.assertFalse(Path(str(path)+".plan.json").exists())
             with self.assertRaises(ValueError):save_at5_exports(path,payload)
+
+    def test_fixed_3333_second_detour_with_near_duplicate_points(self):
+        # Reproduce the class of failure caused by badly clustered MoveIt
+        # waypoints; not a replay of the user's unavailable actual CAD.
+        a=np.zeros((3,7));b=a.copy();b[0,0]=1.5
+        a[1,0]=b[1,0]=.1;a[2,0]=4.;b[2,0]=-3.
+        nodes=np.zeros((7,7))
+        nodes[:,:2]=[[0,0],[.000001,.000005],[.1,.5],[.100001,.500005],
+                      [1.,.6],[1.49,.00001],[1.5,0]]
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        gap=10/3
+        for power in (1.,.5):
+            with self.assertRaisesRegex(PlanRejected,"Acceleration limit exceeded"):
+                waypoint_proposal(nodes.copy(),a,b,gap,self.m,limits,power)
+        spline=optimize_guide(nodes,a,b,gap,self.m,limits,lambda:None,count=7,tube=.1)
+        check_bounds(spline,self.m,limits)
+        self.assertEqual(spline.x[-1],gap)
+        for order in range(3):
+            np.testing.assert_allclose(spline(0.,order),a[order],atol=1e-8)
+            np.testing.assert_allclose(spline(gap,order),b[order],atol=1e-8)
+        self.assertLessEqual(np.max(np.abs(spline(np.linspace(0,gap,1000),2))),10.)
+
+    def test_constrained_recovery_after_original_direct_and_ramps_fail(self):
+        a=np.zeros((3,7));b=a.copy()
+        a[:,0]=[.57156938,.72183712,-9.24021769]
+        b[:,0]=[-2.89923223,1.22024737,3.06783448]
+        gap=10/3
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        with self.assertRaises(PlanRejected):transfer(self.m,limits,*a,*b,gap)
+        previous=_plan(BPoly.from_derivatives([0.,1.],[a,a]),True)
+        following=_plan(BPoly.from_derivatives([0.,1.],[b,b]),True)
+        checked=[];logs=[]
+        plan,samples=plan_gap(previous,following,1.,gap,.4,.03,self.m,limits,
+            lambda x,q:checked.append(x) or True,lambda:None,lambda _:None,logs.append,None)
+        self.assertTrue(any("Optimized direct transfer" in line and "passed" in line for line in logs))
+        self.assertEqual(plan["duration"],gap)
+        check_bounds(plan["spline"],self.m,limits)
+        np.testing.assert_allclose(sorted(checked),.4+.03*(1+samples),atol=1e-10)
+        for actual,expected in ((connection_state(plan,False),a),(connection_state(plan,True),b)):
+            np.testing.assert_allclose(actual,expected,atol=1e-7)
+
+    def test_impossible_boundary_acceleration_rejected_before_collision_search(self):
+        a=np.zeros((3,7));b=a.copy();a[2,3]=10.001
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        with self.assertRaisesRegex(PlanRejected,"previous painting end: joint 4 acceleration"):
+            boundary_check(a,b,10/3,self.m,limits)
+
+    def test_optimized_transfer_respects_enabled_jerk(self):
+        a=np.zeros((3,7));b=a.copy();b[0,:2]=[1.,.5]
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,5.))
+        spline=optimize_guide([a[0],b[0]],a,b,10/3,self.m,limits,lambda:None)
+        check_bounds(spline,self.m,limits)
+        self.assertLessEqual(np.max(np.abs(spline(np.linspace(0,10/3,1000),3))),5.+1e-9)
 
     def test_all_attempts_collide_no_complete_schedule(self):
         with self.assertRaisesRegex(PlanRejected,"No certified spray-off transfer"):

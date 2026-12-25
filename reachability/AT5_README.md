@@ -22,10 +22,24 @@ the moving CAD scene. It uses AT4's 25 rad/s² simulation envelope for
 painting and separately records whether it meets live limits. Transfers
 must meet the configured live position, velocity, acceleration and enabled
 jerk limits, including the exact painting endpoint velocity/acceleration.
-A direct C2 joint transfer is tried first; if rejected, MoveIt path
-proposals and axial withdrawal/approach waypoint proposals are tried.
-Static planning responses are only proposals; each retimed path is checked
-against the actual conveyor position at every dense sample. No available
+A direct C2 joint transfer is tried first. If it fails, AT5 searches
+velocity-weighted arc-length guides with a fixed-duration constrained
+quintic optimizer. Interior joint positions, velocities and accelerations
+are solved with a convex minimax linear program over subdivided Bernstein
+control polygons. This limits position, velocity, acceleration and enabled
+jerk while minimizing normalized dynamic load and preserving exact C2
+boundary states. MoveIt path proposals at multiple conveyor positions and
+axial withdrawal/approach paths supply detour guides; several internal
+clock distributions are attempted. The solver is intentionally bounded:
+the first certified candidate is selected, not a proof of global optimality.
+The prior geometric interpolator remains a fallback. Static planning
+responses are only proposals; each retimed path is checked against the
+actual conveyor position at every dense sample. For transfers, a small
+subset of that same sample grid is evaluated first to reject collisions
+quickly; accepted candidates must pass every sample at unchanged resolution.
+If a painting boundary already exceeds a live joint limit, no exact C2
+connection can be certified and the error identifies the offending joint
+and derivative instead of silently changing the painting data. No available
 candidate, cancellation, scene/limit change or exhausted budget means no
 combined export. The scene is restored before result publication.
 
