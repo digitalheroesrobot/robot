@@ -87,7 +87,7 @@ if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
     ROBOT3_LAUNCH_PID=$!
 
     cleanup_robots() {
-        for launch_pid in "${ROBOT3_LAUNCH_PID}" "${ROBOT2_LAUNCH_PID}"; do
+        for launch_pid in "${ROBOT1_LAUNCH_PID:-}" "${ROBOT3_LAUNCH_PID}" "${ROBOT2_LAUNCH_PID}"; do
             if [[ -n "${launch_pid}" ]] && kill -0 "${launch_pid}" 2>/dev/null; then
                 kill -INT "${launch_pid}" 2>/dev/null || true
                 wait "${launch_pid}" 2>/dev/null || true
@@ -98,10 +98,12 @@ if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
 
     # Launch the existing Robot 1 simulation without changing its configuration.
     if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
-        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py start_rviz:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
+        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py start_rviz:=false joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}" &
     else
-        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}"
+        ros2 launch openarmx_bimanual_moveit_config demo_sim.launch.py joint_acceleration_limit:="${JOINT_ACCELERATION_LIMIT}" &
     fi
+    ROBOT1_LAUNCH_PID=$!
+    wait "${ROBOT1_LAUNCH_PID}"
 else
     echo "✗ Error: Package 'openarmx_bimanual_moveit_config' not found"
     echo "  Available packages:"
