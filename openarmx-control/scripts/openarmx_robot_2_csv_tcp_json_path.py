@@ -53,7 +53,6 @@ class OpenArmXCSVTcpJsonPathRobot2(Node):
         ready_file=None,
         trigger_file=None,
         stop_ack_file=None,
-        stop_failed_file=None,
         stop_retry_file=None,
         phase_file=None,
         pause_file=None,
@@ -84,7 +83,6 @@ class OpenArmXCSVTcpJsonPathRobot2(Node):
         self.ready_file = os.path.expanduser(ready_file) if ready_file else None
         self.trigger_file = os.path.expanduser(trigger_file) if trigger_file else None
         self.stop_ack_file = os.path.expanduser(stop_ack_file) if stop_ack_file else None
-        self.stop_failed_file = os.path.expanduser(stop_failed_file) if stop_failed_file else None
         self.stop_retry_file = os.path.expanduser(stop_retry_file) if stop_retry_file else None
         self.phase_file = os.path.expanduser(phase_file) if phase_file else None
         self.pause_file = os.path.expanduser(pause_file) if pause_file else None
@@ -1727,15 +1725,6 @@ class OpenArmXCSVTcpJsonPathRobot2(Node):
                     self.get_logger().error(
                         f'{label}: could not clear STOP retry request: {error}'
                     )
-                if self.stop_failed_file:
-                    try:
-                        os.unlink(self.stop_failed_file)
-                    except FileNotFoundError:
-                        pass
-                    except OSError as error:
-                        self.get_logger().error(
-                            f'{label}: could not clear STOP failure marker: {error}'
-                        )
                 stop_published = publish_stop_event()
                 initial_deadline = time.monotonic() + (3.0 if stop_published else 0.0)
                 failure_reported = False
@@ -1748,21 +1737,6 @@ class OpenArmXCSVTcpJsonPathRobot2(Node):
                 )
                 self.get_logger().error(failure_message)
                 self._emit_status('EXEC_CANCEL_FAILED', failure_message)
-                if self.stop_failed_file:
-                    try:
-                        parent = os.path.dirname(self.stop_failed_file)
-                        if parent:
-                            os.makedirs(parent, exist_ok=True)
-                        temporary = self.stop_failed_file + '.tmp'
-                        with open(temporary, 'w', encoding='utf-8') as stream:
-                            stream.write('STOP_FAILED\n')
-                            stream.flush()
-                            os.fsync(stream.fileno())
-                        os.replace(temporary, self.stop_failed_file)
-                    except OSError as error:
-                        self.get_logger().error(
-                            f'{label}: could not notify orchestrator about STOP failure: {error}'
-                        )
                 if not retry_file:
                     break
             if result_future.done() and not stop_published:
@@ -2257,7 +2231,6 @@ def main(args=None):
     parser.add_argument('--ready-file', default=None)
     parser.add_argument('--trigger-file', default=None)
     parser.add_argument('--stop-ack-file', default=None)
-    parser.add_argument('--stop-failed-file', default=None)
     parser.add_argument('--stop-retry-file', default=None)
     parser.add_argument('--phase-file', default=None)
     parser.add_argument('--pause-file', default=None)
@@ -2283,7 +2256,6 @@ def main(args=None):
             ready_file=options.ready_file,
             trigger_file=options.trigger_file,
             stop_ack_file=options.stop_ack_file,
-            stop_failed_file=options.stop_failed_file,
             stop_retry_file=options.stop_retry_file,
             phase_file=options.phase_file,
             pause_file=options.pause_file,
