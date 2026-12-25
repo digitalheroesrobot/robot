@@ -21,7 +21,8 @@ checks the captured TCP pose corridor and rechecks every dense sample in
 the moving CAD scene. It uses AT4's 25 rad/s² simulation envelope for
 painting and separately records whether it meets live limits. Transfers
 must meet the configured live position, velocity, acceleration and enabled
-jerk limits, including the exact painting endpoint velocity/acceleration.
+jerk limits, including the exact velocity/acceleration of the final AT5
+painting reconstruction at each transfer boundary.
 A direct C2 joint transfer is tried first. If it fails, AT5 searches
 velocity-weighted arc-length guides with a fixed-duration constrained
 quintic optimizer. Interior joint positions, velocities and accelerations
@@ -37,11 +38,22 @@ responses are only proposals; each retimed path is checked against the
 actual conveyor position at every dense sample. For transfers, a small
 subset of that same sample grid is evaluated first to reject collisions
 quickly; accepted candidates must pass every sample at unchanged resolution.
-If a painting boundary already exceeds a live joint limit, no exact C2
-connection can be certified and the error identifies the offending joint
-and derivative instead of silently changing the painting data. No available
-candidate, cancellation, scene/limit change or exhausted budget means no
-combined export. The scene is restored before result publication.
+If the *inferred* painting boundary velocity/acceleration exceeds a live
+joint limit, AT5 tries local quintic Hermite reconstruction at the affected
+end(s). All original sampled joints, TCP poses, timestamps, World X and
+assigned painting speed are unchanged. Only inferred derivatives and
+between-sample interpolation can change. If a one-interval correction fails,
+a constrained local fit optimizes derivatives on up to 20 nearby intervals,
+with fixed joint samples, pinned inner C2 joins, unchanged painting analysis
+limits and live-compatible transfer endpoints. Every recovered candidate
+must pass exact polynomial bounds, C2 continuity, the same TCP corridor
+and moving collision checks at the original and new dense sample grids.
+The JSON records `boundary_recovery` and `inferred_painting_derivatives`
+for transparency. The full painting segment is separately checked against
+live limits; a simulation-only painting segment remains marked as such.
+A failed boundary recovery, unavailable transfer, cancellation, scene/limit
+change or exhausted budget means no combined export. The scene is restored
+before result publication. There is no new minimum transfer duration.
 
 ## Export format and integration contract
 

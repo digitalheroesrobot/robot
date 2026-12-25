@@ -8,9 +8,10 @@ from pathlib import Path
 import numpy as np
 from scipy.interpolate import BPoly
 
-from AT5_Planner import build_schedule, export_schedule, connection_state, plan_gap, waypoint_proposal, _plan
+from AT5_Planner import build_schedule, export_schedule, connection_state, plan_gap, waypoint_proposal, _plan, reconstruct
 from AT4_Planner import transfer, check_bounds
 from AT5_Transfer_Optimization import optimize_guide, boundary_check
+from AT5_Boundary_Recovery import boundary_candidates, needs_recovery
 from Painting_Timing import PlanRejected
 from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
 from core.trajectory_5 import load_at5_groups, build_at5_payload, save_at5_exports
@@ -135,6 +136,101 @@ class AT5Tests(unittest.TestCase):
         spline=optimize_guide([a[0],b[0]],a,b,10/3,self.m,limits,lambda:None)
         check_bounds(spline,self.m,limits)
         self.assertLessEqual(np.max(np.abs(spline(np.linspace(0,10/3,1000),3))),5.+1e-9)
+
+    def _boundary_groups(self, acceleration=19.61485):
+        # Dense synthetic legacy AT4 positions with the same reported
+        # endpoint excess (live acceleration cap 10 rad/s²).
+        t=np.linspace(0,.1,11);q=np.zeros((len(t),3))
+        q[:,0]=.5*acceleration*t*t
+        t2=.1+10/3+np.array([0.,.1,.2]);q2=np.zeros((len(t2),3))
+        q2[:,0]=.9+.1*(t2-t2[0])
+        return [group(1,t,.4+.03*t,q),group(2,t2,.4+.03*t2,q2)]
+
+    def test_reported_boundary_violation_recovered_without_changing_paint(self):
+        groups=self._boundary_groups()
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        envelope=(limits[0],np.full(7,25.),limits[2])
+        original=reconstruct(groups[0],self.m,envelope,lambda:None)
+        self.assertAlmostEqual(connection_state(original,True)[2][0]-10.,9.61485,places=6)
+        checked=[]
+        phases=build_schedule(groups,self.s,self.m,limits,
+            lambda x,q:checked.append((x,q.copy())) or True,paint_limits=envelope)
+        p,bridge,next_p=[x["plan"] for x in phases]
+        self.assertTrue(p["boundary_recovery"])
+        self.assertFalse(p["painting_live_limits_passed"])
+        self.assertAlmostEqual(bridge["duration"],10/3)
+        check_bounds(p["spline"],self.m,envelope)
+        check_bounds(bridge["spline"],self.m,limits)
+        for order in range(3):
+            np.testing.assert_allclose(connection_state(p,True)[order],
+                                       connection_state(bridge,False)[order],atol=1e-7)
+            np.testing.assert_allclose(connection_state(next_p,False)[order],
+                                       connection_state(bridge,True)[order],atol=1e-7)
+        self.assertLessEqual(abs(connection_state(p,True)[2][0]),10.)
+        result=export_schedule(phases,self.m,self.s,"robot1")
+        build_at5_payload(result,"robot1",groups) # immutable row and clock validation
+        for idx,original_group in ((0,groups[0]),(2,groups[1])):
+            for key in ("joints","poses","time_s","world_x_m","velocity"):
+                self.assertEqual(result[idx][key],original_group[key])
+        self.assertTrue(result[0]["inferred_painting_derivatives"])
+        self.assertFalse(result[0]["live_dynamics_passed"])
+        self.assertFalse(result[0]["executable"])
+        # Every required sample of the recovered painting was checked.
+        expected=.4+.03*phases[0]["samples"]
+        for x in expected:
+            self.assertTrue(any(abs(x-y)<1e-12 for y,_ in checked))
+        # Exported Hermite derivatives reproduce the selected paint curve.
+        saved=result[0]
+        rebuilt=BPoly.from_derivatives(saved["time_s"],np.stack(
+            [saved[k] for k in ("joints","joint_velocity_rad_s","joint_acceleration_rad_s2")],axis=1))
+        grid=np.linspace(0,.1,300)
+        np.testing.assert_allclose(rebuilt(grid),p["spline"](grid),atol=1e-10)
+
+    def test_local_optimization_recovers_when_single_interval_blend_fails(self):
+        groups=self._boundary_groups(24.)
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        envelope=(limits[0],np.full(7,25.),limits[2])
+        logs=[]
+        phases=build_schedule(groups,self.s,self.m,limits,lambda *_:True,
+                              paint_limits=envelope,log=logs.append)
+        plan=phases[0]["plan"]
+        self.assertIn("constrained local",plan["boundary_recovery"])
+        self.assertTrue(any("Boundary recovery rejected: local endpoint Hermite" in l for l in logs))
+        check_bounds(plan["spline"],self.m,envelope)
+        self.assertLessEqual(abs(connection_state(plan,True)[2][0]),10.)
+        self.assertAlmostEqual(phases[1]["plan"]["duration"],10/3)
+
+    def test_recovery_is_not_a_collision_bypass(self):
+        groups=self._boundary_groups()
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        envelope=(limits[0],np.full(7,25.),limits[2])
+        with self.assertRaisesRegex(PlanRejected,"no certified boundary reconstruction"):
+            build_schedule(groups,self.s,self.m,limits,lambda x,q:x>.403,
+                           paint_limits=envelope)
+
+    def test_recover_both_ends_and_preserve_interior_knots(self):
+        groups=self._boundary_groups()
+        t=np.asarray(groups[0]["time_s"])
+        q=np.asarray(groups[0]["joints"])
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        envelope=(limits[0],np.full(7,25.),limits[2])
+        s=reconstruct(groups[0],self.m,envelope,lambda:None)["spline"]
+        candidate,label=next(boundary_candidates(s,q,self.m,envelope,limits,True,True,lambda:None))
+        check_bounds(candidate,self.m,envelope)
+        self.assertFalse(needs_recovery(candidate,False,limits))
+        self.assertFalse(needs_recovery(candidate,True,limits))
+        np.testing.assert_allclose(candidate(t),q,atol=1e-12)
+        grid=np.linspace(t[1],t[-2],100)
+        np.testing.assert_allclose(candidate(grid),s(grid),atol=1e-12)
+        for order in (0,1,2):
+            coeff=candidate.derivative(order).c
+            np.testing.assert_allclose(coeff[-1,:-1],coeff[0,1:],atol=1e-7)
+
+    def test_subsecond_gap_not_forbidden(self):
+        groups=[self.groups[0],group(2,[1.5,2.,2.5],[.445,.46,.475],
+                                       [[.05,0,0],[.10,0,0],[.15,0,0]])]
+        result=build_schedule(groups,self.s,self.m,self.limits,lambda *_:True)
+        self.assertAlmostEqual(result[1]["plan"]["duration"],.5)
 
     def test_all_attempts_collide_no_complete_schedule(self):
         with self.assertRaisesRegex(PlanRejected,"No certified spray-off transfer"):

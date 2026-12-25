@@ -12,6 +12,7 @@ from scipy.spatial.transform import Rotation, Slerp
 from AT4_Planner import check_bounds, sample_times, transfer
 from Painting_Timing import PlanRejected
 from AT5_Transfer_Optimization import boundary_check, optimize_guide, resample_guide
+from AT5_Boundary_Recovery import needs_recovery, boundary_candidates
 
 SCOPE = "PAINT_AND_TRANSFER_SIMULATION"
 INTERPOLATION = "QUINTIC_HERMITE_Q_V_A"
@@ -223,6 +224,74 @@ def plan_gap(previous, following, start, gap, origin, conveyor, model, limits,
                        "Choose a larger gap or revise the group order/area. "+"; ".join(dict.fromkeys(errors[-8:])))
 
 
+def recover_paint_boundary(plan, group, model, paint_limits, limits, at_start, at_end,
+                           start, origin, conveyor, collision, stop, reserve, log):
+    """Recover inferred derivatives, never source points or their times.
+
+    AT4 legacy samples carry no original derivatives. A replacement is
+    independently checked for dynamics, captured TCP geometry and moving
+    collision before it is usable by the transfer planner.
+    """
+    spline=plan["spline"]
+    fix_start=at_start and needs_recovery(spline,False,limits)
+    fix_end=at_end and needs_recovery(spline,True,limits)
+    if not (fix_start or fix_end):return plan,None
+    q=np.asarray(group["joints"],float)
+    log(f"[AT5] Group {group['group_id']}: recovering inferred "
+        f"{'start and end' if fix_start and fix_end else 'start' if fix_start else 'end'} "
+        "painting derivatives; every imported joint/TCP sample and timestamp preserved")
+    for end,enabled in ((False,fix_start),(True,fix_end)):
+        if not enabled:continue
+        _,v,a=connection_state(plan,end)
+        for label,value,cap in (("velocity",v,limits[0]),("acceleration",a,limits[1])):
+            for j in np.flatnonzero(np.abs(value)>cap+1e-9):
+                log(f"[AT5] Group {group['group_id']} {'end' if end else 'start'} joint {j+1} "
+                    f"inferred {label} {value[j]:.6f}; live limit ±{cap[j]:.6f}")
+    original_samples=sample_times(plan,conveyor)
+    errors=[]
+    for candidate,label in boundary_candidates(spline,q,model,paint_limits,limits,fix_start,fix_end,stop):
+        stop()
+        try:
+            check_bounds(candidate,model,paint_limits)
+            if ((at_start and needs_recovery(candidate,False,limits))
+                    or (at_end and needs_recovery(candidate,True,limits))):
+                raise PlanRejected("Recovered painting boundary still exceeds live derivative limits")
+            if not np.allclose(candidate(candidate.x),q,rtol=0,atol=1e-10):
+                raise PlanRejected("Boundary fit changed an imported joint witness")
+            # Verify the C2 join explicitly. BPoly evaluates internal knots
+            # from the right, so compare both interval endpoint polygons.
+            for order in (0,1,2):
+                coeff=candidate.derivative(order).c
+                if not np.allclose(coeff[-1,:-1],coeff[0,1:],rtol=0,
+                                   atol=(1e-10,1e-7,1e-6)[order]):
+                    raise PlanRejected("Boundary fit failed numerical C2 continuity")
+            recovered=_plan(candidate,True,plan["cruise_speed"])
+            recovered["boundary_recovery"]=label
+            # Keep original dense sample witnesses as well as the recovered
+            # interpolation's normal sample grid; never coarsen validation.
+            samples=np.union1d(original_samples,sample_times(recovered,conveyor))
+            if len(samples)>MAX_SAMPLES:raise PlanRejected("AT5 recovered painting sample budget exceeded")
+            dense_paint_check(recovered,group,model,samples,stop)
+            _checked(recovered,start,origin,conveyor,collision,stop,reserve,log,
+                     f"Recovered painting group {group['group_id']}",samples=samples)
+            log(f"[AT5] Group {group['group_id']}: {label} passed; fixed painting clock, live-compatible C2 transfer boundary")
+            for end,enabled in ((False,fix_start),(True,fix_end)):
+                if not enabled:continue
+                _,old_v,old_a=connection_state(plan,end)
+                _,new_v,new_a=connection_state(recovered,end)
+                for kind,old,new,cap in (("velocity",old_v,new_v,limits[0]),
+                                         ("acceleration",old_a,new_a,limits[1])):
+                    for j in np.flatnonzero(np.abs(old)>cap+1e-9):
+                        log(f"[AT5] Group {group['group_id']} {'end' if end else 'start'} joint {j+1} "
+                            f"{kind}: {old[j]:.6f} -> {new[j]:.6f} (live limit ±{cap[j]:.6f})")
+            return recovered,samples
+        except PlanRejected as exc:
+            errors.append(f"{label}: {exc}");log(f"[AT5] Boundary recovery rejected: {errors[-1]}")
+    raise PlanRejected(f"Group {group['group_id']}: no certified boundary reconstruction with immutable painting samples. "
+                       "Reanalyse AT4 with live-compatible boundary dynamics or revise the painting window. "
+                       +"; ".join(dict.fromkeys(errors[-4:])))
+
+
 def build_schedule(groups, settings, model, limits, collision, *, stop=lambda:None,
                    reserve=lambda _:None, log=lambda _:None, propose=None, paint_limits=None):
     """All-or-nothing. No file publication and no mutation of source samples."""
@@ -230,7 +299,7 @@ def build_schedule(groups, settings, model, limits, collision, *, stop=lambda:No
     if not math.isfinite(conveyor) or conveyor<=0 or not low<high or len(groups)<2:
         raise PlanRejected("AT5 requires two or more nonoverlapping painting groups and valid conveyor settings")
     origin=float(groups[0]["world_x_m"][0]); previous_end=None; phases=[];paint=[]
-    for g in groups:
+    for index,g in enumerate(groups):
         stop()
         ts=np.asarray(g["time_s"],float);xs=np.asarray(g["world_x_m"],float)
         if (len(ts)<2 or xs.shape!=ts.shape or not np.isfinite(xs).all()
@@ -239,29 +308,40 @@ def build_schedule(groups, settings, model, limits, collision, *, stop=lambda:No
                 or (previous_end is not None and ts[0]<=previous_end)):
             raise PlanRejected("AT5 painting windows overlap or disagree with conveyor/workspace")
         if previous_end is None and abs(ts[0])>1e-9:raise PlanRejected("AT5 requires common clock starting at zero")
-        plan=reconstruct(g,model,limits if paint_limits is None else paint_limits,stop)
+        envelope=limits if paint_limits is None else paint_limits
+        plan=reconstruct(g,model,envelope,stop)
+        if ((index>0 and needs_recovery(plan["spline"],False,limits))
+                or (index<len(groups)-1 and needs_recovery(plan["spline"],True,limits))):
+            try:
+                check_bounds(plan["spline"],model,limits)
+            except PlanRejected as exc:
+                log(f"[AT5 SIMULATION ONLY] Group {g['group_id']} original reconstruction exceeds live painting limits: {exc}")
+        plan,prechecked=recover_paint_boundary(plan,g,model,envelope,limits,index>0,index<len(groups)-1,
+                                               float(ts[0]),origin,conveyor,collision,stop,reserve,log)
         plan["painting_live_limits_passed"]=True
         try:
             check_bounds(plan["spline"],model,limits)
         except PlanRejected as exc:
             plan["painting_live_limits_passed"]=False
             log(f"[AT5 SIMULATION ONLY] Group {g['group_id']} exceeds live painting limits: {exc}")
-        paint.append((g,plan))
+        paint.append((g,plan,prechecked))
         previous_end=float(ts[-1])
-    for index,(g,plan) in enumerate(paint):
+    for index,(g,plan,prechecked) in enumerate(paint):
         stop()
         start=float(g["time_s"][0])
         if index:
-            old,prev=paint[index-1];end=float(old["time_s"][-1])
+            old,prev,_=paint[index-1];end=float(old["time_s"][-1])
             log(f"[AT5] Group {old['group_id']} → {g['group_id']}: {start-end:.6f}s transfer window")
             bridge,samples=plan_gap(prev,plan,end,start-end,origin,conveyor,model,limits,collision,
                                     stop,reserve,log,propose)
             phases.append(dict(start=end,plan=bridge,samples=samples,group=None,
                                before=old["group_id"],after=g["group_id"]))
-        samples=sample_times(plan,conveyor)
-        dense_paint_check(plan,g,model,samples,stop)
-        _checked(plan,start,origin,conveyor,collision,stop,reserve,log,
-                 f"Painting group {g['group_id']}",samples=samples)
+        samples=prechecked
+        if samples is None:
+            samples=sample_times(plan,conveyor)
+            dense_paint_check(plan,g,model,samples,stop)
+            _checked(plan,start,origin,conveyor,collision,stop,reserve,log,
+                     f"Painting group {g['group_id']}",samples=samples)
         phases.append(dict(start=start,plan=plan,samples=samples,group=g))
     stop()
     return phases
@@ -310,7 +390,9 @@ def export_schedule(phases, model, settings, robot_name):
                          live_dynamics_passed=True)
         else:
             entry.update(live_dynamics_passed=phase["plan"]["painting_live_limits_passed"],
-                         painting_acceleration_envelope_rad_s2=settings.get("painting_acceleration_envelope_rad_s2"))
+                         painting_acceleration_envelope_rad_s2=settings.get("painting_acceleration_envelope_rad_s2"),
+                         boundary_recovery=phase["plan"].get("boundary_recovery"),
+                         inferred_painting_derivatives=True)
         result.append(entry)
     clock=[t for g in result for t in g["time_s"]]
     if np.any(np.diff(clock)<=0):raise PlanRejected("AT5 output clock is not strictly increasing")
