@@ -4920,6 +4920,15 @@ class ProductViewer(QWidget):
         # non-resetting render path; Stage 1 must not reset the user's RPY.
         self._render_product(reset_camera=False)
 
+    def update_painting_catalogue(self,catalogue):
+        """Refresh editable painting-method colors without losing patch selection."""
+        if self.display_mode!="patches" or self.patch_labels is None:
+            return
+        from core.painting_geometry import face_type_colors
+        self._painting_catalogue=catalogue
+        self._painting_patch_rgb=face_type_colors(self.patch_labels,catalogue)
+        self._render_product(reset_camera=False)
+
     def set_selected_patch(self, patch_id):
         """
         Select and highlight one surface patch.

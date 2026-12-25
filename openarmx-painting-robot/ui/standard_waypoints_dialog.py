@@ -149,16 +149,24 @@ class _SurfaceItem(QListWidgetItem):
 
 
 class StandardWaypointDialog(QDialog):
-    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None):
+    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None, group_assignments=None, unresolved_patches=None):
         super().__init__(parent)
         self.setWindowTitle("Generate standard waypoints — select surfaces")
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
-        self.group_assignments={}
+        self.geometry_group_mode=group_assignments is not None
+        self.unresolved_patches=set(unresolved_patches or ())
+        if self.geometry_group_mode:
+            from core.standard_waypoints import sync_surface_groups
+            self.group_assignments=sync_surface_groups(set(self.labels[self.allowed].tolist()),group_assignments)
+        else:
+            self.group_assignments={}
+        self._initial_geometry_groups=dict(self.group_assignments)
         self._group_edit_patch=None
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
         self.method_overrides={int(p):method for p,method in (recommended_methods or {}).items()
                                if method in METHOD_LABELS and (allow_side_surface or method!="side_surface")}
+        self._initial_geometry_methods=dict(self.method_overrides)
         self.visible_patches=None
         self._visibility_key=None
         self._picked_visibility=None
@@ -178,6 +186,13 @@ class StandardWaypointDialog(QDialog):
                                     clim=[0,4],show_scalar_bar=False,preference="cell")
         self.view_summary=layout.view_summary
         self.show_all=layout.show_all
+        self.select_group_button=None
+        if self.geometry_group_mode:
+            self.show_all.setChecked(True)
+            self.select_group_button=QPushButton("Select highlighted group")
+            self.select_group_button.clicked.connect(self.select_highlighted_group)
+            self.group_hint.parentWidget().layout().addWidget(self.select_group_button)
+            self.group_id.setToolTip("Assigned automatically by geometry. Edit any highlighted surface; IDs persist when unchecked.")
         self.list=layout.surface_list
         for patch in sorted(set(self.labels[self.allowed].tolist())):
             item=_SurfaceItem(patch,np.count_nonzero(self.allowed & (self.labels==patch)))
@@ -194,6 +209,9 @@ class StandardWaypointDialog(QDialog):
         self.default_method.currentIndexChanged.connect(self.refresh)
         self.patch_method.currentIndexChanged.connect(self.change_patch_method)
         self.connected=layout.connected
+        if self.geometry_group_mode:
+            self.connected.setText("Include all surfaces in highlighted group")
+            self.connected.setToolTip("Repeated 3D click checks or unchecks the entire assigned painting group.")
         self.visible_button=layout.visible_button; self.visible_button.setEnabled(False)
         self.visible_button.clicked.connect(self.select_visible)
         layout.select_all.clicked.connect(lambda checked=False:self.set_all(True))
@@ -293,6 +311,8 @@ class StandardWaypointDialog(QDialog):
 
     def update_surface_list(self,selected):
         states=surface_list_state(self.items,selected,self.visible_patches,self.show_all.isChecked())
+        if self.geometry_group_mode:
+            states.sort(key=lambda row:(self.group_assignments[row[0]],row[0]))
         blocked=self.list.blockSignals(True)
         try:
             for rank,(patch,state,shown) in enumerate(states):
@@ -300,8 +320,15 @@ class StandardWaypointDialog(QDialog):
                 suffix={"visible":" · In view","hidden":" · Out of view","unknown":""}[state]
                 method=self.method_overrides.get(patch,self.default_method.currentData())
                 group_suffix=f" · Group {self.group_assignments[patch]}" if patch in selected else ""
-                item.setText(f"Surface {patch}"+group_suffix+f" · {METHOD_LABELS[method]}"+suffix)
-                item.setToolTip(item.description+group_suffix+" · "+METHOD_LABELS[method]+suffix)
+                method_text=METHOD_LABELS[method]
+                if self.geometry_group_mode:
+                    group_suffix=f"Group {self.group_assignments[patch]} · "
+                    if patch in self.unresolved_patches and patch not in self.method_overrides:
+                        method_text="Needs review"
+                    item.setText(group_suffix+f"Surface {patch} · {method_text}"+suffix)
+                else:
+                    item.setText(f"Surface {patch}"+group_suffix+f" · {method_text}"+suffix)
+                item.setToolTip(item.text()+" · "+item.description)
                 item.setForeground(QBrush(QColor({"visible":"#75dfc6","hidden":"#8c9aa8","unknown":"#b9c2cb"}[state])))
             self.list.sortItems()
             for patch,_,shown in states:
@@ -335,9 +362,31 @@ class StandardWaypointDialog(QDialog):
     def selected_painting_groups(self):
         return {patch:self.group_assignments[patch] for patch in self.selected()}
 
+    def geometry_group_edits(self):
+        if not self.geometry_group_mode:return {}
+        changes={}
+        for p in self.items:
+            edit={}
+            if self.group_assignments[p]!=self._initial_geometry_groups[p]:edit["group_id"]=self.group_assignments[p]
+            method=self.method_overrides.get(p)
+            if method!=self._initial_geometry_methods.get(p):edit["method"]=method
+            if edit:changes[p]=edit
+        return changes
+
+    def select_highlighted_group(self):
+        current=self.list.currentItem()
+        if current is None or current.isHidden():return
+        gid=self.group_assignments[current.patch]
+        blocked=self.list.blockSignals(True)
+        try:
+            for p,item in self.items.items():
+                if self.group_assignments[p]==gid:item.setCheckState(Qt.Checked)
+        finally:self.list.blockSignals(blocked)
+        self.refresh()
+
     def change_group_id(self,value):
         current=self.list.currentItem()
-        if (current is None or current.isHidden() or current.checkState()!=Qt.Checked
+        if (current is None or current.isHidden() or (not self.geometry_group_mode and current.checkState()!=Qt.Checked)
                 or current.patch!=self._group_edit_patch or int(value)<1):
             return
         self.group_assignments[current.patch]=int(value)
@@ -348,7 +397,10 @@ class StandardWaypointDialog(QDialog):
         if current is None or current.isHidden():
             return
         method=self.patch_method.currentData()
-        if method is None:
+        if method is None and self.geometry_group_mode:
+            # "Use default" is an explicit method choice in the production list.
+            self.method_overrides[current.patch]=self.default_method.currentData()
+        elif method is None:
             self.method_overrides.pop(current.patch,None)
         else:
             self.method_overrides[current.patch]=method
@@ -362,7 +414,8 @@ class StandardWaypointDialog(QDialog):
     def refresh(self,*_):
         from core.standard_waypoints import sync_surface_groups
         selected=self.selected()
-        self.group_assignments=sync_surface_groups(selected,self.group_assignments)
+        if not self.geometry_group_mode:
+            self.group_assignments=sync_surface_groups(selected,self.group_assignments)
         self.update_surface_list(selected)
         colors=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
         current=self.list.currentItem()
@@ -377,7 +430,7 @@ class StandardWaypointDialog(QDialog):
             colors[self.allowed&(self.labels==current.patch)]=4 if current.patch in selected else 3
         self.mesh.cell_data["selection"]=colors
         self.mesh.Modified(); self.plot.render()
-        editable=highlighted and current.patch in selected
+        editable=highlighted and (self.geometry_group_mode or current.patch in selected)
         patch=current.patch if editable else None
         blocked=self.group_id.blockSignals(True)
         try:
@@ -391,10 +444,24 @@ class StandardWaypointDialog(QDialog):
         finally:
             self.group_id.blockSignals(blocked)
         self.group_hint.setText(f"Surface {patch} · press Enter to save" if editable else
-                                "Highlight a checked surface to edit its Group ID.")
+                                ("Highlight any surface to edit its Group ID." if self.geometry_group_mode
+                                 else "Highlight a checked surface to edit its Group ID."))
         assigned={self.group_assignments[p] for p in selected}
-        self.summary.setText(f"{len(selected)} surfaces selected · {len(assigned)} groups")
-        self.ok.setEnabled(bool(selected))
+        message=f"{len(selected)} surfaces selected · {len(assigned)} groups"
+        valid=bool(selected)
+        if self.geometry_group_mode:
+            from core.painting_geometry import mixed_painting_groups
+            self.select_group_button.setEnabled(highlighted)
+            unresolved=selected & self.unresolved_patches - set(self.method_overrides)
+            mixed=mixed_painting_groups(self.selected_painting_groups(),self.selected_methods())
+            if unresolved:
+                message+=" · choose a method for review surfaces: "+", ".join(map(str,sorted(unresolved)))
+            if mixed:
+                message+=" · separate mixed surface types in groups: "+", ".join(map(str,mixed))
+            valid=valid and not unresolved and not mixed
+        self.summary.setWordWrap(True)
+        self.summary.setText(message)
+        self.ok.setEnabled(valid)
 
     def on_list_highlight(self,*_):
         self._last_viewer_item=None
@@ -414,7 +481,10 @@ class StandardWaypointDialog(QDialog):
             self._last_viewer_item=None
             return
         patch=int(self.labels[face]); item=self.items[patch]
-        group=connected_patches(patch,self.neighbors) if self.connected.isChecked() else {patch}
+        if self.connected.isChecked() and self.geometry_group_mode:
+            group={p for p,gid in self.group_assignments.items() if gid==self.group_assignments[patch]}
+        else:
+            group=connected_patches(patch,self.neighbors) if self.connected.isChecked() else {patch}
         # A successful cell pick is direct visibility evidence, even while
         # the camera's debounced visibility pass is still catching up.
         self._picked_visibility=(self.camera_visibility_key(),patch)

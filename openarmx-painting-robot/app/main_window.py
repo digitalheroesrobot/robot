@@ -2367,7 +2367,7 @@ class MainWindow(QMainWindow):
 
     
     
-    def _initialize_patch_inspection(self):
+    def _initialize_patch_inspection(self, preserve=False):
         """
         Assign every Stage 1 surface patch to exactly one initial
         Stage 2 decision.
@@ -2426,10 +2426,14 @@ class MainWindow(QMainWindow):
                 "Every product surface must belong to a reported patch."
             )
 
+        previous = self.patch_inspection if preserve else {}
         self.patch_inspection = {}
 
         for patch_id in sorted(mesh_patch_ids):
             geometry_class = geometry_by_id[patch_id]
+            if patch_id in previous:
+                self.patch_inspection[patch_id] = dict(previous[patch_id])
+                continue
 
             if geometry_class in ("planar", "curved"):
                 self.patch_inspection[patch_id] = {
@@ -2466,20 +2470,22 @@ class MainWindow(QMainWindow):
         self.patch_inspection_panel.show()
 
         from core.painting_geometry import TYPES
-        catalogue=(self.current_stage1_result or {}).get("report",{}).get("painting_geometry",{})
+        catalogue=self._effective_geometry_groups()
         by_id={int(p["patch_id"]):p for p in catalogue.get("patches",[])}
-        ranks={kind:i for i,kind in enumerate(TYPES)}
         for patch_id in sorted(self.patch_inspection,
-                               key=lambda pid:(ranks.get(by_id.get(pid,{}).get("type"),len(ranks)),pid)):
+                               key=lambda pid:(by_id.get(pid,{}).get("group_id",2147483647),pid)):
 
             state = self.patch_inspection[patch_id]
 
             row = QFrame()
             row.setObjectName("PatchRow")
 
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(3, 2, 3, 2)
+            outer=QVBoxLayout(row)
+            outer.setContentsMargins(3,2,3,2)
+            outer.setSpacing(3)
+            row_layout = QHBoxLayout()
             row_layout.setSpacing(4)
+            outer.addLayout(row_layout)
 
             # Patch selection button
             select_button = QPushButton(f"PATCH {patch_id}")
@@ -2560,6 +2566,30 @@ class MainWindow(QMainWindow):
             row_layout.addWidget(inspected_checkbox)
             row_layout.addWidget(decision_selector, 1)
 
+            group_editor=method_editor=None
+            if suggested:
+                from core.standard_spray_patterns import METHOD_LABELS
+                edit_row=QHBoxLayout()
+                edit_row.addWidget(QLabel("Group"))
+                group_editor=QSpinBox()
+                group_editor.setRange(1,2147483647)
+                group_editor.setKeyboardTracking(False)
+                group_editor.setValue(suggested["group_id"])
+                group_editor.setToolTip("Change Group ID; matching IDs collect surfaces in the same ATX group.")
+                edit_row.addWidget(group_editor)
+                method_editor=QComboBox()
+                method_editor.addItem("Needs review",None)
+                for method,label in METHOD_LABELS.items():
+                    method_editor.addItem(label,method)
+                method_editor.setCurrentIndex(max(0,method_editor.findData(suggested.get("recommended_method"))))
+                method_editor.setToolTip("Painting surface type / method; existing CAD and ATX checks still apply.")
+                method_editor.setEnabled(suggested["type"]!="invalid")
+                edit_row.addWidget(method_editor,1)
+                outer.addLayout(edit_row)
+                group_editor.valueChanged.connect(lambda value,pid=patch_id:self._edit_geometry_group(pid,group_id=value))
+                method_editor.currentIndexChanged.connect(lambda _,pid=patch_id,combo=method_editor:
+                    self._edit_geometry_group(pid,method=combo.currentData()))
+
             self.patch_rows_layout.addWidget(row)
 
             self.patch_row_widgets[patch_id] = {
@@ -2567,10 +2597,55 @@ class MainWindow(QMainWindow):
                 "select_button": select_button,
                 "checkbox": inspected_checkbox,
                 "decision": decision_selector,
+                "group":group_editor,
+                "method":method_editor,
+                "type_marker":marker if suggested else None,
             }
 
         self.patch_rows_layout.addStretch()
 
+
+    def _effective_geometry_groups(self, world_vertical=None):
+        from core.painting_geometry import effective_painting_catalogue
+        report=(self.current_stage1_result or {}).get("report",{})
+        return effective_painting_catalogue(report.get("painting_geometry",{}),world_vertical,
+                                            report.get("painting_group_overrides",{}))
+
+    def _persist_geometry_group_edits(self, changes, *, refresh_view=False):
+        if not changes or not self.current_stage1_result:
+            return
+        report=self.current_stage1_result["report"]
+        overrides=report.setdefault("painting_group_overrides",{})
+        for pid,edit in changes.items():
+            overrides.setdefault(str(pid),{}).update(edit)
+        try:
+            self.result_manager.save_json(self.current_stl_path,1,"geometry_analysis.json",report)
+        except Exception as exc:
+            self.status_bar.showMessage(f"WARNING: GROUP EDIT SAVE FAILED: {exc}")
+        if refresh_view:
+            self.viewer.update_painting_catalogue(self._effective_geometry_groups())
+
+    def _edit_geometry_group(self, patch_id, **edit):
+        if self._operation_running or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
+            return
+        self._persist_geometry_group_edits({patch_id:edit},refresh_view="method" in edit)
+        catalogue=self._effective_geometry_groups()
+        if "group_id" in edit:
+            ids=sorted(catalogue["patches"],key=lambda r:(r["group_id"],r["patch_id"]))
+            rank=next(i for i,r in enumerate(ids) if r["patch_id"]==patch_id)
+            row=self.patch_row_widgets[patch_id]["row"]
+            self.patch_rows_layout.removeWidget(row)
+            self.patch_rows_layout.insertWidget(rank,row)
+        if "method" in edit:
+            from core.painting_geometry import TYPES
+            record=next(r for r in catalogue["patches"] if r["patch_id"]==patch_id)
+            label,color=TYPES[record["type"]]
+            marker=self.patch_row_widgets[patch_id]["type_marker"]
+            marker.setStyleSheet(f"color: {color};")
+            marker.setToolTip(label)
+            self.patch_row_widgets[patch_id]["select_button"].setToolTip(f"{label} | Patch {patch_id}")
+        if self.current_stage2_result is None:
+            self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
 
     def _highlight_patch_row(self, patch_id, scroll=True):
         """Highlight and reveal the row matching a selected 3D Patch ID."""
@@ -2748,6 +2823,9 @@ class MainWindow(QMainWindow):
             return
 
         self._refresh_patch_progress()
+        if self.current_stage2_result is None:
+            # Selection before Stage 2 does not bypass its classification.
+            return
 
         self._persist_patch_inspection()
 
@@ -2806,7 +2884,7 @@ class MainWindow(QMainWindow):
 
         self.patch_progress_bar.setValue(percentage)
 
-        all_selected = total > 0 and selected == total
+        all_selected = self.current_stage2_result is not None and total > 0 and selected == total
 
         self.stage_completed[
             STAGE_SURFACE_IDENTIFICATION
@@ -4718,6 +4796,10 @@ class MainWindow(QMainWindow):
 
             self.active_stage = STAGE_SURFACE_IDENTIFICATION
 
+            # Present the grouped surface list immediately, before Stage 2.
+            # Existing Stage 2 validation remains mandatory.
+            self._initialize_patch_inspection()
+            self._expand_patch_inspection_section()
             self._show_analysis_summary(report)
             self._expand_summary_section()
             self._finish_operation_ui(True)
@@ -4833,14 +4915,14 @@ class MainWindow(QMainWindow):
             )
 
             # Create a row for every actual Stage 1 patch.
-            self._initialize_patch_inspection()
+            self._initialize_patch_inspection(preserve=True)
 
             # Keep the patch-color view while the operator
             # inspects individual patches.
             self.viewer.show_surface_patches(
                 self.current_mesh,
                 self.current_stage1_result["patch_labels"],
-                painting_catalogue=self.current_stage1_result.get("report",{}).get("painting_geometry"),
+                painting_catalogue=self._effective_geometry_groups() if self.current_stage1_result.get("report",{}).get("painting_geometry") else None,
             )
 
             self._update_viewer_display_unit()
@@ -6559,12 +6641,14 @@ class MainWindow(QMainWindow):
                 up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
                 parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
             if manual_records is None:
-                from core.painting_geometry import recommended_methods
-                recommendations=recommended_methods(self.current_stage1_result.get("report",{}).get("painting_geometry",{}),
-                                                     product[:3,:3].T@np.array([0.,0.,1.]))
+                catalogue=self._effective_geometry_groups(product[:3,:3].T@np.array([0.,0.,1.]))
+                recommendations={r["patch_id"]:r["recommended_method"] for r in catalogue["patches"]
+                                 if r.get("recommended_method") is not None}
+                group_assignments={r["patch_id"]:r["group_id"] for r in catalogue["patches"]}
                 dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
                     world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True,
-                    recommended_methods=recommendations)
+                    recommended_methods=recommendations,group_assignments=group_assignments or None,
+                    unresolved_patches=set(group_assignments)-set(recommendations))
                 dialog.setWindowTitle("Analyse Trajectory X — select surfaces and groups")
                 if dialog.exec()!=QDialog.Accepted:
                     return
@@ -6573,6 +6657,7 @@ class MainWindow(QMainWindow):
                     return
                 surface_groups=dialog.selected_painting_groups()
                 methods=dialog.selected_methods()
+                self._persist_geometry_group_edits(dialog.geometry_group_edits())
             else:
                 selected=[];surface_groups={};methods={}
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
@@ -8678,7 +8763,7 @@ class MainWindow(QMainWindow):
             counts=catalogue["counts"]
             self.analysis_summary.setStyleSheet("QLabel { color: #D8E5ED; font-size: 9pt; }")
             self.analysis_summary.setText(
-                f"<b style='color:#00E5FF'>{len(catalogue['patches']):,} SURFACE PATCHES</b><br>"+
+                f"<b style='color:#00E5FF'>{len(catalogue['patches']):,} SURFACE PATCHES · {catalogue.get('group_count',len(catalogue['patches'])):,} GROUPS</b><br>"+
                 "<br>".join(f"<span style='color:{color}'>● {label.upper()}: {counts.get(kind,0):,}</span>"
                             for kind,(label,color) in TYPES.items())+
                 "<br><br>Geometry suggestions only. Confirm paintable surfaces and validate with ATX.")

@@ -1,5 +1,5 @@
 """Production-oriented geometry suggestions; never grant reachability or paint approval."""
-from collections import Counter
+from collections import Counter, defaultdict
 import numpy as np
 from core.standard_spray_patterns import circular_pattern
 from core.internal_bore import detect_bore
@@ -86,8 +86,13 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
             except (ValueError,np.linalg.LinAlgError,FloatingPointError):
                 record.update(type='review',recommended_method=None,reason='Geometric pattern fit failed')
         records.append(record)
+    neighbors=geometry_patch_neighbors(v,f,labels)
+    assignments=automatic_painting_groups(records,neighbors)
+    for r in records:
+        r['group_id']=assignments[r['patch_id']]
     return dict(patches=records,counts=dict(Counter(r['type'] for r in records)),world_vertical_local=vertical.tolist(),
-                scope='GEOMETRY_SUGGESTIONS_ONLY')
+                neighbors={str(pid):sorted(adj) for pid,adj in neighbors.items()},
+                group_count=len(set(assignments.values())),scope='GEOMETRY_SUGGESTIONS_ONLY')
 
 
 def recommended_methods(catalogue,world_vertical):
@@ -111,3 +116,101 @@ def face_type_colors(labels,catalogue):
     for j,k in enumerate(unique):
         h=colors.get(int(k),TYPES['review'][1]);palette[j]=[int(h[i:i+2],16) for i in (1,3,5)]
     return palette[inverse]
+
+
+# This is selection metadata, never a path/collision validation.
+METHOD_TYPES={'internal_circular':'hole','internal_helical':'hole','circular':'circle',
+              'side_surface':'side_surface','contour':'surface','auto':'surface'}
+
+
+def geometry_patch_neighbors(vertices,faces,labels):
+    """Shared manifold edges on exact-coordinate welded topology, without changing CAD."""
+    _,inverse=np.unique(np.asarray(vertices),axis=0,return_inverse=True)
+    f=inverse.reshape(-1)[np.asarray(faces,int)]
+    labels=np.asarray(labels,int)
+    edges=np.sort(np.concatenate((f[:,[0,1]],f[:,[1,2]],f[:,[2,0]])),axis=1)
+    owners=np.tile(labels,3)
+    unique,idx,count=np.unique(edges,axis=0,return_inverse=True,return_counts=True)
+    order=np.argsort(idx.reshape(-1),kind='stable')
+    starts=np.r_[0,np.cumsum(count)[:-1]]
+    result=defaultdict(set)
+    for i in np.flatnonzero((count==2)&(unique[:,0]!=unique[:,1])):
+        a,b=map(int,owners[order[starts[i]:starts[i]+2]])
+        if a>=0 and b>=0 and a!=b:
+            result[a].add(b);result[b].add(a)
+    return dict(result)
+
+
+def automatic_painting_groups(records,neighbors):
+    """Deterministic connected components of identical recommended method/type."""
+    by_id={int(r['patch_id']):r for r in records}
+    def key(p):
+        r=by_id[p]
+        return r['type'],r.get('recommended_method')
+    assignments={}
+    gid=0
+    rank={kind:i for i,kind in enumerate(TYPES)}
+    for seed in sorted(by_id,key=lambda p:(rank.get(by_id[p]['type'],len(rank)),p)):
+        if seed in assignments:continue
+        gid+=1
+        assignments[seed]=gid
+        if key(seed)[1] is None:continue  # unresolved patches are individual review groups
+        todo=[seed]
+        while todo:
+            for other in neighbors.get(todo.pop(),()):
+                if other in by_id and other not in assignments and key(other)==key(seed):
+                    assignments[other]=gid;todo.append(other)
+    return assignments
+
+
+def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None):
+    """Overlay editable choices; retain original recognition and all original IDs.
+
+    If product orientation changes, reclassify automatic side/general suggestions
+    and recompute automatic groups. Explicit group and method edits take priority.
+    """
+    overrides=overrides or {}
+    vertical=_vertical(catalogue.get('world_vertical_local',[0.,0.,1.]) if world_vertical is None else world_vertical)
+    records=[dict(r) for r in catalogue.get('patches',[])]
+    orientation_changed=False
+    for r in records:
+        if r['type'] in ('surface','side_surface') and 'normal_local' in r:
+            kind,method=_surface_method(r['normal_local'],r['normal_coherence'],vertical)
+            orientation_changed|=(kind!=r['type'])
+            r.update(type=kind,recommended_method=method)
+    if orientation_changed or any('group_id' not in r for r in records):
+        neighbors={int(p):adj for p,adj in catalogue.get('neighbors',{}).items()}
+        auto=automatic_painting_groups(records,neighbors)
+        for r in records:r['group_id']=auto[r['patch_id']]
+    # Do not accidentally join a manually reassigned ID to a different automatic
+    # component after reclassification. Reserve explicit IDs only when regrouping.
+    if orientation_changed:
+        reserved={int(o['group_id']) for o in overrides.values() if 'group_id' in o}
+        used=reserved|{int(r['group_id']) for r in records}
+        replacements={}
+        for r in records:
+            gid=r['group_id']
+            if gid in reserved and 'group_id' not in overrides.get(str(r['patch_id']),{}):
+                if gid not in replacements:
+                    new=1
+                    while new in used:new+=1
+                    used.add(new);replacements[gid]=new
+                r['group_id']=replacements[gid]
+    for r in records:
+        edit=overrides.get(str(r['patch_id']),{})
+        if 'group_id' in edit:r['group_id']=int(edit['group_id'])
+        if 'method' in edit:
+            method=edit['method']
+            if r['type']!='invalid' and method is None:
+                r.update(type='review',recommended_method=None)
+            elif method in METHOD_TYPES and r['type']!='invalid':
+                r.update(type=METHOD_TYPES[method],recommended_method=method)
+    return {**catalogue,'patches':records,'counts':dict(Counter(r['type'] for r in records)),
+            'group_count':len({r['group_id'] for r in records}), 'world_vertical_local':vertical.tolist()}
+
+
+def mixed_painting_groups(assignments,methods):
+    by_group=defaultdict(set)
+    for pid,gid in assignments.items():
+        by_group[int(gid)].add(METHOD_TYPES.get(methods.get(pid), 'review'))
+    return sorted(gid for gid,kinds in by_group.items() if len(kinds)>1)
