@@ -66,7 +66,7 @@ class RuntimeReadinessMonitor(QObject):
 
     def start(self):
         self.timer.start()
-        self._begin_recovery("trajectory")
+        self._begin_recovery("workspace")
 
     def check(self):
         if self.stopping or self.retry_worker is not None or self.window._operation_running or self.process.state()!=QProcess.ProcessState.NotRunning:
@@ -82,21 +82,29 @@ class RuntimeReadinessMonitor(QObject):
         if result["trajectory_ready"]:
             self.auto_recovery_attempted=False
 
+    def _selection_pending(self, mode):
+        # Selected waypoint jobs own a progress dialog and mark the UI busy
+        # before their actual workers begin. Only these can request recovery
+        # while that operation is marked active.
+        return ((mode=="standard_waypoints" and self.window._standard_pending_worker is not None)
+                or (mode=="pose_x" and self.window._atx_pending_worker is not None)
+                or (mode=="at5" and self.window._at5_pending_worker is not None))
+
     def request_analysis(self, mode):
         """Queue one requested analysis; resume automatically only if verified."""
-        if self.stopping or self.window._operation_running:
+        if self.stopping or (self.window._operation_running and not self._selection_pending(mode)):
             return
         self.pending_analysis=mode
         self.window.status_bar.showMessage("Preparing MoveIt — analysis will start when ready.")
         if self.retry_worker is None:
-            self._begin_recovery("workspace" if mode=="workspace" else "trajectory")
+            self._begin_recovery("workspace" if mode=="standard_waypoints" else "trajectory")
 
     def retry(self):
         target="workspace" if self.window._trajectory_runtime_ready and not self.window._workspace_runtime_ready else "trajectory"
         self._begin_recovery(target)
 
     def _begin_recovery(self, target):
-        if self.stopping or self.retry_worker is not None or self.window._operation_running:
+        if self.stopping or self.retry_worker is not None or (self.window._operation_running and not self._selection_pending(self.pending_analysis)):
             return
         self.auto_recovery_attempted=True
         self.retry_worker=RuntimeRetryWorker(self.runtime,target,self)
@@ -120,12 +128,18 @@ class RuntimeReadinessMonitor(QObject):
             self.window.set_runtime_retry_busy(False)
             mode=self.pending_analysis
             self.pending_analysis=None
-            if mode is not None:
-                target="workspace" if mode=="workspace" else "trajectory"
+            if mode=="standard_waypoints":
+                self.window._standard_runtime_finished(result)
+            elif mode=="pose_x":
+                self.window._atx_runtime_finished(result,target="trajectory")
+            elif mode=="at5":
+                self.window._at5_runtime_finished(result)
+            elif mode is not None:
+                target="trajectory"
                 if result[target+"_ready"] and not self.window._operation_running:
                     # Each handler rechecks stage, robot, geometry and unit.
-                    if mode=="workspace":
-                        self.window._analyse_painting_workspace()
+                    if mode=="fixed_x_export":
+                        self.window._analyse_fixed_x_trajectory(export_after=True)
                     elif mode=="fixed_x":
                         self.window._analyse_fixed_x_trajectory()
                     else:
@@ -162,7 +176,8 @@ class RuntimeReadinessMonitor(QObject):
         try:
             result=json.loads(rows[-1])
             self._publish(result)
-            if (not result["trajectory_ready"] and not self.auto_recovery_attempted
+            if (not result["trajectory_ready"]
+                    and (not self.auto_recovery_attempted or self.runtime.waiting_for_launch_slot)
                     and "no global /move_group" in result["trajectory_reason"].lower()):
                 self._begin_recovery("trajectory")
         except (ValueError,KeyError,TypeError):

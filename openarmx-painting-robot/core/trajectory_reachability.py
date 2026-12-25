@@ -73,6 +73,8 @@ def _max_standoff_advance_m(record, point, quaternion, scale_to_m, working_dista
 
 def _is_hole_record(record, point, scale_to_m):
     """Explicit hole method or legacy native insertion-plane sentinel."""
+    if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
+        return False
     if record.get("_hole_route") is True:
         return True
     if record.get("face_index") == -1:
@@ -95,6 +97,8 @@ def fixed_x_hole_review(records, source_unit):
     """
     scale = _unit_scale_to_meters(source_unit)
     groups = {}
+    protected_groups={int(r.get("group_id",int(r.get("stroke_id",0))+1)) for r in records
+                      if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"}
     for index, record in enumerate(records):
         point = np.asarray(record.get("nozzle_point_product"), dtype=float)
         if point.shape != (3,) or not np.all(np.isfinite(point)):
@@ -104,9 +108,30 @@ def fixed_x_hole_review(records, source_unit):
         quaternion = _normalized_quaternion(record.get("quaternion_product_xyzw"))
         gap = _recorded_axial_distance_m(record, point, quaternion, scale)
         if gap is not None and gap < MIN_WORKING_DISTANCE_MM / 1000. - 1e-8:
+            if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
+                raise ValueError(f"Waypoint {index+1}: internal surface gap is below 50 mm; regenerate route.")
             group = int(record.get("group_id", int(record.get("stroke_id", 0))+1))
+            if group in protected_groups:
+                raise ValueError(f"Group {group}: separate internal surface waypoints from legacy hole-method rows.")
             groups.setdefault(group, []).append((index+1, gap*1000.))
     return groups
+
+
+def _validate_internal_bore_record(record, point, quaternion, scale_to_m, working_distance_mm,
+                                   fixed_x_filter, robot_name, fixed_x_max_tilt_deg, index):
+    """Keep generated insertion-checked TCP and axial gap in the fixed-X workflow."""
+    if record.get("surface_point_source")=="INTERNAL_BORE_SURFACE":
+        if not fixed_x_filter or robot_name not in ("robot1","robot2","robot3"):
+            raise ValueError("Internal bore routes require stationary Analyse Trajectory 2.")
+        normal=np.asarray(record.get("surface_normal_product"),dtype=float)
+        if normal.shape!=(3,) or not np.all(np.isfinite(normal)) or np.linalg.norm(normal)<1e-9:
+            raise ValueError(f"Waypoint {index+1}: internal wall normal unavailable; regenerate route.")
+        axis=Rotation.from_quat(quaternion).as_matrix()[:,2]
+        if float(-axis@normal/np.linalg.norm(normal))<np.cos(np.deg2rad(fixed_x_max_tilt_deg))-1e-8:
+            raise ValueError(f"Waypoint {index+1}: internal tilt exceeds approved angle; regenerate route.")
+        gap=_recorded_axial_distance_m(record,point,quaternion,scale_to_m)
+        if working_distance_mm is None or gap is None or abs(gap-working_distance_mm/1000.)>1e-7:
+            raise ValueError(f"Waypoint {index+1}: internal axial standoff differs from configured distance; regenerate route.")
 
 
 def nearest_validated_waypoints(report_rows, records):
@@ -175,10 +200,24 @@ def analyze_interactive_trajectory(
     world_x_robot_direction=None,
     conveyor_paint_speed_mm_s=None,
     conveyor_spacing_mm=None,
+    conveyor_speed_mm_s=None,
+    conveyor_x_min_m=None,
+    conveyor_x_max_m=None,
+    conveyor_resolution_mm=None,
     fixed_x_filter=False,
     fixed_x_max_tilt_deg=10.,
+    fixed_x_paint_speed_mm_s=None,
+    fixed_x_min_paint_speed_mm_s=None,
+    fixed_x_velocity_scale=1.,
+    fixed_x_acceleration_scale=.8,
+    fixed_x_candidate_cache=None,
+    exterior_adaptive_cap_mm_s=None,
+    at3_complete_only=False,
+    ros_python_environment=None,
 ):
     """Run left-arm reachability using the selected robot's product-base transform."""
+    if at3_complete_only and (robot_name not in ("robot1","robot2","robot3") or not fixed_x_filter):
+        raise ValueError("AT3 early rejection requires stationary analysis.")
     records = [dict(record) for record in records]
     if len(records) < 2:
         raise ValueError("At least two recorded trajectory points are required.")
@@ -196,22 +235,24 @@ def analyze_interactive_trajectory(
             f"{float(product_world_x_m):.12f}", *(f"{v:.12f}" for v in axis)
         )))
 
-    if fixed_x_filter and (not world_x_metadata or conveyor_paint_speed_mm_s is not None
-                           or conveyor_spacing_mm is not None):
+    conveyor_values = (conveyor_paint_speed_mm_s, conveyor_spacing_mm, conveyor_speed_mm_s,
+                       conveyor_x_min_m, conveyor_x_max_m, conveyor_resolution_mm)
+    if fixed_x_filter and (not world_x_metadata or any(v is not None for v in conveyor_values)):
         raise ValueError("Fixed-X analysis requires stationary World X and no conveyor timing.")
 
     if (not np.isfinite(fixed_x_max_tilt_deg) or not 10. <= fixed_x_max_tilt_deg <= 45.
             or (not fixed_x_filter and fixed_x_max_tilt_deg != 10.)):
         raise ValueError("Expanded tilt is limited to 45 degrees and fixed-X analysis only.")
 
-    timing_fields = ("conveyor_paint_speed_m_s", "conveyor_spacing_m")
+    timing_fields = ("conveyor_paint_speed_m_s", "conveyor_spacing_m", "conveyor_speed_m_s",
+                     "conveyor_x_min_m", "conveyor_x_max_m", "conveyor_step_m")
     timing_metadata = {}
-    if conveyor_paint_speed_mm_s is not None or conveyor_spacing_mm is not None:
-        values = (conveyor_paint_speed_mm_s, conveyor_spacing_mm)
-        if (not world_x_metadata or any(v is None or not np.isfinite(v) or v <= 0
-                                         for v in values)):
+    if any(v is not None for v in conveyor_values):
+        values = conveyor_values
+        if (not world_x_metadata or any(v is None or not np.isfinite(v) for v in values)
+                or min(values[:2]) <= 0 or values[2] < 0 or values[3] >= values[4] or values[5] <= 0):
             raise ValueError("Conveyor preview requires valid speed, spacing and World X.")
-        timing_metadata = dict(zip(timing_fields, (f"{v/1000.:.12f}" for v in values)))
+        timing_metadata = dict(zip(timing_fields, (f"{v/(1. if i in (3,4) else 1000.):.12f}" for i,v in enumerate(values))))
 
     scale_to_m = _unit_scale_to_meters(source_unit)
     if working_distance_mm is not None:
@@ -271,6 +312,10 @@ def analyze_interactive_trajectory(
     position_robot_m = transform_robot_product[:3, 3].copy()
     rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
     base_frame = str(getattr(config_module, "DEFAULT_FRAME", "openarmx_body_link0"))
+    if robot_name in ("robot2","robot3"):
+        if not fixed_x_filter or os.environ.get("OPENARMX_ANALYSIS_ROBOT")!=robot_name:
+            raise ValueError(f"{robot_name} requires its isolated stationary analysis runtime.")
+        base_frame=f"openarmx_{robot_name}_body_link0"
 
     with tempfile.TemporaryDirectory(
         prefix=f"openarmx_{robot_name}_reachability_"
@@ -301,6 +346,8 @@ def analyze_interactive_trajectory(
             quaternion = _normalized_quaternion(
                 record.get("quaternion_product_xyzw")
             )
+            _validate_internal_bore_record(record,point,quaternion,scale_to_m,working_distance_mm,
+                                           fixed_x_filter,robot_name,fixed_x_max_tilt_deg,index)
             group_id = int(record.get("group_id", int(record.get("stroke_id", 0)) + 1))
             if group_id < 1:
                 raise ValueError(f"Trajectory point {index + 1} has an invalid group ID.")
@@ -310,7 +357,11 @@ def analyze_interactive_trajectory(
             hole_check = _is_fixed_x_hole_record if fixed_x_filter else _is_hole_record
             hole = hole_check(record, point, scale_to_m)
             hole_count += int(hole)
-            max_advance = 0.0 if hole else _max_standoff_advance_m(
+            gap_connector=record.get("surface_point_source")=="SIDE_SPRAY_ON_CONNECTOR"
+            if gap_connector and (not fixed_x_filter or not record.get("_atx_side_gap_connector")
+                    or record.get("_atx_side_source_group") is None or hole):
+                raise ValueError(f"Waypoint {index+1}: invalid side spray-on connector provenance.")
+            max_advance = 0.0 if hole or gap_connector or record.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else _max_standoff_advance_m(
                 record, point, quaternion, scale_to_m, working_distance_mm
             )
             recorded_distance = _recorded_axial_distance_m(record, point, quaternion, scale_to_m)
@@ -323,7 +374,30 @@ def analyze_interactive_trajectory(
             # Tool-local surface offsets are invariant under the rigid
             # product-to-robot transform; keep this metadata separate from
             # the legacy exported route schema.
-            surface_metadata = {"route_method": "HOLE" if hole else "SURFACE"}
+            side = (fixed_x_filter and not hole
+                    and record.get("_atx_side_source_group") is not None
+                    and record.get("surface_point_source")!="INTERNAL_BORE_SURFACE")
+            curvature = (fixed_x_filter and not hole and not side
+                         and record.get("_atx_curvature_surface") is True
+                         and record.get("surface_point_source")=="PICKED_SURFACE")
+            surface_metadata = {"route_method": "HOLE" if hole else ("SIDE_SURFACE" if side else
+                                "CURVATURE_SURFACE" if curvature else "SURFACE")}
+            if side:
+                # Internal analysis metadata only; the controller export is unchanged.
+                window = record.get("_atx_window_s")
+                if window is not None and np.isfinite(float(window)) and float(window)>0:
+                    surface_metadata["side_window_s"] = f"{float(window):.12f}"
+            if curvature and record.get("_atx_calculated_speed") is True and exterior_adaptive_cap_mm_s is not None:
+                duration=float(record["_atx_painting_time_s"])
+                window=float(record["_atx_window_s"])
+                cap=float(exterior_adaptive_cap_mm_s)
+                target=float(record["_atx_target_speed_mm_s"])
+                if (not np.isfinite([duration,window,cap,target]).all()
+                        or not 0<target<=cap<=350. or duration<=0
+                        or not np.isclose(duration,window,atol=1e-8,rtol=0)):
+                    raise ValueError("Invalid calculated exterior adaptive painting slot.")
+                surface_metadata.update(exterior_window_s=f"{duration:.12f}",
+                                        exterior_cap_mm_s=f"{cap:.12f}")
             if not hole and recorded_distance is not None and working_distance_mm is not None:
                 surface = np.asarray(record["surface_point_product"], dtype=float)
                 offset = Rotation.from_quat(quaternion).as_matrix().T @ (surface-point) * scale_to_m
@@ -356,6 +430,10 @@ def analyze_interactive_trajectory(
         if timing_metadata:
             fields.extend(timing_fields)
         fields.extend(surface_fields)
+        if any("side_window_s" in row for row in input_rows):
+            fields.append("side_window_s")
+        if any("exterior_window_s" in row for row in input_rows):
+            fields.extend(("exterior_window_s","exterior_cap_mm_s"))
         if progress_callback is not None and working_distance_mm is not None and recorded_distances:
             progress_callback(
                 f"[CONTROL STATION] Nominal={working_distance_mm:.3f}mm; "
@@ -391,20 +469,57 @@ def analyze_interactive_trajectory(
         ]
         if fixed_x_filter:
             command.extend(("--fixed-x-filter","--fixed-x-max-tilt-deg",str(float(fixed_x_max_tilt_deg))))
+        if fixed_x_filter and fixed_x_paint_speed_mm_s is not None:
+            command.extend(("--fixed-x-paint-speed-mm-s",str(float(fixed_x_paint_speed_mm_s)),
+                            "--fixed-x-velocity-scale",str(float(fixed_x_velocity_scale)),
+                            "--fixed-x-acceleration-scale",str(float(fixed_x_acceleration_scale))))
+        if fixed_x_min_paint_speed_mm_s is not None:
+            if robot_name not in ("robot1","robot2","robot3") or not fixed_x_filter or at3_complete_only:
+                raise ValueError("Adaptive speed is only available in stationary AT2")
+            command.extend(("--fixed-x-min-paint-speed-mm-s",str(float(fixed_x_min_paint_speed_mm_s))))
+        cache_path = work / "fixed-x-candidate-cache.json"
+        if fixed_x_filter and (fixed_x_paint_speed_mm_s == 150. or fixed_x_min_paint_speed_mm_s is not None):
+            # Session-local hints only. Never part of the exported plan.
+            try:
+                cache_text=json.dumps(fixed_x_candidate_cache or {"schema":1,"entries":{}},allow_nan=False)
+                if len(cache_text.encode("utf-8"))<=4_000_000:
+                    cache_path.write_text(cache_text,encoding="utf-8")
+            except (OSError,ValueError,TypeError):
+                pass
+            command.extend(("--fixed-x-candidate-cache",str(cache_path)))
         # The painting editor can be started without sourcing ROS. Ensure
         # the actual analysis client uses the same setup/domain as readiness.
         from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
-        command = Robot1ReachabilityRuntime(Path(reachability_dir).parent).sourced_command(command)
+        runtime=Robot1ReachabilityRuntime(Path(reachability_dir).parent)
+        if ros_python_environment is None:
+            from core.robot3_stationary import stationary_environment
+            ros_python_environment=stationary_environment(runtime,Path(reachability_dir),progress_callback or print,
+                stage="AT3" if at3_complete_only else "AT2",robot_name=robot_name)
+        python,env=ros_python_environment
+        command[0]=python
+        command=runtime.sourced_command(command)
         process = subprocess.Popen(
             command,
             cwd=str(reachability_dir),
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             bufsize=1,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            env={**env, "PYTHONUNBUFFERED": "1",
+                 "OPENARMX_AT3_COMPLETE_ONLY": "1" if at3_complete_only else "0"},
         )
         output_text = ""
+        from collections import deque
+        # The ordinary stdout tail loses early-group failures. Keep small
+        # independent histories so the final report includes recovery evidence.
+        recovery_logs={tag:deque(maxlen=20) for tag in ("ENDPOINT","CANDIDATES","CACHE","RESCUE")}
+        def collect_recovery(line):
+            if fixed_x_filter:
+                for tag,history in recovery_logs.items():
+                    if f"[FIXED X {tag}]" in line:
+                        history.append(line.strip()[:500])
+                        break
         try:
             if process.stdout is not None:
                 with selectors.DefaultSelector() as selector:
@@ -424,11 +539,13 @@ def analyze_interactive_trajectory(
                             line = key.fileobj.readline()
                             if line:
                                 output_text = (output_text + line)[-12000:]
+                                collect_recovery(line)
                                 if progress_callback is not None:
                                     progress_callback(line.rstrip("\r\n"))
                     # Drain any output already buffered after process exit.
                     for line in process.stdout:
                         output_text = (output_text + line)[-12000:]
+                        collect_recovery(line)
                         if progress_callback is not None:
                             progress_callback(line.rstrip("\r\n"))
             return_code = process.wait()
@@ -441,6 +558,9 @@ def analyze_interactive_trajectory(
                     process.kill()
                     process.wait()
             raise
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
 
         stopped = stop_file.is_file() or (fixed_x_filter and stop_event is not None and stop_event.is_set())
         if return_code not in (0, 2):
@@ -448,6 +568,18 @@ def analyze_interactive_trajectory(
                 f"{robot_name.upper()} reachability process failed "
                 f"(exit code {return_code}).\n{output_text[-12000:]}"
             )
+        rejection_path=Path(str(report_csv)+".at3-rejection.json")
+        if at3_complete_only and rejection_path.is_file():
+            data=json.loads(rejection_path.read_text(encoding="utf-8"))
+            passed=data["pass_count"]
+            indices=data["failed_indices"]
+            if (return_code!=2 or data["input_count"]!=len(records)
+                    or type(passed) is not int or not 0<=passed<len(records)
+                    or not indices or any(type(i) is not int or not 0<=i<len(records) for i in indices)):
+                raise RuntimeError("Invalid AT3 early rejection report")
+            return dict(at3_rejected=True,stopped=stopped,input_count=len(records),pass_count=passed,
+                fail_count=0,unprocessed_count=len(records)-passed,failed_indices=indices,
+                painting_plan_error=str(data["reason"]),results=[])
         if not report_csv.is_file():
             raise RuntimeError(
                 "Reachability finished without producing a report.\n"
@@ -598,7 +730,34 @@ def analyze_interactive_trajectory(
         if timing_metadata and not stopped and preview_path.is_file():
             with preview_path.open(encoding="utf-8") as stream:
                 conveyor_preview = json.load(stream)
+        dynamics_path = Path(str(report_csv)+".dynamics.json")
+        dynamics = (json.loads(dynamics_path.read_text(encoding="utf-8"))
+                    if fixed_x_filter and not stopped and dynamics_path.is_file() else None)
+        painting_plan = None
+        painting_plan_error = (dynamics or {}).get("joint_candidate_error")
+        candidate_path = Path(str(report_csv) + ".painting-plan.json")
+        if fixed_x_filter and not stopped and candidate_path.is_file():
+            try:
+                painting_plan = json.loads(candidate_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                painting_plan_error = f"Joint candidate could not be read: {exc}"
+                if progress_callback:
+                    progress_callback(f"[PAINT PLAN] {painting_plan_error}; CSV still available.")
+        if fixed_x_filter and not stopped and painting_plan is None and not painting_plan_error:
+            painting_plan_error = "No joint candidate was produced; review Analyse Trajectory 2 logs."
+        candidate_cache=None
+        if fixed_x_filter and not stopped and cache_path.is_file():
+            try:
+                if cache_path.stat().st_size<=4_000_000:
+                    candidate_cache=json.loads(cache_path.read_text(encoding="utf-8"))
+            except (OSError,ValueError):
+                pass
         return {
+            "fixed_x_candidate_cache":candidate_cache,
+            "fixed_x_recovery_log":[line for history in recovery_logs.values() for line in history],
+            "painting_plan": painting_plan,
+            "painting_plan_error": painting_plan_error,
+            "fixed_x_dynamics": dynamics,
             "conveyor_preview": conveyor_preview,
             "fixed_x_filter": fixed_x_filter,
             "fixed_x_max_tilt_deg": float(fixed_x_max_tilt_deg) if fixed_x_filter else None,
@@ -636,16 +795,16 @@ def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
     fields = ["t","x","y","z","qx","qy","qz","qw","group_id"]
     entry_x = float(preview["entry_world_x_m"])
     speed = float(preview["conveyor_speed_mm_s"])
-    if not np.isfinite(entry_x) or speed != 30.:
+    if not np.isfinite(entry_x) or not np.isfinite(speed) or speed < 0.:
         raise ValueError("Invalid conveyor preview entry or speed")
     rows = []
     previous_time = -1.
     seen = set()
     # Groups have already been scheduled at physical conveyor positions.
-    # Sort by their planned World X (equivalently time), never retime samples.
-    if any(not group.get("world_x_m") for group in preview["groups"]):
+    # Sort by time (equivalent to X for positive speed), never retime samples.
+    if any(not group.get("world_x_m") or not group.get("times_s") for group in preview["groups"]):
         raise ValueError("Empty conveyor group window")
-    groups = sorted(preview["groups"], key=lambda group: float(group["world_x_m"][0]))
+    groups = sorted(preview["groups"], key=lambda group: float(group["times_s"][0]))
     for group in groups:
         n = len(group["row_indices"])
         if not n or any(len(group[key]) != n for key in ("times_s","world_x_m","targets")):
@@ -721,7 +880,7 @@ def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
 
 def _fixed_group_export(preview, groups, robot_name):
     """Freeze each group at its own planned starting World X in robot space."""
-    from core.conveyor_preview import rigid_transform
+    from core.conveyor_export_format import rigid_transform
     context = preview.get("frame_context")
     if not context:
         raise ValueError("Fixed CSV requires the robot World transform from analysis.")

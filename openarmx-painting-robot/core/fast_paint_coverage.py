@@ -1,4 +1,4 @@
-"""CPU-only geometric spray reach; no Qt, rendering, or robot execution.
+"""Geometric spray reach; no Qt, rendering, or robot execution.
 
 All geometry is in product-local millimetres. Coverage is estimated by
 equal-area triangle quadrature and first-hit visibility. No coating thickness
@@ -10,6 +10,7 @@ import time
 
 import numpy as np
 from scipy.spatial import cKDTree
+from core.compute_backend import get_backend, triangle_points, cone_mask
 
 
 class CoverageCancelled(Exception):
@@ -89,7 +90,47 @@ def route_samples(records, spatial_mm, angle_deg=5.0, budget=100000):
     return poses
 
 
-def _triangle_samples(vertices, faces, target, resolution, cancel, budget):
+def coverage_pose_samples(records, spatial_mm, profile, standoff_mm, budget=100000):
+    """Sample each spray run using its approved process distance."""
+    from core.standard_adaptive_standoff import stroke_distance
+    poses=[]
+    run=[]
+    previous=None
+    def flush():
+        if run:
+            poses.extend((p,a,previous[1]) for p,a in
+                         route_samples(run,spatial_mm,budget=budget-len(poses)))
+            run.clear()
+    for r in records:
+        if not r["spray_on"] or int(r["stroke_id"])<0:
+            flush()
+            previous=None
+            continue
+        distance=standoff_mm
+        if "_exterior_standoff_mm" in r:
+            distance=stroke_distance(dict(pattern="surface_offset_repair",
+                exterior_standoff_mm=r["_exterior_standoff_mm"]),
+                dict(profile,standoff_mm=standoff_mm))
+        identity=(r["group_id"],r["stroke_id"])
+        if previous is not None and identity==previous[0] and abs(distance-previous[1])>1e-8:
+            raise ValueError("Inconsistent exterior repair distance within a spray stroke.")
+        if previous is not None and identity!=previous[0]:
+            flush()
+        previous=(identity,distance)
+        run.append(r)
+    flush()
+    return poses
+
+
+def _triangle_samples(vertices, faces, target, resolution, cancel, budget, *, backend=None,
+                      adaptive=False, sampling_report=None):
+    """Area-weighted quadrature. Adaptive mode is opt-in for large native previews.
+
+    Never drop a selected triangle: the nominal sample budget has a floor of
+    one sample per positive-area triangle. Only the quadrature grid changes;
+    the original mesh and collision/visibility queries remain intact.
+    """
+    backend=get_backend() if backend is None else backend
     tris = vertices[faces]
     cross = np.cross(tris[:, 1]-tris[:, 0], tris[:, 2]-tris[:, 0])
     areas = np.linalg.norm(cross, axis=1)/2
@@ -99,10 +140,39 @@ def _triangle_samples(vertices, faces, target, resolution, cancel, budget):
     t = tris[ids]
     longest = np.max(np.stack([np.linalg.norm(t[:, a]-t[:, b], axis=1)
                                for a,b in ((0,1),(1,2),(2,0))]), axis=0)
+    requested_resolution = float(resolution)
+    requested_budget = int(budget)
+    if adaptive:
+        if not math.isfinite(resolution) or resolution <= 0 or budget < 1:
+            raise ValueError("Invalid adaptive surface sampling settings.")
+        budget = max(requested_budget, len(ids))
+        # The count is monotone in resolution. Find the finest uniform grid
+        # that fits, rather than repeatedly allocating oversized sample arrays.
+        with np.errstate(over="ignore", divide="ignore"):
+            def counts(step):
+                return np.maximum(1., np.ceil(longest/step))
+            def fits(step):
+                n = counts(step)
+                return not np.any(n > math.sqrt(budget)) and float(np.sum(n**2)) <= budget
+            if not fits(resolution):
+                lo, hi = resolution, max(resolution,float(longest.max()))
+                for _ in range(40):
+                    _check(cancel)
+                    mid = lo+(hi-lo)/2.
+                    if fits(mid): hi = mid
+                    else: lo = mid
+                resolution = hi
     n_float = np.maximum(1., np.ceil(longest/resolution))
     if np.any(n_float > math.sqrt(budget)) or float(np.sum(n_float**2)) > budget:
         raise ValueError("Surface sampling budget exceeded; use a coarser CAD tessellation or larger analysis resolution.")
     ns = n_float.astype(int)
+    if sampling_report is not None:
+        sampling_report.update(requested_resolution_mm=requested_resolution,
+            effective_resolution_mm=float(resolution), requested_budget=requested_budget,
+            effective_budget=int(budget), sample_count=int(np.sum(ns**2)),
+            selected_triangles=int(len(ids)),
+            coarsened=bool(resolution>requested_resolution),
+            triangle_floor_increased=bool(budget>requested_budget))
     points, face_ids, weights = [], [], []
     # The n**2 subtriangles have identical areas within each source triangle.
     # Batch triangles of the same subdivision count, in bounded chunks.
@@ -121,17 +191,34 @@ def _triangle_samples(vertices, faces, target, resolution, cancel, budget):
             _check(cancel)
             f = selected[begin:begin+max(1,50000//(n*n))]
             tri = tris[f]
-            p = (tri[:, None, 0] + uv[None, :, 0, None]*(tri[:, None, 1]-tri[:, None, 0])
-                 + uv[None, :, 1, None]*(tri[:, None, 2]-tri[:, None, 0]))
+            p = triangle_points(tri,uv,backend)
             points.append(p.reshape(-1,3))
             face_ids.append(np.repeat(f,n*n))
             weights.append(np.repeat(areas[f]/(n*n),n*n))
     return np.concatenate(points), np.concatenate(face_ids), np.concatenate(weights), cross, areas
 
 
+def cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,max_axial,radius,surface,cancel,*,backend=None):
+    """The original fast-analysis cone, facing and first-hit visibility test."""
+    candidates=np.asarray(tree.query_ball_point(origin,radius),dtype=np.int64)
+    candidates=candidates[~covered[candidates]]
+    if not len(candidates):
+        return candidates
+    delta=points[candidates]-origin
+    # Only large arithmetic batches use CUDA. Visibility is still checked
+    # by the identical CPU mesh locator, in the same candidate order.
+    candidates=candidates[cone_mask(delta,normals[ids[candidates]],axis,tangent,max_axial,backend if backend is not None else get_backend())]
+    hits=[]
+    for offset in range(0,len(candidates),2048):
+        cancel()
+        sub=candidates[offset:offset+2048]
+        hits.append(sub[surface.visible(origin,points[sub])])
+    return np.concatenate(hits) if hits else np.empty(0,dtype=np.int64)
+
+
 class VTKSurface:
     """One private full-resolution locator and reusable collision filter per job."""
-    def __init__(self, vertices, faces, profile, source_mm_factor):
+    def __init__(self, vertices, faces, profile, source_mm_factor, *, solid_gun=False):
         from vtkmodules.vtkCommonCore import vtkPoints, reference
         from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray, vtkStaticCellLocator
         from vtkmodules.vtkCommonMath import vtkMatrix4x4
@@ -172,6 +259,7 @@ class VTKSurface:
         nozzle = value("nozzle_length_mm",25.)
         orifice = value("nozzle_orifice_mm",1.4)
         append = vtkAppendPolyData()
+        self.gun_sections = []
         for height, radius, center, sides in (
             (nozzle, max(orifice, diameter*.09, .2*source_mm_factor), -nozzle/2,16),
             (length, max(diameter/2,.5*source_mm_factor), -nozzle-length/2,24)):
@@ -180,7 +268,9 @@ class VTKSurface:
             cylinder = vtkCylinderSource()
             cylinder.SetCenter(0,center,0)
             cylinder.SetHeight(height)
-            cylinder.SetRadius(radius/math.cos(math.pi/sides))
+            outer_radius = radius/math.cos(math.pi/sides)
+            cylinder.SetRadius(outer_radius)
+            self.gun_sections.append((height, outer_radius, center))
             cylinder.SetResolution(sides)
             cylinder.CappingOn()
             cylinder.Update()
@@ -205,10 +295,22 @@ class VTKSurface:
         self.collision.SetCellTolerance(clearance)
         self.collision.SetCollisionModeToFirstContact()
         self.collision_error = False
+        # Mesh/mesh surface intersection misses an entirely enclosed product
+        # triangle. Standard generation additionally tests the gun volume.
+        self.product_vertex_tree = None
+        if solid_gun:
+            self.product_vertex_tree = cKDTree(np.asarray(vertices)[np.unique(faces)])
         self.collision.AddObserver('ErrorEvent', self._on_collision_error)
 
     def _on_collision_error(self, *_):
         self.collision_error = True
+
+    def closest_point(self,point):
+        """Nearest full-mesh triangle; caller must check approval and patch."""
+        closest=[0.,0.,0.]
+        cell=self.ref(0); sub=self.ref(0); dist2=self.ref(0.)
+        self.locator.FindClosestPoint(point,closest,cell,sub,dist2)
+        return np.asarray(closest),int(cell),math.sqrt(max(0.,float(dist2)))
 
     def collides(self, origin, axis):
         ref = np.array([0.,0.,1.]) if abs(axis[2]) < .9 else np.array([1.,0.,0.])
@@ -222,7 +324,42 @@ class VTKSurface:
         self.collision.Update()
         if self.collision_error:
             raise RuntimeError('Sprayer collision query failed.')
-        return self.collision.GetNumberOfContacts() > 0
+        if self.collision.GetNumberOfContacts() > 0:
+            return True
+        if self.product_vertex_tree is not None:
+            for height, radius, center in self.gun_sections:
+                midpoint = origin + center*axis
+                ids = self.product_vertex_tree.query_ball_point(midpoint, math.hypot(height/2,radius))
+                if not ids:
+                    continue
+                delta = self.product_vertex_tree.data[ids] - midpoint
+                axial = delta @ axis
+                radial2 = np.maximum(0., np.einsum("ij,ij->i",delta,delta)-axial**2)
+                # Circumscribed cylinder is conservative at polygon facets.
+                if np.any((np.abs(axial)<=height/2+self.tol)&(radial2<=(radius+self.tol)**2)):
+                    return True
+        return False
+
+    def first_hit(self, origin, end):
+        """First intersection against the complete mesh (product-local mm)."""
+        if np.linalg.norm(np.asarray(end)-origin)<=self.tol: return None
+        if self.locator.IntersectWithLine(origin,end,self.tol,self.t,
+                                           self.hit,self.pcoord,self.sub,self.cell):
+            return np.asarray(self.hit,float).copy(),int(self.cell)
+        return None
+
+    def clear_to_plane(self, origin, target, allowed_faces=None):
+        """Allow a true opening, but not a mesh obstruction before its plane."""
+        delta=target-origin
+        length=np.linalg.norm(delta)
+        if length<=self.tol: return False
+        end=target+delta/length*(4*self.tol)
+        hit=self.locator.IntersectWithLine(origin,end,self.tol,self.t,
+                                          self.hit,self.pcoord,self.sub,self.cell)
+        if not hit: return True
+        face=int(self.cell)
+        return (float(self.t)*(length+4*self.tol)>=length-4*self.tol
+                and (allowed_faces is None or (0<=face<len(allowed_faces) and allowed_faces[face])))
 
     def visible(self, origin, targets):
         # A ray must reach the sampled surface before any other triangle.
@@ -266,20 +403,19 @@ def analyse(vertices, faces, excluded, records, profile, source_mm_factor,
     tangent = math.tan(half)
     # Conservative core footprint, not the enlarged cosmetic overspray tail.
     resolution = min(5.,spacing_mm,2*standoff_mm*tangent/8)
-    poses = route_samples(records,resolution)
+    poses = coverage_pose_samples(records,resolution,profile,standoff_mm)
     if not poses:
         raise ValueError("No active spray waypoints.")
     _check(cancel)
+    backend=get_backend()
     points, ids, weights, cross, areas = _triangle_samples(
-        vertices,faces,~excluded,resolution,cancel,sample_budget)
+        vertices,faces,~excluded,resolution,cancel,sample_budget,backend=backend)
     normals = cross / np.maximum(2*areas[:,None],1e-30)
     target_area = float(np.sum(areas[~excluded]))
     tree = cKDTree(points)
     surface = surface_factory(vertices,faces,profile,source_mm_factor)
     covered = np.zeros(len(points),dtype=bool)
     covered_per_face = np.zeros(len(faces),dtype=float)
-    max_axial = standoff_mm / math.cos(half) * 1.15
-    radius = max_axial / math.cos(half)
     last_report = 0.
     processed = 0
 
@@ -290,26 +426,16 @@ def analyse(vertices, faces, excluded, records, profile, source_mm_factor,
                               target_area if all_hit else min(target_area,float(covered_per_face.sum())),
                               len(points),processed,len(poses),time.monotonic()-start,blocked,all_hit,resolution)
 
-    for origin,axis in poses:
+    for origin,axis,distance in poses:
+        max_axial = distance / math.cos(half) * 1.15
+        radius = max_axial / math.cos(half)
         _check(cancel)
         if surface.collides(origin,axis):
             return result(True)
-        candidates = np.asarray(tree.query_ball_point(origin,radius),dtype=np.int64)
-        candidates = candidates[~covered[candidates]]
-        if len(candidates):
-            delta = points[candidates]-origin
-            axial = np.einsum('ij,j->i',delta,axis)
-            length = np.linalg.norm(delta,axis=1)
-            radial2 = np.maximum(0., length**2-axial**2)
-            facing = np.einsum("ij,ij->i",normals[ids[candidates]],-delta) > .02*length
-            candidates = candidates[(axial>0)&(axial<=max_axial)&
-                                    (radial2<=(axial*tangent)**2)&facing]
-            for offset in range(0,len(candidates),2048):
-                _check(cancel)
-                sub = candidates[offset:offset+2048]
-                hit = sub[surface.visible(origin,points[sub])]
-                covered[hit] = True
-                np.add.at(covered_per_face,ids[hit],weights[hit])
+        hit=cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,
+                             max_axial,radius,surface,lambda:_check(cancel),backend=backend)
+        covered[hit] = True
+        np.add.at(covered_per_face,ids[hit],weights[hit])
         processed += 1
         if time.monotonic()-last_report >= .15:
             report(result())

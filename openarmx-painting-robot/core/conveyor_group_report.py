@@ -9,7 +9,7 @@ def _group_id(record):
     return str(int(record.get("group_id", int(record.get("stroke_id", 0))+1)))
 
 
-def route_signature(records):
+def route_signature(records, *, include_repeats=True):
     """Fingerprint the edited route, including geometry and spray method/repeats."""
     def vector(record,key):
         value=record.get(key)
@@ -21,9 +21,36 @@ def route_signature(records):
                surface_source=str(r.get("surface_point_source","")),
                hole=bool(r.get("_hole_route",False)),
                face_index=None if r.get("face_index") is None else int(r["face_index"]),
-               spray_on=bool(r.get("spray_on",True)), repeats=int(r.get("_repeat_count",1)))
+               spray_on=bool(r.get("spray_on",True)), repeats=int(r.get("_repeat_count",1)) if include_repeats else 1)
           for r in records]
     return hashlib.sha256(json.dumps(data,sort_keys=True,allow_nan=False).encode()).hexdigest()
+
+
+def fixed_x_repeat_groups(records):
+    """Validate uniform 1..99 repeat counts on contiguous spray groups."""
+    groups=OrderedDict()
+    previous=None
+    for record in records:
+        group=_group_id(record)
+        count=record.get("_repeat_count",1)
+        if (isinstance(count,(bool,np.bool_)) or not isinstance(count,(int,np.integer))
+                or not 1<=count<=99):
+            raise ValueError("Invalid fixed-X repeat count (expected integer 1–99)")
+        if group!=previous:
+            if group in groups:
+                raise ValueError("Non-contiguous fixed-X spray group")
+            groups[group]=(int(count),[])
+        elif groups[group][0]!=count:
+            raise ValueError("Inconsistent repeat count within a fixed-X spray group")
+        groups[group][1].append(record)
+        previous=group
+    return list(groups.values())
+
+
+def fixed_x_route_signature(records):
+    """Fixed-X geometry freshness does not depend on the number of copies."""
+    fixed_x_repeat_groups(records)
+    return route_signature(records,include_repeats=False)
 
 
 def unsupported_moving_route(records):
@@ -36,23 +63,28 @@ def unsupported_moving_route(records):
 
 
 def ordered_preview_groups(preview):
-    """Order already timestamped groups by product World X; never retime poses.
+    """Order already timestamped groups by time; never retime poses.
 
-    A positive conveyor makes X order equivalent to time order. Reject overlapping
+    A positive conveyor makes X order equivalent to time order; zero requires constant X. Reject overlapping
     windows rather than reordering points or fabricating a new transfer.
     """
+    speed=float(preview["conveyor_speed_mm_s"])
+    if not np.isfinite(speed) or speed<0:
+        raise ValueError("Invalid conveyor speed.")
     groups=list(preview.get("groups") or [])
     for group in groups:
         times=np.asarray(group["times_s"],dtype=float)
         xs=np.asarray(group["world_x_m"],dtype=float)
         if (not len(times) or times.ndim!=1 or xs.shape!=times.shape
                 or not np.all(np.isfinite(times)) or not np.all(np.isfinite(xs))
-                or np.any(np.diff(times)<=0) or np.any(np.diff(xs)<=0)):
+                or np.any(np.diff(times)<=0) or (np.any(np.diff(xs)<=0) if speed else np.any(np.diff(xs)!=0))):
             raise ValueError("Invalid conveyor group window.")
-    groups.sort(key=lambda group: float(group["world_x_m"][0]))
+    groups.sort(key=lambda group: float(group["times_s"][0]))
     previous_t, previous_x = -np.inf, -np.inf
     for group in groups:
-        if float(group["times_s"][0])<=previous_t or float(group["world_x_m"][0])<=previous_x:
+        if (float(group["times_s"][0])<=previous_t
+                or (float(group["world_x_m"][0])<=previous_x if speed else
+                    np.isfinite(previous_x) and float(group["world_x_m"][0])!=previous_x)):
             raise ValueError("Conveyor group windows overlap or run backward.")
         previous_t=float(group["times_s"][-1]); previous_x=float(group["world_x_m"][-1])
     return groups
@@ -105,8 +137,8 @@ def build_group_report(records, static_results, preview, reference_x_m, world_x_
     for group in ordered_preview_groups(preview):
         speed=float(preview["conveyor_speed_mm_s"])
         entry=float(preview["entry_world_x_m"])
-        if speed!=30. or not np.allclose(group["world_x_m"],entry+np.asarray(group["times_s"])*speed/1000.,atol=1e-8,rtol=0):
-            raise ValueError("Conveyor report disagrees with the planned +30 mm/s clock.")
+        if not np.isfinite(speed) or speed<0. or not np.allclose(group["world_x_m"],entry+np.asarray(group["times_s"])*speed/1000.,atol=1e-8,rtol=0):
+            raise ValueError("Conveyor report disagrees with the configured conveyor clock.")
         gid=str(group["group_id"])
         if gid not in rows: raise ValueError("Unknown conveyor group.")
         row=rows[gid]

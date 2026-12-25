@@ -40,6 +40,7 @@ from ..rviz_embed import RvizRenderPanelWidget
 from ..megapose_camera_embed import MegaPoseCameraWidget
 from ..trajectory_selector import select_nearest_trajectory
 from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QInputDialog
 import json
 
 def _rpy_to_quaternion(roll, pitch, yaw):
@@ -197,6 +198,7 @@ class PaintingWorkPage(QFrame):
         self._auto_zero_wait_attempts = 0
         self.monitor_process = None
         self.home_process = None
+        self._home_operation = None
         self.painting_process = None
         self.visualization_process = None
         self.stl_visualization_process = None
@@ -700,10 +702,9 @@ class PaintingWorkPage(QFrame):
                 settings.setValue(f"pump_paint_sim/product_pose/{key}", value)
             settings.sync()
 
-            real_mode = self._environment_mode == "real"
-            stl_frame = "openarmx_body_link0" if real_mode else "world"
-            stl_position = robot1_position if real_mode else world_position
-            stl_rpy = robot1_rpy if real_mode else world_rpy
+            stl_frame = "openarmx_body_link0"
+            stl_position = robot1_position
+            stl_rpy = robot1_rpy
 
             if (
                 self.product_stl_path is not None
@@ -1212,6 +1213,12 @@ class PaintingWorkPage(QFrame):
     def product_arrived(self, automatic=False):
         """Generate and execute the existing product-specific trajectory workflow."""
 
+        if self._is_at4_csv(self._source_csv_path or self.csv_path):
+            self._product_wait_armed = False
+            QMessageBox.warning(self, "AT4 replay", "Use RUN ORIGINAL CSV. AT4 samples cannot be transformed or sent to the legacy IK controller.")
+            self._refresh_controls()
+            return
+
         if not self._product_wait_armed and not automatic:
             QMessageBox.warning(
                 self, translate("PRODUCT WAIT MODE REQUIRED"),
@@ -1599,7 +1606,7 @@ class PaintingWorkPage(QFrame):
         )
         self.original_csv_button.setMinimumHeight(48)
         self.original_csv_button.setToolTip(
-            translate("Execute the loaded source CSV without MegaPose pose transformation.")
+            translate("Run the loaded Robot 1 CSV without transformation. In stationary simulation, a matching .plan.json uses the validated controller.")
         )
         self.original_csv_button.clicked.connect(self.run_original_csv)
         panel.add_widget(self.original_csv_button)
@@ -1665,6 +1672,13 @@ class PaintingWorkPage(QFrame):
         self.home_button.setMinimumHeight(56)
         self.home_button.clicked.connect(self.return_to_home)
         panel.add_widget(self.home_button)
+
+        self.ready_position_button = self._bind_translation(QPushButton(), "CHECK READY POSITION")
+        self.ready_position_button.setMinimumHeight(44)
+        self.ready_position_button.setToolTip(translate(
+            "Check the operator-established real Robot 1 pose against the selected validated job. No motion."))
+        self.ready_position_button.clicked.connect(self.check_ready_position)
+        panel.add_widget(self.ready_position_button)
 
         panel.layout.addStretch(1)
         self.right_sidebar_scroll = self._sidebar_scroll_area(panel)
@@ -2199,12 +2213,14 @@ class PaintingWorkPage(QFrame):
             f"{translate('CSV LOADED')}: {path} "
             f"({total} {translate('WAYPOINTS')}, {group_count} {translate('GROUPS')})"
         )
-        if self._environment_mode == "real":
-            self._start_csv_visualization(
-                path, register_collision=False, mesh_path=self.product_stl_path
-            )
-        else:
-            self._start_csv_visualization(path)
+        if self._is_at4_csv(path):
+            self._log("AT4 compensated CSV loaded. Use RUN ORIGINAL CSV for direct timed simulation motion.")
+        # Both AT2 and AT4 TCP columns are already in Robot 1 base-frame metres.
+        # The existing RViz visualizer reads those columns without transforming
+        # them; world_x_m is extra metadata, not a second TCP X offset.
+        # Never register collision geometry from the CSV-only display.
+        self._start_csv_visualization(path, register_collision=False,
+                                      mesh_path=self.product_stl_path)
         self._refresh_controls()
 
     def open_robot2_csv(self):
@@ -2373,7 +2389,13 @@ class PaintingWorkPage(QFrame):
                 translate("Load a valid Robot 2 CSV before starting RUN ORIGINAL CSV 2."),
             )
             return
+        if any(Path(str(csv_path)+suffix).is_file() for suffix in (".plan.json",".joints.json")):
+            QMessageBox.warning(self,"Validated painting",
+                "Analyse Trajectory 2 sidecars are for stationary Robot 1; no legacy controller fallback.")
+            return
         try:
+            if self._is_at4_csv(csv_path):
+                raise ValueError("AT4 exports are for Robot 1 simulation replay only.")
             self._validate_csv(csv_path)
             settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
             settings.beginGroup("robot2")
@@ -2570,7 +2592,13 @@ class PaintingWorkPage(QFrame):
                 translate("Load a valid Robot 3 CSV before starting RUN ORIGINAL CSV 3."),
             )
             return
+        if any(Path(str(csv_path)+suffix).is_file() for suffix in (".plan.json",".joints.json")):
+            QMessageBox.warning(self,"Validated painting",
+                "Analyse Trajectory 2 sidecars are for stationary Robot 1; no legacy controller fallback.")
+            return
         try:
+            if self._is_at4_csv(csv_path):
+                raise ValueError("AT4 exports are for Robot 1 simulation replay only.")
             self._validate_csv(csv_path)
             settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
             settings.beginGroup("robot3")
@@ -2973,7 +3001,7 @@ class PaintingWorkPage(QFrame):
         )
 
     def _start_stl_visualization(self, product_x=None, robot1_local_pose=None):
-        """Display the selected product STL without requiring any robot CSV path."""
+        """Display and register the selected STL without requiring a CSV."""
         if self._closing or self.product_stl_path is None:
             return
         if (
@@ -3019,50 +3047,42 @@ class PaintingWorkPage(QFrame):
             )
             return
 
-        product_frame = "world"
-        pose = world_pose
-        if self._environment_mode == "real":
-            if robot1_local_pose is None:
-                robot1_base_position = (0.9400, 0.6550, 0.8000)
-                robot1_base_rpy = (0.0, 0.0, 180.0)
-                local_position, local_rpy = _world_pose_to_robot_base(
-                    world_position, world_rpy,
-                    robot1_base_position, robot1_base_rpy,
-                )
-            else:
-                local_position = tuple(
-                    float(robot1_local_pose[key]) for key in ("x", "y", "z")
-                )
-                local_rpy = tuple(
-                    float(robot1_local_pose[key]) for key in ("roll", "pitch", "yaw")
-                )
-            pose = dict(zip(
-                ("x", "y", "z", "roll", "pitch", "yaw"),
-                (*local_position, *local_rpy),
-            ))
-            if not all(math.isfinite(value) for value in pose.values()):
-                QMessageBox.warning(
-                    self, translate("INVALID ROBOT 1 PRODUCT POSE"),
-                    translate("The World-to-Robot 1 product pose conversion returned an invalid value."),
-                )
-                return
-            product_frame = "openarmx_body_link0"
-            for key in ("x", "y", "z", "roll", "pitch", "yaw"):
-                settings.setValue(f"robot1/product_pose/{key}", pose[key])
-                settings.setValue(f"pump_paint_sim/product_pose/{key}", pose[key])
-            settings.sync()
-            self._log(
-                "REAL ROBOT LOAD STL WORLD-TO-ROBOT 1 TRANSFORM: "
-                f"world_xyz={tuple(round(value, 6) for value in world_position)}, "
-                f"world_rpy={tuple(round(value, 4) for value in world_rpy)}, "
-                f"robot1_xyz={tuple(round(value, 6) for value in local_position)}, "
-                f"robot1_rpy={tuple(round(value, 4) for value in local_rpy)}."
+        if robot1_local_pose is None:
+            robot1_base_position = (0.9400, 0.6550, 0.8000)
+            robot1_base_rpy = (0.0, 0.0, 180.0)
+            local_position, local_rpy = _world_pose_to_robot_base(
+                world_position, world_rpy,
+                robot1_base_position, robot1_base_rpy,
             )
         else:
-            self._log_robot2_stl_pose_comparison(
-                settings, world_position, world_rpy, "Load STL World visualization"
+            local_position = tuple(
+                float(robot1_local_pose[key]) for key in ("x", "y", "z")
             )
-
+            local_rpy = tuple(
+                float(robot1_local_pose[key]) for key in ("roll", "pitch", "yaw")
+            )
+        pose = dict(zip(
+            ("x", "y", "z", "roll", "pitch", "yaw"),
+            (*local_position, *local_rpy),
+        ))
+        if not all(math.isfinite(value) for value in pose.values()):
+            QMessageBox.warning(
+                self, translate("INVALID ROBOT 1 PRODUCT POSE"),
+                translate("The World-to-Robot 1 product pose conversion returned an invalid value."),
+            )
+            return
+        product_frame = "openarmx_body_link0"
+        for key in ("x", "y", "z", "roll", "pitch", "yaw"):
+            settings.setValue(f"robot1/product_pose/{key}", pose[key])
+            settings.setValue(f"pump_paint_sim/product_pose/{key}", pose[key])
+        settings.sync()
+        self._log(
+            "LOAD STL WORLD-TO-ROBOT 1 TRANSFORM: "
+            f"world_xyz={tuple(round(value, 6) for value in world_position)}, "
+            f"world_rpy={tuple(round(value, 4) for value in world_rpy)}, "
+            f"robot1_xyz={tuple(round(value, 6) for value in local_position)}, "
+            f"robot1_rpy={tuple(round(value, 4) for value in local_rpy)}."
+        )
         position = [pose[key] for key in ("x", "y", "z")]
         rpy = [pose[key] for key in ("roll", "pitch", "yaw")]
         snapshot_path = Path("/tmp/openarmx_stl_visualization_snapshot.json")
@@ -3078,7 +3098,7 @@ class PaintingWorkPage(QFrame):
                 json.dumps(snapshot_payload), encoding="utf-8"
             )
             temporary_snapshot.replace(snapshot_path)
-            Path("/tmp/openarmx_product_collision_scene_ack.json").unlink(missing_ok=True)
+            Path("/tmp/openarmx_robot1_stl_collision_scene_ack.json").unlink(missing_ok=True)
         except OSError as error:
             QMessageBox.critical(
                 self, translate("PRODUCT POSE UPDATE FAILED"),
@@ -3088,9 +3108,9 @@ class PaintingWorkPage(QFrame):
         pose_arguments = (
             "--product-frame " + shlex.quote(product_frame)
             + " --product-position "
-            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("x", "y", "z"))
+            + " ".join(shlex.quote(repr(float(pose[key]))) for key in ("x", "y", "z"))
             + " --product-rpy "
-            + " ".join(shlex.quote(f"{pose[key]:.6f}") for key in ("roll", "pitch", "yaw"))
+            + " ".join(shlex.quote(repr(float(pose[key]))) for key in ("roll", "pitch", "yaw"))
         )
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -3103,8 +3123,10 @@ class PaintingWorkPage(QFrame):
             + " "
             + pose_arguments
             + " --snapshot-file /tmp/openarmx_stl_visualization_snapshot.json"
+            + " --collision-ack-file /tmp/openarmx_robot1_stl_collision_scene_ack.json"
+            + " --node-name paint_product_stl_visualizer"
         )
-        self._log(f"Starting STL-only product visualization: {self.product_stl_path}")
+        self._log(f"Starting STL product visualization and MoveIt collision registration: {self.product_stl_path}")
         self._launch_managed_process(
             "stl_visualization_process", command, self.PUMP_SIM_DIR,
             "PRODUCT STL VISUALIZATION",
@@ -3130,8 +3152,15 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.setValue("pump_paint_sim/product_stl_path", str(path))
         self.load_stl_button.setToolTip(str(path))
-        self._log(f"PRODUCT STL SELECTED: {path}")
+        self._log(f"PRODUCT STL SELECTED: {path}; registering in Robot 1 MoveIt.")
+        if self.csv_path is not None and self.csv_path.is_file():
+            self._start_csv_visualization(self.csv_path, register_collision=False, mesh_path=path)
+        started_at = time.time()
         self._start_stl_visualization()
+        if self._process_active("environment_process"):
+            self._wait_for_collision_registration(
+                1, lambda: self._log("SELECTED STL COLLISION REGISTERED."),
+                started_at, expected_mesh_path=path, stl_only=True, load_only=True)
 
     def _update_csv_status(self):
         if self.csv_path is None:
@@ -3337,8 +3366,15 @@ class PaintingWorkPage(QFrame):
             2: acceleration_settings.value("robot2/motion/joint_acceleration_limit", 1),
             3: acceleration_settings.value("robot3/motion/joint_acceleration_limit", 1),
         }
+        # An explicit, session-local override is available ONLY for Robot 1
+        # fake-hardware simulation. Never save it to the shared real settings.
+        simulation_override = (os.environ.get("OPENARMX_SIMULATION_ACCELERATION_LIMIT")
+                               if mode == "simulation" else None)
+        if simulation_override is not None:
+            raw_acceleration_limits[1] = simulation_override
         joint_acceleration_limits = {}
         for robot_number, raw_value in raw_acceleration_limits.items():
+            maximum = 20 if robot_number == 1 and simulation_override is not None else 10
             try:
                 value = int(str(raw_value).strip())
             except (TypeError, ValueError):
@@ -3347,16 +3383,16 @@ class PaintingWorkPage(QFrame):
                     translate("INVALID JOINT ACCELERATION LIMIT"),
                     translate(
                         f"Robot {robot_number} joint acceleration limit is invalid. "
-                        "Open that robot's PARAMETERS page and select a value from 1 to 10."
+                        f"Select an integer from 1 to {maximum}."
                     ),
                 )
                 return
-            if not 1 <= value <= 10:
+            if not 1 <= value <= maximum:
                 QMessageBox.warning(
                     self,
                     translate("INVALID JOINT ACCELERATION LIMIT"),
                     translate(
-                        f"Robot {robot_number} joint acceleration limit must be from 1 to 10."
+                        f"Robot {robot_number} joint acceleration limit must be from 1 to {maximum}."
                     ),
                 )
                 return
@@ -3424,6 +3460,8 @@ class PaintingWorkPage(QFrame):
             "SIMULATION" if mode == "simulation" else "REAL ROBOT",
         )
         self._start_joint_telemetry()
+        if self.product_stl_path is not None and self.product_stl_path.is_file():
+            self._start_stl_visualization()
         if self.rviz_renderpanel_widget is not None:
             self._log(
                 "Launching the RViz RenderPanel asynchronously alongside MoveIt."
@@ -3849,10 +3887,12 @@ class PaintingWorkPage(QFrame):
         self._request_stop("environment_process")
 
     def _wait_for_collision_registration(
-        self, robot_number, callback, started_at, attempt=0, expected_mesh_path=None
+        self, robot_number, callback, started_at, attempt=0, expected_mesh_path=None, stl_only=False, load_only=False
     ):
         """Start motion only after this robot's current product mesh is in its MoveIt scene."""
         robot_number = int(robot_number)
+        if self._closing or (load_only and self.product_stl_path != expected_mesh_path):
+            return
         ack_paths = {
             1: Path("/tmp/openarmx_robot1_product_collision_scene_ack.json"),
             2: Path("/tmp/openarmx_robot2_product_collision_scene_ack.json"),
@@ -3879,15 +3919,24 @@ class PaintingWorkPage(QFrame):
             float(settings.value(f"{pose_prefix}/{axis}", 0.0))
             for axis in ("roll", "pitch", "yaw")
         ]
-        ack_path = ack_paths[robot_number]
+        ack_path = (Path("/tmp/openarmx_robot1_stl_collision_scene_ack.json")
+                    if stl_only and robot_number == 1 else ack_paths[robot_number])
         try:
             if ack_path.is_file():
                 ack = json.loads(ack_path.read_text(encoding="utf-8"))
                 actual_position = [float(value) for value in ack.get("position", [])]
                 actual_rpy = [float(value) for value in ack.get("rpy", [])]
                 ack_time = float(ack.get("acknowledged_wall_time", 0.0))
+                fresh_stl_snapshot = True
+                if stl_only:
+                    snapshot = json.loads(Path("/tmp/openarmx_stl_visualization_snapshot.json").read_text(encoding="utf-8"))
+                    sequence = int(snapshot["sequence"])
+                    fresh_stl_snapshot = (sequence >= int(started_at * 1e9)
+                                          and int(ack.get("sequence", -1)) == sequence
+                                          and ack_time >= started_at)
                 registered = (
-                    ack.get("frame_id") == frames[robot_number]
+                    fresh_stl_snapshot
+                    and ack.get("frame_id") == frames[robot_number]
                     and ack.get("collision_object_id") == "pump_collision"
                     and services[robot_number] in ack.get("scene_services", [])
                     and Path(ack.get("collision_mesh_path") or "").resolve()
@@ -3907,10 +3956,14 @@ class PaintingWorkPage(QFrame):
                     )
                     callback()
                     return
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
             pass
 
         if attempt >= 120:
+            if load_only:
+                self._log("SELECTED STL COLLISION NOT YET CONFIRMED; MoveIt may not be ready. "
+                          "Check the MoveIt and STL visualizer logs.")
+                return
             if robot_number == 1:
                 self._product_arrival_pending = False
             self._log(
@@ -3929,7 +3982,7 @@ class PaintingWorkPage(QFrame):
             250,
             lambda: self._wait_for_collision_registration(
                 robot_number, callback, started_at, attempt + 1,
-                expected_mesh_path,
+                expected_mesh_path, stl_only, load_only,
             ),
         )
 
@@ -4043,6 +4096,69 @@ class PaintingWorkPage(QFrame):
         else:
             self.run_original_csv3()
 
+    @staticmethod
+    def _is_at4_csv(path):
+        if path is None or not Path(path).is_file():
+            return False
+        with Path(path).open(newline="", encoding="utf-8-sig") as stream:
+            return "world_x_m" in (csv.DictReader(stream).fieldnames or [])
+
+    def _run_at4_replay(self, source_csv):
+        """AT4 executes only through its dedicated, fake-hardware joint controller."""
+        if self._environment_mode != "simulation" or not self._process_active("environment_process"):
+            QMessageBox.warning(self, "AT4 simulation", "Start the simulation environment. AT4 exports are not hardware execution plans.")
+            return
+        if self._conveyor_sequence is not None or self._conveyor_job_config is not None:
+            QMessageBox.warning(self, "AT4 simulation", "Stop the legacy conveyor sequence first.")
+            return
+        for attr in ("painting_process", "robot2_painting_process", "robot3_painting_process",
+                     "home_process", "robot2_home_process", "robot3_home_process",
+                     "zero_calibration_process", "conveyor_motion_process"):
+            if self._process_active(attr) or terminal_process_group_exists(self._process_groups.get(attr)) or attr in self._stopping:
+                QMessageBox.warning(self, "AT4 simulation", f"Wait for {attr} to finish.")
+                return
+        try:
+            if not Path(str(source_csv)+".joints.json").is_file():
+                raise ValueError("Keep the matching exported .csv.joints.json beside the AT4 CSV.")
+            mesh = self.product_stl_path
+            if mesh is None or not mesh.is_file():
+                raise ValueError("Load the corresponding product STL.")
+            settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+            settings.sync()
+            speed = float(settings.value("conveyor/speed_mm_s", 30.0))
+            pose = [float(settings.value(f"pump_paint_sim/world_product_pose/{k}", d))
+                    for k,d in (("y",.005),("z",1.2),("roll",-71.85),("pitch",-23.82),("yaw",180.))]
+            if not all(math.isfinite(v) for v in [speed,*pose]) or speed <= 0:
+                raise ValueError("Invalid conveyor settings or product pose.")
+            current_x = float(settings.value("pump_paint_sim/world_product_pose/x", .590))
+            if not math.isfinite(current_x):
+                raise ValueError("Invalid current product World X.")
+            script = self.PAINT_DIR / "openarmx_at4_execute.py"
+            if not script.is_file():
+                raise ValueError("AT4 direct controller script missing; update the repository.")
+        except (OSError, TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "AT4 simulation", str(exc))
+            return
+        if QMessageBox.question(self, "AT4 — direct simulated controller",
+                "Move Robot 1 in the verified fake-hardware simulation using saved joints and conveyor timing. "
+                "Approach, painting interpolation and transfers must pass preflight. "
+                "No real hardware or spray commands will be sent. Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        args = ["python3", str(script), "--csv", str(source_csv), "--conveyor-mm-s", str(speed),
+                "--execute-fake-hardware", "--mesh", str(mesh), "--product-pose", *map(str,pose),
+                "--current-x", str(current_x)]
+        command = ("source /opt/ros/humble/setup.bash && source ~/openarmx_ws/install/setup.bash && "
+                   "unset GTK_PATH && exec " + " ".join(map(shlex.quote,args)))
+        self._conveyor_preview_only = True
+        self._painting_cycle_completed = False
+        self._painting_completion_signal_received = False
+        self._painting_stop_requested = False
+        self._painting_result_recorded = True
+        self._validated_real_motion = False
+        self._launch_managed_process("painting_process",command,self.PAINT_DIR,"AT4 DIRECT SIMULATION")
+        self._refresh_controls()
+
     def run_original_csv(self):
         """Run the loaded source CSV unchanged, without waiting for MegaPose."""
         if self._product_wait_armed or self._product_arrival_pending:
@@ -4076,13 +4192,41 @@ class PaintingWorkPage(QFrame):
             )
             return
 
+        try:
+            if self._is_at4_csv(source_csv):
+                self._run_at4_replay(source_csv)
+                return
+        except (OSError, UnicodeError, csv.Error) as exc:
+            QMessageBox.warning(self, "AT4 replay", str(exc))
+            return
+
+        # Standalone Robot 1 uses the validated controller in either environment.
+        # Keep the three-robot conveyor sequence on its existing controller.
+        standalone = self._conveyor_sequence is None and self._conveyor_job_config is None
+        companion = Path(str(source_csv) + ".plan.json")
+        use_validated = standalone and self._environment_mode in ("simulation","real") and companion.is_file()
+        try:
+            with source_csv.open(newline="",encoding="utf-8-sig") as stream:
+                bore_csv="surface_point_source" in (csv.DictReader(stream).fieldnames or [])
+        except (OSError, UnicodeError, csv.Error) as exc:
+            QMessageBox.warning(self,"Validated painting",str(exc))
+            return
+        has_analysis_companion=companion.is_file() or Path(str(source_csv)+".joints.json").is_file()
+        if (bore_csv or has_analysis_companion or standalone) and not use_validated:
+            # A plain nine-column fixed-X CSV cannot carry the old bore/reset
+            # marker. Never silently dispatch it to the legacy controller.
+            QMessageBox.warning(self,"Validated painting",
+                "Stationary RUN ORIGINAL CSV requires the exact Analyse Trajectory 2 CSV and matching .plan.json in simulation and real mode. No legacy fallback.")
+            return
+
         selected_mesh = None
-        if self._environment_mode == "real":
+        if self.product_stl_path is not None:
             selected_mesh = self.product_stl_path
+        if use_validated or self._environment_mode == "real":
             if selected_mesh is None or not selected_mesh.is_file():
                 QMessageBox.warning(
                     self, translate("STL FILE REQUIRED"),
-                    translate("Load the product STL before running the real-robot CSV."),
+                    translate("Load the product STL before running this CSV."),
                 )
                 return
 
@@ -4090,6 +4234,17 @@ class PaintingWorkPage(QFrame):
             self._queue_csv_run_after_product_sync(1)
             return
         self._csv_test_product_pose_ready_for = None
+
+        if standalone and self._environment_mode == "simulation" and not use_validated:
+            # Ordinary original CSVs still work, but never silently send an
+            # analysis export without a joint plan to the old IK controller.
+            if QMessageBox.question(
+                self, "No validated joint plan",
+                "No matching .plan.json exists. Export a complete Analyse Trajectory 2 "
+                "result to use the new controller. Run this CSV with the legacy TCP controller instead?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
 
         self.csv_path = source_csv
         self._accepted_product_snapshot = None
@@ -4105,6 +4260,28 @@ class PaintingWorkPage(QFrame):
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
         settings.sync()
         initial_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
+        if use_validated:
+            # The STL-only visualizer owns registration; the CSV viewer never
+            # registers a second/default mesh. Wait for this exact fresh STL.
+            started_at = time.time()
+            local_pose = None
+            if self._environment_mode == "real":
+                local_pose = {key: float(settings.value(f"robot1/product_pose/{key}", 0.0))
+                              for key in ("x", "y", "z", "roll", "pitch", "yaw")}
+                if not all(math.isfinite(value) for value in local_pose.values()):
+                    QMessageBox.warning(self, "Validated painting", "Invalid Robot 1 product pose.")
+                    return
+            self._start_csv_visualization(source_csv, product_x=initial_x,
+                                          register_collision=False, mesh_path=selected_mesh,
+                                          robot1_local_pose=local_pose)
+            self._start_stl_visualization(robot1_local_pose=local_pose)
+            self._log("RUN ORIGINAL CSV: waiting for selected STL collision registration; "
+                      "validated Robot 1 controller will verify live geometry and pose.")
+            self._product_arrival_pending = True
+            self._wait_for_collision_registration(
+                1, lambda: self.toggle_painting(validated_csv=source_csv),
+                started_at, expected_mesh_path=selected_mesh, stl_only=True)
+            return
         collision_wait_started_at = time.time()
         robot1_local_pose = None
         if self._environment_mode == "real":
@@ -4349,6 +4526,16 @@ class PaintingWorkPage(QFrame):
                 self, translate("HOME MOTION IN PROGRESS"),
                 translate("Wait for the home motion to finish before starting painting."),
             )
+            return
+
+        try:
+            if self._is_at4_csv(self._source_csv_path or self.csv_path):
+                self._run_at4_replay(self._source_csv_path or self.csv_path)
+                return
+            if any(self._is_at4_csv(p) for p in (self.robot2_csv_path,self.robot3_csv_path)):
+                raise ValueError("AT4 replay is Robot 1 only; no legacy conveyor fallback.")
+        except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+            QMessageBox.warning(self,"AT4 replay",str(exc))
             return
 
         settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
@@ -4732,7 +4919,7 @@ class PaintingWorkPage(QFrame):
                 self._conveyor_sequence_arrived(robot)
         )
 
-    def toggle_painting(self):
+    def toggle_painting(self, *, validated_csv=None):
         if not self._product_arrival_pending:
             return
         self._product_arrival_pending = False
@@ -4772,6 +4959,71 @@ class PaintingWorkPage(QFrame):
             )
             return
         script_name = self.PAINT_SCRIPT
+        # Only RUN ORIGINAL CSV explicitly hands off a stationary source CSV.
+        # A missing/changed plan after dispatch must block rather than fall back.
+        use_validated_plan = validated_csv is not None
+        # Neither old bore-tagged files nor plain fixed-X exports with
+        # companion metadata may fall back to the legacy controller.
+        if not use_validated_plan:
+            try:
+                paths=[self.csv_path]
+                if self._conveyor_sequence is None and self._conveyor_job_config is None and self._source_csv_path is not None:
+                    paths.append(self._source_csv_path)
+                if any(self._is_at4_csv(p) for p in paths):
+                    raise ValueError("AT4 exports require RUN ORIGINAL CSV in simulation replay mode.")
+                if any(Path(str(p)+suffix).is_file() for p in paths for suffix in (".plan.json",".joints.json")):
+                    raise ValueError("Analyse Trajectory 2 CSV requires its matching validated joint plan and RUN ORIGINAL CSV.")
+                with self.csv_path.open(newline="",encoding="utf-8-sig") as stream:
+                    if "surface_point_source" in (csv.DictReader(stream).fieldnames or []):
+                        raise ValueError("Internal-bore CSV requires its matching validated joint plan and RUN ORIGINAL CSV.")
+            except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+                QMessageBox.warning(self,"Validated painting",str(exc))
+                return
+        real_motion = use_validated_plan and self._environment_mode == "real"
+        spray_off_factor = 0.1
+        if use_validated_plan:
+            if (self._environment_mode not in ("simulation","real")
+                    or self._conveyor_sequence is not None
+                    or self._conveyor_job_config is not None
+                    or Path(validated_csv).resolve() != self.csv_path.resolve()):
+                QMessageBox.warning(self, "Validated painting",
+                    "Validated control requires the selected stationary Robot 1 CSV.")
+                return
+            try:
+                selected_mesh = self.product_stl_path
+                if selected_mesh is None or not selected_mesh.is_file():
+                    raise ValueError("Load the corresponding product STL first")
+                validated_plan = Path(str(validated_csv)+".plan.json")
+                plan_x = float(json.loads(validated_plan.read_text(encoding="utf-8"))["world_x_m"])
+                settings = QSettings("DigitalHeroesRobot", "OpenArmXControlStation")
+                settings.sync()
+                current_x = float(settings.value("pump_paint_sim/world_product_pose/x", 0.590))
+                if not math.isfinite(plan_x) or not math.isfinite(current_x):
+                    raise ValueError("Invalid World X")
+                if abs(current_x - plan_x) > 1e-6:
+                    raise ValueError(f"Configured product World X={current_x:.6f} m differs from "
+                                     f"the analysed World X={plan_x:.6f} m. Set the product pose first.")
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                QMessageBox.warning(self, "Validated painting", f"Invalid companion plan: {exc}")
+                return
+            if real_motion:
+                percent, accepted = QInputDialog.getDouble(
+                    self, "Real motion — spray-off transfer speed",
+                    "Transfer speed (% of validated timing; maximum 10% during commissioning):",
+                    10.0, 1.0, 10.0, 1)
+                if not accepted:
+                    return
+                spray_off_factor = percent / 100.0
+            if QMessageBox.question(
+                self, "Validated painting — real motion" if real_motion else "Validated painting — simulation",
+                f"Confirm the product is stationary at World X={plan_x:.6f} m with the exported pose, and that the selected STL is the same product and CAD origin (mm). "
+                + ("All groups will be checked before a separate physical-motion authorization. Spray must be physically isolated; commissioning caps remain active."
+                   if real_motion else "The full plan will be collision- and timing-checked before any simulated motion. No physical spray control will be issued.")
+                + " Continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+            script_name = "openarmx_validated_painting.py"
         script_path = self.PAINT_DIR / script_name
         if not script_path.is_file():
             QMessageBox.critical(
@@ -5011,6 +5263,18 @@ class PaintingWorkPage(QFrame):
                 + ". Conveyor stops at each station until its CSV completes."
             )
         else:
+            arguments = (
+                f"--velocity-scale {velocity_scale!r} --acceleration-scale {acceleration_scale!r} "
+                f"--stationary-world-x {plan_x!r} "
+                + (f"--execute-real --expected-hardware-plugin openarmx_hardware/OpenArmX_v10HW "
+                   f"--spray-off-speed-factor {spray_off_factor!r} " if real_motion else "--execute-simulation ")
+                + f"--product-stl {shlex.quote(str(selected_mesh))}"
+                if use_validated_plan else
+                f"--velocity-scale {velocity_scale:.2f} "
+                f"--acceleration-scale {acceleration_scale:.2f} "
+                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
+                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+            )
             command = (
                 "source /opt/ros/humble/setup.bash && "
                 "source ~/openarmx_ws/install/setup.bash && "
@@ -5018,11 +5282,10 @@ class PaintingWorkPage(QFrame):
                 "unset GTK_PATH && "
                 f"exec python3 {shlex.quote(script_name)} "
                 f"--csv {shlex.quote(str(self.csv_path))} "
-                f"--velocity-scale {velocity_scale:.2f} "
-                f"--acceleration-scale {acceleration_scale:.2f} "
-                f"--verify-position-tolerance-mm {verify_position_tolerance_mm:.1f} "
-                f"--verify-orientation-tolerance-deg {verify_orientation_tolerance_degrees:.1f}"
+                + arguments
             )
+        self._validated_real_motion = real_motion
+        self._real_motion_authorization_requested = False
         self._active_paint_product_name = self.csv_path.stem.strip() or self.csv_path.name
         self._painting_elapsed_start = None
         self._painting_elapsed_end = None
@@ -5044,7 +5307,8 @@ class PaintingWorkPage(QFrame):
         self._conveyor_mode_active = conveyor_mode
         self._launch_managed_process(
             "painting_process", command, self.PAINT_DIR,
-            "CONVEYOR PAINTING" if conveyor_mode else "PAINTING",
+            "CONVEYOR PAINTING" if conveyor_mode else (
+                "VALIDATED PAINTING" if use_validated_plan else "PAINTING"),
             output_callback=self._handle_painting_output,
         )
         self._conveyor_job_config = None
@@ -5055,8 +5319,40 @@ class PaintingWorkPage(QFrame):
         self._painting_output_buffer = (
             self._painting_output_buffer + str(output)
         )[-512:]
-        if "PROGRAM_END: CSV TCP PATH COMPLETED" in self._painting_output_buffer:
+        if getattr(self, "_validated_real_motion", False):
+            if ("[REAL MOTION AUTHORIZATION REQUIRED]" in self._painting_output_buffer
+                    and not self._real_motion_authorization_requested):
+                self._real_motion_authorization_requested = True
+                process = self.painting_process
+                QTimer.singleShot(0, lambda: self._authorize_validated_real_motion(process))
+            if "[REAL MOTION COMPLETED]" in self._painting_output_buffer:
+                self._painting_completion_signal_received = True
+        elif "PROGRAM_END: CSV TCP PATH COMPLETED" in self._painting_output_buffer:
             self._painting_completion_signal_received = True
+
+    def _authorize_validated_real_motion(self, process):
+        if (process is None or process is not self.painting_process
+                or not self._process_active("painting_process")
+                or self._environment_mode != "real" or self._closing
+                or self._painting_stop_requested or "painting_process" in self._stopping):
+            return
+        confirmed = QMessageBox.warning(
+            self, "Authorize physical robot motion",
+            "Full plan preflight completed. Qualified operator only: verify the actual product pose, "
+            "stationary conveyor, physically isolated spray, exclusion zone, active safety interlocks, "
+            "approved hardware limits and independent stop. All validated groups may move. "
+            "Software checks are not safety-rated safeguards. Authorize motion now?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes
+        if (process is not self.painting_process or not self._process_active("painting_process")
+                or self._environment_mode != "real" or self._closing
+                or self._painting_stop_requested or "painting_process" in self._stopping):
+            return
+        if confirmed:
+            command = b"CONFIRM ALL GROUPS MOTION ONLY\n"
+            if process.write(command) != len(command):
+                self._request_stop("painting_process")
+        process.closeWriteChannel()
 
     def _record_painting_failure(self):
         """Increment the incomplete-cycle counter at most once per run."""
@@ -5099,6 +5395,76 @@ class PaintingWorkPage(QFrame):
             self._process_groups.get("painting_process")
         ):
             self._request_stop("painting_process")
+
+    def check_ready_position(self):
+        """Read-only commissioning check; share the home slot for mutual exclusion."""
+        if (self._environment_mode != "real"
+                or not self._process_active("environment_process")
+                or "environment_process" in self._stopping
+                or not self._zero_calibration_completed
+                or self._closing):
+            QMessageBox.warning(self, "Ready position", "Complete the normal real robot startup first.")
+            return
+        if (self._conveyor_sequence is not None or self._conveyor_job_config is not None
+                or self._product_arrival_pending or self._product_wait_armed
+                or any(self._process_active(name) or name in self._stopping
+                       or terminal_process_group_exists(self._process_groups.get(name))
+                       for name in ("home_process","painting_process","robot2_painting_process",
+                                    "robot3_painting_process","zero_calibration_process"))):
+            QMessageBox.warning(self, "Ready position", "Wait until all painting, home and calibration operations are idle.")
+            return
+        try:
+            source = self._source_csv_path or self.csv_path
+            if source is None or not Path(source).is_file():
+                raise ValueError("Load the exported Analyse Trajectory 2 CSV first")
+            source = Path(source)
+            companion = Path(str(source)+".plan.json")
+            if not companion.is_file():
+                raise ValueError("The matching .plan.json is required")
+            plan_x = float(json.loads(companion.read_text(encoding="utf-8"))["world_x_m"])
+            mesh = self.product_stl_path
+            if mesh is None or not Path(mesh).is_file():
+                raise ValueError("Load the corresponding product STL first")
+            settings = QSettings("DigitalHeroesRobot","OpenArmXControlStation")
+            settings.sync()
+            current_x = float(settings.value("pump_paint_sim/world_product_pose/x",.590))
+            velocity = float(settings.value("painting_motion/velocity_scale",1.0))
+            acceleration = float(settings.value("painting_motion/acceleration_scale",.8))
+            if not math.isfinite(plan_x) or not math.isfinite(current_x) or abs(plan_x-current_x)>1e-6:
+                raise ValueError("Configured World X must match the exported plan")
+            if not (0<velocity<=1 and 0<acceleration<=1):
+                raise ValueError("Saved motion scales must be in (0, 1]")
+            script = self.PAINT_DIR / "openarmx_validated_painting.py"
+            if not script.is_file():
+                raise ValueError("Validated controller script not found")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Ready position", str(exc))
+            return
+        if QMessageBox.question(
+            self, "Check ready position — no motion",
+            "Confirm the qualified operator has established the intended ready pose, "
+            "the product and conveyor are stationary, the selected STL is registered, "
+            "and spraying is disabled. This only checks the current measured pose; "
+            "it does not move the robot or approve painting.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {shlex.quote(str(self.PAINT_DIR))} && "
+            f"exec python3 {shlex.quote(str(script))} "
+            "--preflight-real --ready-position-only "
+            "--expected-hardware-plugin openarmx_hardware/OpenArmX_v10HW "
+            f"--csv {shlex.quote(str(source.resolve()))} "
+            f"--product-stl {shlex.quote(str(Path(mesh).resolve()))} "
+            f"--stationary-world-x {plan_x!r} "
+            f"--velocity-scale {velocity!r} --acceleration-scale {acceleration!r}"
+        )
+        self._home_operation = "ready_check"
+        self._log("READY POSITION: checking the current pose only; no motion or spray commands.")
+        self._launch_managed_process("home_process", command, self.PAINT_DIR, "CHECK READY POSITION")
+        self._refresh_controls()
 
     def return_to_home(self):
         environment_active = (
@@ -5156,6 +5522,7 @@ class PaintingWorkPage(QFrame):
             f"cd {shlex.quote(str(self.PAINT_DIR))} && "
             f"{commands}"
         )
+        self._home_operation = "home_motion"
         self._launch_managed_process(
             "home_process", command, self.PAINT_DIR, "RETURN TO HOME"
         )
@@ -5352,7 +5719,12 @@ class PaintingWorkPage(QFrame):
                     and exit_code == 0
                     and exit_status == QProcess.ExitStatus.NormalExit
                 )
-                if self._painting_cycle_completed:
+                if getattr(self, "_validated_real_motion", False):
+                    self._log("REAL MOTION COMPLETED; no painted product counted." if self._painting_cycle_completed
+                              else "REAL MOTION INCOMPLETE / STOPPED; no painted product counted.")
+                    self._painting_result_recorded = True
+                    self._validated_real_motion = False
+                elif self._painting_cycle_completed:
                     self._log(
                         "PAINTING COMPLETION SIGNAL VERIFIED; HOME MOTION IS AVAILABLE."
                     )
@@ -5485,10 +5857,14 @@ class PaintingWorkPage(QFrame):
             ):
                 self._request_stop("painting_process")
         if attribute == "home_process":
-            self._log(
-                "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
-                "HOME VERIFIED result for measured-position confirmation."
-            )
+            if self._home_operation == "ready_check":
+                self._log("READY POSITION CHECK FINISHED; see terminal for result. No motion authorization.")
+            else:
+                self._log(
+                    "HOME MOTION PROCESS CLEANUP COMPLETED; see the backhome.py "
+                    "HOME VERIFIED result for measured-position confirmation."
+                )
+            self._home_operation = None
         if attribute == "stl_visualization_process" and self._pending_stl_visualization:
             self._pending_stl_visualization = False
             pending_local_pose = self._pending_stl_robot1_local_pose
@@ -5716,6 +6092,7 @@ class PaintingWorkPage(QFrame):
             )
         self.load_stl_button.setEnabled(
             not paint_active and not home_active and not self._closing
+            and not self._product_arrival_pending
         )
         self.original_csv_button.setText(
             translate("RUN ORIGINAL CSV (REAL)")
@@ -5760,9 +6137,20 @@ class PaintingWorkPage(QFrame):
         self.stop_paint_button.setEnabled(
             paint_active and not paint_stopping
         )
+        ready_check_active = home_active and self._home_operation == "ready_check"
         self.home_button.setText(
-            translate("⌂ RETURNING HOME...") if home_active
+            translate("⌂ RETURNING HOME...") if home_active and not ready_check_active
             else translate("⌂ RETURN TO HOME")
+        )
+        self.ready_position_button.setText(
+            translate("CHECKING READY POSITION...") if ready_check_active
+            else translate("CHECK READY POSITION"))
+        self.ready_position_button.setEnabled(
+            env_active and self._environment_mode == "real" and not env_stopping
+            and self._zero_calibration_completed and not home_active and not paint_active
+            and not paint_stopping and not self._product_wait_armed
+            and not self._product_arrival_pending and not self._closing
+            and self._conveyor_sequence is None and self._conveyor_job_config is None
         )
         self.home_button.setEnabled(
             env_active and not env_stopping and not paint_active

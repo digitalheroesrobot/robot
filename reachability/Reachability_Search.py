@@ -65,6 +65,20 @@ LEFT_JOINTS = [
 
 TCP_LINK = "openarmx_left_hand_tcp"
 GROUP_NAME = "left_arm"
+ANALYSIS_ROBOT = "robot1"
+SERVICE_NAMESPACE = ""
+_scoped_robot=os.environ.get("OPENARMX_ANALYSIS_ROBOT")
+if _scoped_robot in ("robot2","robot3"):
+    if os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+        raise RuntimeError("Scoped analysis requires localhost isolation")
+    if _scoped_robot=="robot2":
+        from Robot2_Analysis import JOINTS as LEFT_JOINTS, TIP as TCP_LINK, NAMESPACE as SERVICE_NAMESPACE
+    else:
+        from Robot3_Analysis import JOINTS as LEFT_JOINTS, TIP as TCP_LINK, NAMESPACE as SERVICE_NAMESPACE
+    GROUP_NAME = _scoped_robot+"_left_arm"
+    ANALYSIS_ROBOT = _scoped_robot
+elif _scoped_robot not in (None,"","robot1"):
+    raise RuntimeError("Unexpected analysis robot")
 
 REPORT_FIELDS = [
     "row_index",
@@ -513,28 +527,28 @@ class SequentialPathBuilder(Node):
 
         self.get_scene = self.create_client(
             GetPlanningScene,
-            "/get_planning_scene"
+            SERVICE_NAMESPACE+"/get_planning_scene"
         )
 
         self.compute_ik = self.create_client(
             GetPositionIK,
-            "/compute_ik"
+            SERVICE_NAMESPACE+"/compute_ik"
         )
 
         self.check_validity = self.create_client(
             GetStateValidity,
-            "/check_state_validity"
+            SERVICE_NAMESPACE+"/check_state_validity"
         )
 
         self.plan = self.create_client(
             GetMotionPlan,
-            "/plan_kinematic_path"
+            SERVICE_NAMESPACE+"/plan_kinematic_path"
         )
 
         # Remote parameter client for MoveIt move_group
         self.move_group_param_client = self.create_client(
             GetParameters,
-            "/move_group/get_parameters"
+            SERVICE_NAMESPACE+"/move_group/get_parameters"
         )
 
         self.marker_pub = self.create_publisher(
@@ -544,10 +558,10 @@ class SequentialPathBuilder(Node):
         )
 
         for name, client in [
-            ("/get_planning_scene", self.get_scene),
-            ("/compute_ik", self.compute_ik),
-            ("/check_state_validity", self.check_validity),
-            ("/plan_kinematic_path", self.plan),
+            (SERVICE_NAMESPACE+"/get_planning_scene", self.get_scene),
+            (SERVICE_NAMESPACE+"/compute_ik", self.compute_ik),
+            (SERVICE_NAMESPACE+"/check_state_validity", self.check_validity),
+            (SERVICE_NAMESPACE+"/plan_kinematic_path", self.plan),
         ]:
 
             self.get_logger().info(

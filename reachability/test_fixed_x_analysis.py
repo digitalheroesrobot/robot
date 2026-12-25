@@ -395,3 +395,22 @@ class ExpandedTiltScopeTests(TestCase):
         self.assertEqual([r["row_index"] for r in node.report_rows],list(range(1,33)))
         self.assertTrue(all(r["result"]=="PASS" for r in node.report_rows))
         self.assertTrue(any("[FIXED X TIMING]" in log for log in node.logs))
+
+class FixedXDynamicsIntegrationTests(TestCase):
+    def test_dynamics_failure_does_not_remove_waypoints_or_export_stale_plan(self):
+        import tempfile,json
+        node=Node()
+        with tempfile.TemporaryDirectory() as tmp:
+            report=Path(tmp)/"report.csv"
+            node.args=SimpleNamespace(report_csv=str(report),fixed_x_paint_speed_mm_s=150.)
+            node.fixed_x_dynamics=lambda current,targets,result,method:(result,method,"acceleration infeasible")
+            candidate=Path(str(report)+".painting-plan.json")
+            candidate.write_text("stale")
+            with patch("Painting_Plan.capture_section",return_value={"section":1}):
+                self.assertTrue(run_fixed_x(node,[[Target(1,.2),Target(2,.3)]],Stopped))
+            self.assertFalse(candidate.exists())
+            self.assertEqual([r["result"] for r in node.report_rows],["PASS","PASS"])
+            data=json.loads(Path(str(report)+".dynamics.json").read_text())
+            self.assertEqual(data["speed_mm_s"],150.)
+            self.assertEqual(data["sections"][0]["status"],"GEOMETRY_ONLY")
+            self.assertEqual(data["joint_candidate_error"],"acceleration infeasible")

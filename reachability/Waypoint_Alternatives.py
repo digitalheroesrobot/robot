@@ -10,7 +10,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation
 from World_X_Search import hand_reach_bound
-from Standoff_Search import MIN_WORKING_DISTANCE_MM
+from Standoff_Search import MIN_WORKING_DISTANCE_MM, RECORDED_GAP_TOLERANCE_M
 
 MAX_TILT_DEG = 10.0
 MAX_FIXED_X_TILT_DEG = 45.0  # explicit per-run opt-in; other planners stay at 10 degrees
@@ -45,13 +45,15 @@ def constraints_from_rows(rows, bounds, explicit_nominal_mm=None):
             v = np.array([float(row[k]) for k in SURFACE_FIELDS])
             source = str(row.get("surface_point_source") or "RECORDED_OR_LEGACY_INFERRED")
             if source not in ("PICKED_SURFACE","INFERRED_FROM_IMPORTED_POSE",
-                              "RECORDED_OR_LEGACY_INFERRED"):
+                              "RECORDED_OR_LEGACY_INFERRED","CIRCULAR_VOID_PLANE","INTERNAL_BORE_SURFACE","SIDE_SPRAY_ON_CONNECTOR"):
                 raise ValueError(f"Unknown surface point provenance at row {i}")
         elif explicit_nominal_mm is not None and not row.get("working_distance_mm"):
             v = np.array([0., 0., float(explicit_nominal_mm) / 1000.])
             source = "INFERRED_FROM_EXPLICIT_NOMINAL"
         else:
             continue
+        if source=="SIDE_SPRAY_ON_CONNECTOR" and row.get("route_method")!="SIDE_SURFACE":
+            raise ValueError(f"Invalid side connector provenance at row {i}")
         if not np.all(np.isfinite(v)):
             raise ValueError(f"Invalid surface offset at row {i}")
         distance = float(np.linalg.norm(v))
@@ -59,14 +61,25 @@ def constraints_from_rows(rows, bounds, explicit_nominal_mm=None):
         # hit point. Refuse replacement instead of silently changing coverage.
         if v[2] <= 0 or np.linalg.norm(v[:2]) > AIM_TOL_M:
             continue
-        if distance < MIN_WORKING_DISTANCE_MM/1000. - 1e-10:
-            raise ValueError(f"Recorded surface distance below 50 mm at row {i}")
+        floor = MIN_WORKING_DISTANCE_MM/1000.
+        if distance < floor - RECORDED_GAP_TOLERANCE_M:
+            raise ValueError(f"Recorded surface distance below 50 mm at row {i}: "
+                             f"{distance*1000:.9f} mm")
+        # Input already passed the recorded-gap policy in distance_bounds.
+        # Round only the permitted interval up to the physical floor. Keep
+        # the actual tool offset so the intended surface hit never moves.
+        distance = max(floor, distance)
         cap = float(bounds.get(i, 0.))
         if not math.isfinite(cap) or cap < 0.:
             raise ValueError(f"Invalid advancement cap at row {i}")
         # No retreat beyond the original recorded distance, and no reduction
         # below either the existing standoff policy or the absolute floor.
-        minimum = max(MIN_WORKING_DISTANCE_MM/1000., distance-cap)
+        minimum = distance if source=="SIDE_SPRAY_ON_CONNECTOR" else max(MIN_WORKING_DISTANCE_MM/1000., distance-cap)
+        if source=="INTERNAL_BORE_SURFACE":
+            # Geometry already has a sampled gun insertion/withdrawal witness.
+            # Do not allow an alternative TCP or extra tilt to invalidate it;
+            # retain the exact pose/roll planning path rather than hole mode.
+            continue
         result[i] = SurfaceConstraint(tuple(v), minimum, distance, source)
     return result
 

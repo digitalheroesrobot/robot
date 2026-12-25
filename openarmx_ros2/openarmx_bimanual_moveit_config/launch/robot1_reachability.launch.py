@@ -7,13 +7,70 @@ model, world -> openarmx_body_link0 is an identity fixed transform, so their
 coordinates coincide; keep the explicit body-link frame to avoid ambiguity.
 """
 
+import copy
+import math
 import os
 
 import xacro
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
+from launch.actions import EmitEvent, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch_ros.actions import Node
 from moveit_configs_utils import MoveItConfigsBuilder
+
+
+# Operator-approved limit for the isolated, hardware-free analysis model.
+# The execution controller independently validates against its own live limits.
+ANALYSIS_MAX_ACCELERATION_RAD_S2 = 20.0
+# 10 rad/s² passed the numerical hole preflight and matches the existing
+# Control Station's selectable maximum. 20 is explicitly opt-in offline.
+ANALYSIS_DEFAULT_ACCELERATION_RAD_S2 = 10.0
+ANALYSIS_ACCELERATION_ENV = "OPENARMX_ANALYSIS_ACCELERATION_LIMIT"
+
+
+def analysis_acceleration_limit():
+    raw = os.environ.get(ANALYSIS_ACCELERATION_ENV,
+                         os.environ.get("OPENARMX_SIMULATION_ACCELERATION_LIMIT",
+                                        str(ANALYSIS_DEFAULT_ACCELERATION_RAD_S2)))
+    try:
+        limit = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{ANALYSIS_ACCELERATION_ENV}: invalid acceleration limit")
+    if not math.isfinite(limit) or not 0.0 < limit <= ANALYSIS_MAX_ACCELERATION_RAD_S2:
+        raise ValueError(f"{ANALYSIS_ACCELERATION_ENV}: must be in (0, 20] rad/s²")
+    return limit
+
+
+def with_analysis_acceleration_limits(parameters):
+    """Supply the analysis-only acceleration ceiling, never widen a live setting.
+
+    The vendor YAML disables acceleration limits (false, 0.0) by default.
+    This launch has no hardware/control plugin. Derive a private in-memory
+    parameter map so the common YAML and other launches remain untouched.
+    A stricter configured positive acceleration is retained.
+    """
+    requested = analysis_acceleration_limit()
+    planning = copy.deepcopy(parameters["robot_description_planning"])
+    limits = planning["joint_limits"]
+    for i in range(1, 8):
+        name = f"openarmx_left_joint{i}"
+        joint = limits[name]
+        enabled = joint.get("has_acceleration_limits")
+        acceleration = joint.get("max_acceleration")
+        if (type(enabled) is not bool or isinstance(acceleration, bool)
+                or not isinstance(acceleration, (int, float))
+                or not math.isfinite(acceleration) or acceleration < 0.0
+                or (enabled and acceleration <= 0.0)):
+            raise ValueError(f"{name}: invalid configured acceleration limits")
+        # 0.0 is the explicit vendor sentinel for disabled limits. Any positive
+        # configured value, even with a disabled flag, can only tighten this cap.
+        ceiling = (min(float(acceleration), requested)
+                   if acceleration > 0.0 else requested)
+        joint["has_acceleration_limits"] = True
+        joint["max_acceleration"] = ceiling
+    return {**parameters, "robot_description_planning": planning}
 
 
 def generate_launch_description():
@@ -62,7 +119,7 @@ def generate_launch_description():
         .joint_limits(file_path=joint_limits_file)
         .to_moveit_configs()
     )
-    moveit_parameters = moveit_config.to_dict()
+    moveit_parameters = with_analysis_acceleration_limits(moveit_config.to_dict())
     # This offline reachability runtime has no depth camera; do not load the
     # package placeholder sensor plugins into its planning scene monitor.
     moveit_parameters.pop("sensors", None)
@@ -106,8 +163,15 @@ def generate_launch_description():
         ],
     )
 
-    return LaunchDescription([
-        joint_state_publisher,
-        robot_state_publisher,
-        move_group,
-    ])
+    required_nodes = (joint_state_publisher, robot_state_publisher, move_group)
+    # No half-alive dedicated runtime may retain the inherited launch lock.
+    # Register before starting nodes, including failures during initialization.
+    shutdown_handlers = [
+        RegisterEventHandler(OnProcessExit(
+            target_action=node,
+            on_exit=[EmitEvent(event=Shutdown(
+                reason="Required Robot1 reachability process exited"))],
+        ))
+        for node in required_nodes
+    ]
+    return LaunchDescription([*shutdown_handlers, *required_nodes])

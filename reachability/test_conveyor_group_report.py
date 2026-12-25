@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-rob
 from core.conveyor_group_report import (build_group_report, route_signature,
     ordered_preview_groups, unsupported_moving_route)
 from core.trajectory_reachability import write_conveyor_preview_csv
-from core.conveyor_preview import load_preview, FIELDS
+from core.conveyor_export_format import load_export, FIELDS
 
 
 def make_pose(i,x):
@@ -82,7 +82,7 @@ class ReportTests(unittest.TestCase):
             self.assertAlmostEqual(float(rows[0]["x"]),-.05)
             audit=json.loads(Path(str(path)+".analysis.json").read_text())
             self.assertEqual([g["group_id"] for g in audit["groups"]],["1","2"])
-            self.assertEqual(len(load_preview(path).groups),2)
+            self.assertEqual(len(load_export(path).groups),2)
 
     def test_dual_export_freezes_each_group_and_uses_static_clock(self):
         robot=np.diag([-1.,-1.,1.,1.])
@@ -108,7 +108,7 @@ class ReportTests(unittest.TestCase):
             for a,b in zip(moving,stationary):
                 for field in ("qx","qy","qz","qw"):
                     self.assertEqual(a[field],b[field])
-            self.assertEqual(len(load_preview(path).groups),2)
+            self.assertEqual(len(load_export(path).groups),2)
             audit=json.loads(Path(str(fixed)+".analysis.json").read_text())
             self.assertEqual(audit["status"],"FIXED_GROUP_KINEMATIC_PREVIEW")
             self.assertTrue(audit["analysis_only"])
@@ -116,7 +116,7 @@ class ReportTests(unittest.TestCase):
             self.assertEqual([g["start_world_x_m"] for g in audit["groups"]],[.94,1.045])
             self.assertEqual([g["end_world_x_m"] for g in audit["groups"]],[.94,1.045])
             with self.assertRaises(ValueError):
-                load_preview(fixed)  # Moving viewer must not misinterpret fixed CSV.
+                load_export(fixed)  # Fixed CSV is not a timed export.
 
     def test_fixed_export_resolves_world_x_into_robot_y(self):
         from scipy.spatial.transform import Rotation

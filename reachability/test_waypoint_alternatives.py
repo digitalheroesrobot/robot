@@ -61,6 +61,35 @@ class ReplacementTests(unittest.TestCase):
         result=alternative_candidate(m,[t],[0.],q,[1.]*4,{1:c},180.,.3,lambda:None,float("inf"),1)
         self.assertTrue(result[1][0]["replaced"])
 
+    def test_near_floor_roundoff_preserves_surface_and_fixed_50mm_interval(self):
+        # Reproduce the reported row 7: UI accepts 50 mm minus numerical noise,
+        # the old replacement parser rejected it before an IK call.
+        raw = .049999995
+        row = dict(route_method="SURFACE", working_distance_mm="50",
+                   recorded_standoff_m=str(raw), max_standoff_advance_m="0",
+                   surface_tool_x_m="0", surface_tool_y_m="0",
+                   surface_tool_z_m=str(raw), surface_point_source="PICKED_SURFACE")
+        rows = [dict(row, recorded_standoff_m=".05", surface_tool_z_m=".05")
+                for _ in range(6)] + [row]
+        bounds = distance_bounds(rows)
+        self.assertEqual(bounds[7], 0.)
+        constraint = constraints_from_rows(rows, bounds)[7]
+        self.assertEqual(constraint.minimum_m, .05)
+        self.assertEqual(constraint.maximum_m, .05)
+        self.assertEqual(constraint.tool_offset_m, (0.,0.,raw))
+        hit, _ = pose_geometry(Target(7,0.), constraint)
+        np.testing.assert_allclose(hit, [0.,0.,raw], rtol=0., atol=1e-15)
+
+    def test_surface_below_existing_numeric_tolerance_is_still_rejected(self):
+        row = dict(route_method="SURFACE", working_distance_mm="50",
+                   recorded_standoff_m=".04999998", max_standoff_advance_m="0",
+                   surface_tool_x_m="0", surface_tool_y_m="0",
+                   surface_tool_z_m=".04999998")
+        with self.assertRaisesRegex(ValueError, "below 50 mm"):
+            distance_bounds([row])
+        with self.assertRaisesRegex(ValueError, "below 50 mm"):
+            constraints_from_rows([row], {1:0.})
+
     def test_hole_does_not_exempt_surface_rows(self):
         hole={"route_method":"HOLE","working_distance_mm":"75","recorded_standoff_m":"0",
               "max_standoff_advance_m":".1","surface_tool_z_m":"0"}

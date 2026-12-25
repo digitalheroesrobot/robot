@@ -46,3 +46,189 @@ processes in its assigned domain; unowned processes in that domain are
 reported rather than terminated. Stop those manually if needed. ROS domains
 separate ROS discovery, not physical hardware, CAN interfaces, or network
 security. Never operate the same physical robot concurrently from both apps.
+
+## Optional GPU acceleration (NVIDIA CUDA 11.x)
+
+The painting program uses automatic CPU/GPU selection. CPU-only computers do
+not need CUDA or CuPy. On an NVIDIA GPU workstation, use the following guide
+for CUDA 11.2–11.8 (CUDA 11.8 is recommended for the RTX 4090). This guide
+assumes Ubuntu 22.04 x86_64, ROS 2 Humble and an already working NVIDIA driver.
+Perform installation while the painting application, simulation and physical
+robot are safely idle. Do not change the existing ROS Python environment or
+upgrade NumPy, SciPy, ROS 2 or MoveIt merely to install GPU support.
+
+### 1. Check the environment
+
+```bash
+nvidia-smi
+nvcc --version
+/usr/bin/python3 --version
+/usr/bin/python3 -c 'import numpy, scipy; print(numpy.__version__, scipy.__version__)'
+```
+
+The CUDA version displayed by `nvidia-smi` is the driver's supported CUDA
+version, not necessarily the installed toolkit. Use `nvcc --version` and
+the CuPy configuration check below to verify the actual toolkit/runtime.
+
+### 2. Install CUDA Toolkit 11.8 if needed
+
+Skip this section if the compatible CUDA 11.x toolkit and libraries are
+already installed and working. For Ubuntu 22.04 x86_64, if the official
+NVIDIA CUDA APT repository is not yet configured:
+
+```bash
+cd /tmp
+wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
+sudo dpkg -i cuda-keyring_1.1-1_all.deb
+sudo apt update
+```
+
+Preview the toolkit-only installation:
+
+```bash
+apt -s install cuda-toolkit-11-8
+```
+
+Review the proposed changes; stop if important packages or the existing
+NVIDIA driver would be removed or replaced. If the preview is acceptable:
+
+```bash
+sudo apt install cuda-toolkit-11-8
+```
+
+Use the toolkit-only package, not `cuda`, `cuda-11-8` or `cuda-drivers`,
+which can also install driver packages. For other OS versions or an existing
+non-APT CUDA installation, follow NVIDIA's matching installation guide.
+
+If the toolkit installed under `/usr/local/cuda-11.8` is not automatically
+discovered, set the following in the terminal used to run the application
+and benchmark (adjust the path for a different installation):
+
+```bash
+export CUDA_PATH=/usr/local/cuda-11.8
+export PATH="$CUDA_PATH/bin:$PATH"
+export LD_LIBRARY_PATH="$CUDA_PATH/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+nvcc --version
+```
+
+### 3. Install CuPy in both Python environments
+
+The painting application starts with `openarmx-painting-robot/venv/bin/python`
+(see `run.sh`). Some ROS/workspace analysis subprocesses use
+`/usr/bin/python3` instead. Installing CuPy with system pip alone does not
+install it in the application's virtual environment. Install the same CUDA 11
+wheel in both environments on GPU-equipped computers. Skip this entire
+section on CPU-only computers.
+
+Use the repository root, and confirm the application virtual environment
+already exists (follow the normal application setup first if it does not):
+
+```bash
+cd ~/openarmx_ws
+test -x openarmx-painting-robot/venv/bin/python
+/usr/bin/python3 --version
+openarmx-painting-robot/venv/bin/python --version
+```
+
+#### A. System Python (ROS/workspace analysis)
+
+Inspect existing packages:
+
+```bash
+/usr/bin/python3 -m pip list | grep -i cupy
+```
+
+If a conflicting CuPy distribution is installed, remove it before installing
+the correct wheel. If the only package is already a working
+`cupy-cuda11x==13.6.0`, skip the reinstall.
+
+```bash
+/usr/bin/python3 -m pip uninstall -y cupy cupy-cuda11x cupy-cuda12x cupy-cuda13x
+/usr/bin/python3 -m pip install --user --only-binary=:all: \
+  'cupy-cuda11x==13.6.0' \
+  "numpy==$(/usr/bin/python3 -c 'import numpy; print(numpy.__version__)')"
+```
+
+#### B. Painting application virtual environment
+
+From the same repository root, inspect the virtual environment separately:
+
+```bash
+openarmx-painting-robot/venv/bin/python -m pip list | grep -i cupy
+```
+
+If a conflicting CuPy distribution is installed, remove it and install
+the CUDA 11 wheel. Skip reinstalling if the correct version already works.
+Do not pass `--user` inside the application virtual environment.
+
+```bash
+openarmx-painting-robot/venv/bin/python -m pip uninstall -y cupy cupy-cuda11x cupy-cuda12x cupy-cuda13x
+openarmx-painting-robot/venv/bin/python -m pip install --only-binary=:all: \
+  'cupy-cuda11x==13.6.0' \
+  "numpy==$(openarmx-painting-robot/venv/bin/python -c 'import numpy; print(numpy.__version__)')"
+```
+
+CuPy 13.6.0 supports CUDA Toolkit 11.2–11.8 (including 11.5) and Python
+3.10. Do not use `pip install cupy` for this setup: it attempts a source
+build, and CuPy 14 requires CUDA 12 or newer. Do not use `sudo pip`.
+Only one CuPy distribution may be visible to each interpreter. If pip
+reports incompatible dependencies, stop rather than upgrading the existing
+NumPy/SciPy or ROS stack. If CuPy was installed by Conda or the OS package
+manager, use that manager to resolve conflicts; do not overwrite its files
+with pip.
+
+### 4. Verify GPU operation in both environments
+
+Run these checks from the repository root:
+
+```bash
+/usr/bin/python3 -m pip list | grep -i cupy
+/usr/bin/python3 -c 'import cupy as cp; cp.show_config(); print(cp.arange(10)); print(cp.linalg.solve(cp.eye(2), cp.ones(2)))'
+
+openarmx-painting-robot/venv/bin/python -m pip list | grep -i cupy
+openarmx-painting-robot/venv/bin/python -c 'import cupy as cp; cp.show_config(); print(cp.arange(10)); print(cp.linalg.solve(cp.eye(2), cp.ones(2)))'
+```
+
+Each interpreter should show exactly one `cupy-cuda11x` distribution,
+the NVIDIA GPU name, `[0 1 2 3 4 5 6 7 8 9]` and `[1. 1.]`, without
+missing-library or duplicate-package warnings. A successful system Python
+test does not establish that the virtual environment works.
+
+If the application logs `ModuleNotFoundError: No module named 'cupy'`,
+check the application's virtual environment first (section 3B).
+If `libnvrtc.so.11.*` or other CUDA libraries cannot be found, check the
+installed CUDA 11.x toolkit and runtime library paths (section 2).
+
+### 5. Enable and benchmark GPU acceleration
+
+Select **Robot Arm Settings → Computation backend → Automatic** (the default).
+The application detects CUDA and falls back to CPU when unavailable.
+Restart it after installing CuPy:
+
+```bash
+cd ~/openarmx_ws/openarmx-painting-robot
+bash run.sh
+```
+
+A successful startup log resembles:
+
+```text
+[COMPUTE] requested=auto; active=GPU; NVIDIA GeForce RTX 4090 Laptop GPU; CUDA self-test passed
+```
+
+Benchmark both Python environments from the repository root:
+
+```bash
+cd ~/openarmx_ws
+/usr/bin/python3 reachability/benchmark_compute_backend.py --backend both --repeat 5
+openarmx-painting-robot/venv/bin/python reachability/benchmark_compute_backend.py --backend both --repeat 5
+```
+
+The benchmark measures CPU/GPU kernel timing and numerical agreement. Run
+the existing validation and fake-hardware simulation before production use;
+kernel benchmarks do not qualify physical robot motion. GPU acceleration
+does not bypass collision, joint-limit or trajectory validation checks.
+
+See [GPU acceleration details](reachability/GPU_ACCELERATION.md),
+[NVIDIA CUDA 11.8 installation guide](https://docs.nvidia.com/cuda/archive/11.8.0/cuda-installation-guide-linux/index.html),
+and [CuPy 13 installation guide](https://docs.cupy.dev/en/v13.6.0/install.html).

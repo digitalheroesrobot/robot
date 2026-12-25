@@ -212,11 +212,10 @@ class AnalysisButtonTests(unittest.TestCase):
             active_stage=4,_operation_running=False,selected_robot="robot1",
             _trajectory_runtime_ready=False,_workspace_runtime_ready=False,_runtime_retry_busy=False,
             analyse_trajectory_button=Mock(),analyse_trajectory_2_button=Mock(),
-            analyse_workspace_button=Mock(),runtime_retry_button=Mock())
+            runtime_retry_button=Mock())
         fn["_refresh_analysis_buttons"](w)
         w.analyse_trajectory_button.setEnabled.assert_called_once_with(True)
         w.analyse_trajectory_2_button.setEnabled.assert_called_once_with(True)
-        w.analyse_workspace_button.setEnabled.assert_called_once_with(True)
 
     def test_clicked_analysis_queues_without_invoking_planner(self):
         import copy
@@ -228,6 +227,23 @@ class AnalysisButtonTests(unittest.TestCase):
             runtime_recovery_requested=Mock())
         fn["_analyse_interactive_trajectory"](w,fixed_x=True)
         w.runtime_recovery_requested.emit.assert_called_once_with("fixed_x")
+
+    def test_export_revalidation_preserves_intent_during_runtime_recovery(self):
+        import copy
+        fn=methods(APP/"app/main_window.py",{"_analyse_interactive_trajectory"},
+                   {"STAGE_SPRAY_SIMULATION":4,"copy":copy,"QMessageBox":Mock()})
+        w=types.SimpleNamespace(viewer=types.SimpleNamespace(_interactive_spray_records=[{},{}]),
+            active_stage=4,_operation_running=False,current_mesh=object(),
+            _source_unit_ready=lambda:True,_runtime_retry_busy=False,_trajectory_runtime_ready=False,
+            runtime_recovery_requested=Mock())
+        fn["_analyse_interactive_trajectory"](w,fixed_x=True,export_after=True)
+        w.runtime_recovery_requested.emit.assert_called_once_with("fixed_x_export")
+        fn=methods(APP/"app/main.py",{"_retry_finished"},{"QMessageBox":Mock()})
+        w=Mock();w._operation_running=False
+        m=types.SimpleNamespace(retry_worker=types.SimpleNamespace(result=ready(),deleteLater=Mock()),
+            stopping=False,pending_analysis="fixed_x_export",window=w,_publish=Mock())
+        fn["_retry_finished"](m)
+        w._analyse_fixed_x_trajectory.assert_called_once_with(export_after=True)
 
     def test_recovery_resumes_queued_analysis_only_when_ready(self):
         fn=methods(APP/"app/main.py",{"_retry_finished"},{"QMessageBox":Mock()})

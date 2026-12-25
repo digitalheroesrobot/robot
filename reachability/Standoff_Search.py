@@ -6,6 +6,10 @@ from scipy.spatial.transform import Rotation
 
 MIN_DISTANCE_FRACTION = 0.60
 MIN_WORKING_DISTANCE_MM = 50.0
+# Existing recorded-gap tolerance, matching the painting editor (10 nm).
+# This is only for accepting numerical input metadata, not reducing the
+# physical working-distance floor or the available forward adjustment.
+RECORDED_GAP_TOLERANCE_M = 1e-8
 
 
 def distance_bounds(rows, explicit_nominal_mm=None):
@@ -33,7 +37,7 @@ def distance_bounds(rows, explicit_nominal_mm=None):
         recorded = row.get("recorded_standoff_m", "")
         if recorded not in ("", None):
             recorded = float(recorded)
-            if not math.isfinite(recorded) or recorded < MIN_WORKING_DISTANCE_MM/1000. - 1e-8:
+            if not math.isfinite(recorded) or recorded < MIN_WORKING_DISTANCE_MM/1000. - RECORDED_GAP_TOLERANCE_M:
                 raise ValueError(f"Recorded surface distance below 50 mm or invalid at CSV row {i}")
             maximum = min(maximum, max(0., recorded-minimum))
         cap = row.get("max_standoff_advance_m", "")
@@ -45,7 +49,7 @@ def distance_bounds(rows, explicit_nominal_mm=None):
         elif mm not in (None, ""):
             # UI metadata without a measured cap is not sufficient.
             maximum = 0.0
-        bounds[i] = maximum
+        bounds[i] = 0.0 if row.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else maximum
     return bounds
 
 

@@ -88,7 +88,7 @@ def discover(node, executor, seconds=2., recovery_seconds=5.):
 def probe(node, executor, graph):
     # Only reads parameters and robot state. No plan, move, execution,
     # controller switch, parameter write or collision scene update.
-    from Painting_Workspace import read_ros_service
+    from Robot1_Read_Only import read_ros_service
     from rcl_interfaces.srv import GetParameters
     from rcl_interfaces.msg import ParameterType
     from moveit_msgs.srv import GetPlanningScene

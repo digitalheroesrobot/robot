@@ -22,7 +22,7 @@ from moveit_msgs.srv import GetCartesianPath
 
 from Descartes_Search import roll_candidates, search_ladder, split_strokes
 from Reachability_Search import (
-    SequentialPathBuilder, LEFT_JOINTS, TCP_LINK, GROUP_NAME,
+    SequentialPathBuilder, LEFT_JOINTS, TCP_LINK, GROUP_NAME, SERVICE_NAMESPACE,
     load_targets, parse_args, pose_for, quaternion_multiply,
     normalize_quaternion, left_positions, set_left_positions, state_joint_map,
 )
@@ -60,7 +60,8 @@ class CartesianAnalysis(SequentialPathBuilder):
         self.last_cartesian_detail = "not attempted"
         self.last_failure_reason = "none"
         self.axial_model = None
-        self.cartesian = self.create_client(GetCartesianPath, "/compute_cartesian_path")
+        from Reachability_Search import SERVICE_NAMESPACE
+        self.cartesian = self.create_client(GetCartesianPath, SERVICE_NAMESPACE+"/compute_cartesian_path")
         if not self.cartesian.wait_for_service(timeout_sec=30.0):
             raise RuntimeError("MoveIt Cartesian service unavailable: /compute_cartesian_path")
 
@@ -387,7 +388,7 @@ class CartesianAnalysis(SequentialPathBuilder):
             previous = positions
         return trajectory
 
-    def sampled_axial_stroke(self, start, targets, path):
+    def sampled_axial_stroke(self, start, targets, path, *, source_knots=False):
         """Validate the selected Descartes-style joint path, not a fresh IK path.
         A pass here is a geometric/collision analysis result, not execution
         approval or acceleration/time parameterization.
@@ -395,14 +396,21 @@ class CartesianAnalysis(SequentialPathBuilder):
         samples = self.axial_model.checked_samples(targets, path, stop=self.check_stop)
         if samples is None:
             self.note_failure("AXIAL_CARTESIAN_GEOMETRY")
+            self.get_logger().info(f"Axial graph dense geometry rejected rows "
+                                   f"{targets[0].row_index}-{targets[-1].row_index}")
             return None
         self.get_logger().info(f"Axial graph geometry: {len(samples)} samples, "
                                "position tolerance=0.1mm, orientation tolerance=0.1deg")
         # Collision-check dense geometry samples using the live scene.
-        for _, _, q in samples:
+        for index, alpha, q in samples:
             self.check_stop()
-            good, _ = self.state_valid(set_left_positions(start, [float(x) for x in q]))
+            good, response = self.state_valid(set_left_positions(start, [float(x) for x in q]))
             if not good:
+                contacts=getattr(response,"contacts",()) or ()
+                pairs=", ".join(f"{getattr(c,'contact_body_1','?')} / {getattr(c,'contact_body_2','?')}"
+                                for c in contacts[:5])
+                self.get_logger().info(f"Axial graph collision: source row {targets[index].row_index}, "
+                                       f"edge fraction {alpha:.4f}; contacts: {pairs or 'not reported'}")
                 self.note_failure("AXIAL_GRAPH_COLLISION")
                 return None
         goal = set_left_positions(start, [float(x) for x in path[0][0]])
@@ -438,7 +446,13 @@ class CartesianAnalysis(SequentialPathBuilder):
             t = float(targets[index-1].t) + alpha*(float(targets[index].t)-float(targets[index-1].t))
             times.append(max(0.,t-previous_t))
             previous_t = t
-        trajectory = self.preview_trajectory([q for _,_,q in samples], times)
+        if source_knots:
+            # Keep smooth source knots for the controller retimer. Dense geometry
+            # and collision checks above remain mandatory.
+            trajectory = self.preview_trajectory([v[0] for v in path],
+                [0.] + [max(0.,float(b.t)-float(a.t)) for a,b in zip(targets,targets[1:])])
+        else:
+            trajectory = self.preview_trajectory([q for _,_,q in samples], times)
         painting = [(state, trajectory, targets[-1])]
         if not self.validate_selected(painting):
             self.note_failure("AXIAL_GRAPH_FINAL_VALIDATION")
@@ -529,16 +543,131 @@ class CartesianAnalysis(SequentialPathBuilder):
             elapsed += previous
         self.schedule_time = elapsed
 
+    def fixed_x_dynamics(self, start, targets, result, method):
+        """Keep a successful fast path; improve its configuration only if needed."""
+        from Fixed_X_Dynamics import certify_or_optimize
+        return certify_or_optimize(self,start,targets,result,method)
+
+    def fixed_x_preflight(self, start, targets, result, method):
+        from Fixed_X_Dynamics import certify_or_optimize
+        return certify_or_optimize(self,start,targets,result,method,optimize=False)
+
+    def fixed_x_dynamic_candidates(self,start,targets):
+        """Extra connected surface IK branches, only after geometric success failed timing."""
+        from itertools import islice
+        from Fixed_X_Rescue import fixed_x_candidates
+        from Conveyor_Search import relative_times
+        if len(targets)<2 or any(t.row_index not in self.alternative_constraints for t in targets):
+            return
+        limits=self._fixed_x_live_limits[1] if hasattr(self,"_fixed_x_live_limits") else [
+            self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        proposals=list(islice(fixed_x_candidates(self.axial_model,targets,relative_times(targets,(getattr(self.args,"fixed_x_min_paint_speed_mm_s",None) or 100.)/1000.,.005),
+                left_positions(start),limits,self.alternative_constraints,self.args.orientation_limit_deg,
+                self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,time.monotonic()+10.,self.get_logger().info,
+                beam_width=4,seed_count=8,tilt_deg=self.args.fixed_x_max_tilt_deg,reverse_first=True),3))
+        for selected,_ in proposals:
+            self.check_stop()
+            poses=[v[0] for v in selected]
+            result=self.sampled_axial_stroke(start,poses,[(v[1],0.,v[3],0.) for v in selected],source_knots=True)
+            if result is not None:
+                yield (*result[:3],"DYNAMIC_ALTERNATE_COMPLETE",poses)
+            else:
+                self.get_logger().info("[FIXED X CANDIDATES] Alternate connected IK rejected by live geometry/approach")
+
     def fixed_x_recovery_runs(self, start, targets):
         """Numerical partition of a failed expanded-tilt stroke; no scene changes."""
         from Fixed_X_Rescue import partition_surface_runs
         from Conveyor_Search import relative_times
         limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
         return partition_surface_runs(self.axial_model, targets,
-            relative_times(targets,.15,.005), left_positions(start), limits,
+            relative_times(targets,(getattr(self.args,"fixed_x_min_paint_speed_mm_s",None) or min(150.,getattr(self.args,"fixed_x_paint_speed_mm_s",None) or 150.))/1000.,.005), left_positions(start), limits,
             self.alternative_constraints, self.args.orientation_limit_deg,
             self.MAX_CARTESIAN_JUMP_RAD, self.check_stop, self.get_logger().info,
             tilt_deg=self.args.fixed_x_max_tilt_deg)
+
+    def fixed_x_endpoint_candidates(self, start, targets, anchors):
+        """Reverse local recovery, keeping the successful suffix fixed."""
+        from itertools import islice
+        from Fixed_X_Endpoint import endpoint_candidates, optimized_endpoint_candidates
+        if getattr(self.args,"fixed_x_paint_speed_mm_s",None)!=150. and getattr(self.args,"fixed_x_min_paint_speed_mm_s",None) is None:
+            return
+        limits=[self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        # Finish the numerical search before live service calls consume its budget.
+        proposals=list(islice(endpoint_candidates(self.axial_model,targets,anchors,limits,
+            self.alternative_constraints,self.args.orientation_limit_deg,
+            self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,self.get_logger().info,
+            tilt_deg=self.args.fixed_x_max_tilt_deg),6))
+        def validate(proposals):
+            for selected in proposals:
+                self.check_stop()
+                poses=[v[0] for v in selected]
+                path=[(v[1],0.,v[3],0.) for v in selected]
+                # Dense samples are still collision-checked; source knots avoid
+                # unnecessarily noisy retiming of a dense interpolated preview.
+                result=self.sampled_axial_stroke(start,poses,path,source_knots=True)
+                if result is not None:
+                    yield (*result[:3],"ENDPOINT_REVERSE_COMPLETE",poses)
+                else:
+                    self.get_logger().info("[FIXED X ENDPOINT] Forward approach or live path rejected: "
+                        +str(getattr(self,"last_failure_reason","no detailed failure code")))
+        yield from validate(proposals)
+        # If all greedy candidates fail, do a coupled local fit with two fixed
+        # boundary knots. Use the same live limits as the final certificate.
+        from Fixed_X_Dynamics import get_limits
+        try:
+            if not hasattr(self,"_fixed_x_live_limits"):
+                self._fixed_x_live_limits=get_limits(self)
+        except (ValueError,TypeError,RuntimeError,TimeoutError,AttributeError) as exc:
+            self.get_logger().info(f"[FIXED X ENDPOINT] Live limits unavailable: {exc}")
+            return
+        model,v,a,_=self._fixed_x_live_limits
+        proposals=list(islice(optimized_endpoint_candidates(model,targets,anchors,v,a,
+            self.alternative_constraints,self.args.orientation_limit_deg,
+            self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,self.get_logger().info,
+            tilt_deg=self.args.fixed_x_max_tilt_deg),4))
+        yield from validate(proposals)
+
+    def fixed_x_neighbor_stroke(self, start, targets, hints):
+        """Compatibility: first fully geometry-validated neighbor candidate."""
+        return next(self.fixed_x_neighbor_candidates(start,targets,hints),None)
+
+    def fixed_x_neighbor_candidates(self, start, targets, hints):
+        """Recover a contiguous gap using known neighboring joint branches."""
+        from Fixed_X_Rescue import fixed_x_candidates, anchored_gap_candidates
+        from Conveyor_Search import relative_times
+        if len(targets)<2 or any(t.row_index not in self.alternative_constraints for t in targets):
+            return None
+        # Rank using the permitted minimum cruise; actual retimed speed and
+        # acceleration are certified in fixed_x_dynamics, never here.
+        speed=.10 if getattr(self.args,"fixed_x_paint_speed_mm_s",None)==150. else min(.15,(getattr(self.args,"fixed_x_paint_speed_mm_s",None) or 150.)/1000.)
+        limits=[self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
+        times=relative_times(targets,(getattr(self.args,"fixed_x_min_paint_speed_mm_s",None) or speed*1000.)/1000.,.005)
+        from itertools import islice
+        anchors=hints[0][2] if hints and len(hints[0])>2 else {}
+        # Gather bounded numerical hypotheses before costly live preflight.
+        # Time spent checking a rejected hypothesis must not accidentally
+        # consume the entire next-branch numerical search budget.
+        proposals=list(islice(anchored_gap_candidates(self.axial_model,targets,times,anchors,limits,
+                self.alternative_constraints,self.args.orientation_limit_deg,
+                self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,time.monotonic()+6.,
+                tilt_deg=self.args.fixed_x_max_tilt_deg),3))
+        for selected in proposals:
+            result=self.validate_fixed_x_recovery_run(start,selected)
+            if result is not None:
+                yield (*result[:3],"ANCHORED_GAP_COMPLETE",result[4])
+        for hint in hints[:2]:
+            seed,reverse_first=hint[:2]
+            proposals=list(islice(fixed_x_candidates(self.axial_model,targets,times,seed,limits,
+                    self.alternative_constraints,self.args.orientation_limit_deg,
+                    self.MAX_CARTESIAN_JUMP_RAD,self.check_stop,
+                    time.monotonic()+6.,self.get_logger().info,
+                    beam_width=3,seed_count=4,tilt_deg=self.args.fixed_x_max_tilt_deg,
+                    reverse_first=reverse_first),2))
+            for selected,_ in proposals:
+                result=self.validate_fixed_x_recovery_run(start,selected)
+                if result is not None:
+                    yield (*result[:3],"NEIGHBOR_SEEDED_COMPLETE",result[4])
+        return None
 
     def validate_fixed_x_recovery_run(self, start, selected):
         poses = [v[0] for v in selected]
@@ -562,7 +691,7 @@ class CartesianAnalysis(SequentialPathBuilder):
                 return None
         settings = getattr(self,"conveyor_settings",None) or (.15,.005)
         limits = [self.joint_velocity_limits[name]*self.args.velocity_scaling for name in LEFT_JOINTS]
-        times = relative_times(targets,*settings)
+        times = relative_times(targets,*settings[:2])
         seed = left_positions(start)
         try:
             candidate = alternative_candidate(self.axial_model, targets,
@@ -673,12 +802,12 @@ class CartesianAnalysis(SequentialPathBuilder):
         from dataclasses import asdict
         settings = self.conveyor_settings
         self.get_logger().info(
-            "Continuous conveyor preview: +World X 30mm/s; complete groups, "
+            f"Conveyor preview: +World X {settings[2]*1000:g} mm/s; complete groups, "
             "original spray positions; existing static analysis remains separate."
         )
         payload = dict(status="UNPLANNED", analysis_only=True,
                        collision_status="MOVING_SCENE_NOT_VALIDATED",
-                       conveyor_speed_mm_s=30., painting_speed_mm_s=settings[0]*1000.,
+                       conveyor_speed_mm_s=settings[2]*1000., painting_speed_mm_s=settings[0]*1000.,
                        waypoint_spacing_mm=settings[1]*1000., input_count=sum(map(len, strokes)),
                        groups=[], failures=[])
         try:
@@ -688,7 +817,8 @@ class CartesianAnalysis(SequentialPathBuilder):
                         for name in LEFT_JOINTS]
             groups, failures, entry_x, mode = plan_next_valve(
                 self.axial_model, strokes, self.world_x_context,
-                left_positions(initial_state), *settings, velocity,
+                left_positions(initial_state), *settings[:2], velocity,
+                speed_m_s=settings[2], x_limits=settings[3:5], step_m=settings[5],
                 roll_limit=self.args.orientation_limit_deg,
                 jump_limit=self.MAX_CARTESIAN_JUMP_RAD, stop=self.check_stop,
                 alternative_constraints=getattr(self,"alternative_constraints",None),
@@ -810,6 +940,11 @@ def analysis_args():
     parser.add_argument("--working-distance-mm", type=float, default=None)
     parser.add_argument("--fixed-x-filter", action="store_true")
     parser.add_argument("--fixed-x-max-tilt-deg", type=float, default=10.)
+    parser.add_argument("--fixed-x-paint-speed-mm-s", type=float, default=None)
+    parser.add_argument("--fixed-x-min-paint-speed-mm-s", type=float, default=None)
+    parser.add_argument("--fixed-x-velocity-scale", type=float, default=1.)
+    parser.add_argument("--fixed-x-acceleration-scale", type=float, default=.8)
+    parser.add_argument("--fixed-x-candidate-cache", default=None)
     extra, remaining = parser.parse_known_args()
     old = sys.argv
     try:
@@ -820,6 +955,20 @@ def analysis_args():
     args.working_distance_mm = extra.working_distance_mm
     args.fixed_x_filter = extra.fixed_x_filter
     args.fixed_x_max_tilt_deg = extra.fixed_x_max_tilt_deg
+    args.fixed_x_paint_speed_mm_s = extra.fixed_x_paint_speed_mm_s
+    args.fixed_x_min_paint_speed_mm_s = extra.fixed_x_min_paint_speed_mm_s
+    if args.fixed_x_min_paint_speed_mm_s is not None:
+        from Adaptive_Paint_Speed import speed_range
+        speed_range(args.fixed_x_min_paint_speed_mm_s,args.fixed_x_paint_speed_mm_s)
+    args.fixed_x_velocity_scale = extra.fixed_x_velocity_scale
+    args.fixed_x_acceleration_scale = extra.fixed_x_acceleration_scale
+    args.fixed_x_candidate_cache = extra.fixed_x_candidate_cache if extra.fixed_x_filter else None
+    if args.fixed_x_paint_speed_mm_s is not None and (
+            not args.fixed_x_filter or not math.isfinite(args.fixed_x_paint_speed_mm_s)
+            or args.fixed_x_paint_speed_mm_s <= 0
+            or not 0 < args.fixed_x_velocity_scale <= 1
+            or not 0 < args.fixed_x_acceleration_scale <= 1):
+        raise ValueError("Invalid stationary painting speed")
     if (not math.isfinite(args.fixed_x_max_tilt_deg) or not 10. <= args.fixed_x_max_tilt_deg <= 45.
             or (not args.fixed_x_filter and args.fixed_x_max_tilt_deg != 10.)):
         raise ValueError("Expanded tilt is limited to 45 degrees and fixed-X analysis only")
@@ -830,6 +979,9 @@ def main():
     from Standoff_Search import distance_bounds
     from World_X_Search import context_from_rows
     args = analysis_args()
+    args.at3_complete_only = args.fixed_x_filter and os.environ.get("OPENARMX_AT3_COMPLETE_ONLY") == "1"
+    if args.at3_complete_only and args.fixed_x_min_paint_speed_mm_s is not None:
+        raise ValueError("Adaptive painting speed is an AT2-only policy")
     if args.resume:
         raise ValueError("Cartesian analysis only supports fresh runs; legacy resume is unchanged")
     targets = load_targets(args.input_csv)
@@ -850,6 +1002,32 @@ def main():
         node.conveyor_settings = settings_from_rows(rows)
         from Waypoint_Alternatives import constraints_from_rows
         node.alternative_constraints = constraints_from_rows(rows,bounds,args.working_distance_mm)
+        # Preserve explicit route provenance separately from pose-only targets.
+        node.fixed_x_hole_rows = {i for i,row in enumerate(rows,1)
+                                  if row.get("route_method")=="HOLE"}
+        node.fixed_x_route_methods = {i:row.get("route_method","") for i,row in enumerate(rows,1)}
+        node.fixed_x_curvature_rows = {i for i,method in node.fixed_x_route_methods.items()
+                                       if method=="CURVATURE_SURFACE"}
+        node.fixed_x_exterior_windows = {i:(float(row["exterior_window_s"]),float(row["exterior_cap_mm_s"])/1000.)
+                                         for i,row in enumerate(rows,1)
+                                         if row.get("route_method")=="CURVATURE_SURFACE" and row.get("exterior_window_s")}
+        node.fixed_x_side_windows = {i:float(row["side_window_s"])
+                                     for i,row in enumerate(rows,1)
+                                     if row.get("route_method")=="SIDE_SURFACE" and row.get("side_window_s")}
+        node.fixed_x_internal_rows = {i for i,row in enumerate(rows,1)
+                                      if row.get("surface_point_source")=="INTERNAL_BORE_SURFACE"}
+        # The original tool-local hit is invariant under frame transformations.
+        # Use only explicit internal-bore provenance, never an inferred gap.
+        node.fixed_x_bore_surface_distances={}
+        for i in node.fixed_x_internal_rows:
+            row=rows[i-1]
+            offset=np.array([float(row["surface_tool_"+axis+"_m"]) for axis in ("x","y","z")])
+            nominal=float(row["working_distance_mm"])/1000.
+            if (not np.isfinite(offset).all() or not np.isfinite(nominal)
+                    or nominal<.05-1e-9 or np.linalg.norm(offset[:2])>1e-7
+                    or abs(offset[2]-nominal)>1e-7):
+                raise ValueError(f"Row {i}: internal bore surface speed requires verified axial standoff")
+            node.fixed_x_bore_surface_distances[i]=nominal
         if node.conveyor_settings and node.world_x_context is None:
             raise ValueError("Conveyor timing requires World X context")
         if args.fixed_x_filter:

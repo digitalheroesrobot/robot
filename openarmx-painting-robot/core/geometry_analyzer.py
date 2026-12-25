@@ -524,6 +524,53 @@ def _segment_faces(mesh, valid_face_mask):
     return labels
 
 
+def _separate_step_bores(source_mesh, topology_mesh, valid_face_mask, labels):
+    """Separate verified inward STEP cylinders from smooth adjoining features.
+
+    Keep existing patch IDs for all unaffected surfaces. A bore must already
+    occupy one connected mesh patch and have verified cylindrical end rims.
+    Never infer a cylinder from an adjacent surface or change triangle order.
+    """
+    metadata = source_mesh.metadata
+    if metadata.get("source_format") != "STEP" or metadata.get("source_unit") != "mm":
+        return labels
+    mapping = np.asarray(metadata.get("triangle_face_ids", []))
+    if mapping.shape != labels.shape or not metadata.get("step_geometry_report", {}).get("faces"):
+        return labels
+    from core.internal_bore import detect_bore
+    vertices = np.asarray(topology_mesh.vertices)
+    faces = np.asarray(topology_mesh.faces)
+    tri = vertices[faces]
+    cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    norms = np.linalg.norm(cross, axis=1)
+    result = labels.copy()
+    next_id = int(labels.max()) + 1
+    for candidate in _detect_holes_from_step_brep(source_mesh):
+        if candidate["diameter_coordinate_units"] < 50.:
+            continue
+        wall = np.flatnonzero(np.isin(mapping, candidate["brep_face_ids"]))
+        if not len(wall) or not np.all(valid_face_mask[wall]):
+            continue
+        parents = np.unique(result[wall])
+        if len(parents) != 1:
+            continue
+        parent = parents[0]
+        residual = (result == parent)
+        residual[wall] = False
+        if not np.any(residual):
+            continue
+        bore = detect_bore(vertices, faces, wall, cross, norms)
+        if bore is None or not bore["complete"]:
+            continue
+        # Preserve the original bore ID; separate residual disconnected pieces
+        # with the same topology/normal rules used by Stage 1.
+        pieces = _segment_faces(topology_mesh, residual)
+        for piece in np.unique(pieces[residual]):
+            result[residual & (pieces == piece)] = next_id
+            next_id += 1
+    return result
+
+
 # ============================================================
 # CYLINDER FITTING
 # ============================================================
@@ -1771,6 +1818,7 @@ def analyze_geometry(
         topology_mesh,
         valid_face_mask,
     )
+    patch_labels = _separate_step_bores(mesh, topology_mesh, valid_face_mask, patch_labels)
 
     patches = []
 

@@ -12,6 +12,8 @@ def read_route_files(filenames, hole_files=(), recorded_mm=None):
     for file_index, filename in enumerate(filenames):
         with open(filename, newline="", encoding="utf-8-sig") as stream:
             reader = csv.DictReader(stream)
+            if "surface_point_source" in (reader.fieldnames or []):
+                raise ValueError(f"{filename}: internal-bore CSV cannot reconstruct insertion-checked CAD provenance. Regenerate the bore route from the CAD model.")
             if reader.fieldnames not in (FIELDS, LEGACY):
                 raise ValueError(f"{filename}: invalid CSV header")
             rows = list(reader)
