@@ -95,6 +95,47 @@ class ManualTests(unittest.TestCase):
         rows[0]["nozzle_point_product"]=[10.,20.,49.]
         with self.assertRaisesRegex(ValueError,"clearance"):
             self.controls(rows)
+    def test_manual_tilt_above_configured_limit_preserves_pose_and_route(self):
+        from scipy.spatial.transform import Rotation
+        from core.trajectory_x_pose import validate_manual_controls
+        from core.atx_group_connection import ConnectionSearch
+        rows=copy.deepcopy(self.rows)
+        # 60 degrees from the normal, above the fixture's 45-degree setting.
+        # Keep each real impact point and move the manually specified nozzle
+        # to the corresponding 100 mm ray distance.
+        for row in rows:
+            q=(Rotation.from_euler("y",-60,degrees=True)*
+                Rotation.from_quat(row["quaternion_product_xyzw"])).as_quat()
+            axis=Rotation.from_quat(q).as_matrix()[:,2]
+            row["quaternion_product_xyzw"]=q.tolist()
+            row["nozzle_point_product"]=(np.asarray(row["surface_point_product"])-100.*axis).tolist()
+        before=copy.deepcopy(rows)
+        poses=self.controls(rows)
+        self.assertEqual(rows,before)
+        for p,r in zip(poses,rows):
+            self.assertEqual(p["nozzle_mm"],r["nozzle_point_product"])
+            self.assertEqual(p["quat_xyzw"],r["quaternion_product_xyzw"])
+            np.testing.assert_allclose(p["surface_mm"],r["surface_point_product"],atol=1e-6)
+        # Other methods still use the configured angle, even with the same
+        # long ray distance. The manual replay gets only its local override.
+        automatic=ConnectionSearch(*self.mesh,{1,2},self.profile,5.,45.,lambda:None)
+        automatic.maximum=110.
+        self.assertIsNone(automatic.witness(poses[0]["nozzle_mm"],poses[0]["quat_xyzw"]))
+        validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+        c=dict(self.catalogue,manual_controls=True,poses=poses)
+        route=select_sampled_groups(c)["groups"][0]
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        records=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        out=finish_sparse_groups(records,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.)
+        for p in poses:
+            matching=[r for r in out if np.allclose(r["nozzle_point_product"],p["nozzle_mm"])]
+            self.assertTrue(matching)
+            self.assertTrue(any(abs(np.dot(r["quaternion_product_xyzw"],p["quat_xyzw"]))>1-1e-9 for r in matching))
+        # The manual angle override does not permit a real clearance violation.
+        rows[-1]["nozzle_point_product"][2]=49.
+        with self.assertRaisesRegex(ValueError,"clearance"):
+            self.controls(rows)
+
     def test_edited_side_rechecks_and_recalculates_window(self):
         from core.atx_route_draft import recheck_edited_side,group_speed_bounds
         from core.confirmed_world_x import FIELD

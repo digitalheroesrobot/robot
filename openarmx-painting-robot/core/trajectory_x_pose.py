@@ -141,12 +141,15 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
     patches=set(np.asarray(labels)[eligible].tolist()) if normalize else {p["surface_id"] for p in poses}
     search=ConnectionSearch(vertices,faces,labels,allowed,patches,
         profile,spacing,tilt,stop)
-    # The mouse tool offsets along the surface normal, then applies spray
-    # yaw/pitch independently. The ray distance is consequently longer than
-    # the normal standoff on tilted controls. Preserve the nominal physical
-    # clearance and approved tilt instead of imposing the automatic guide's
-    # normal-incidence ray cap.
+    # Preserve the existing manual interpolation distance allowance, using
+    # the configured cosine before disabling the incidence-angle gate.
     search.maximum=max(search.maximum,search.minimum/max(search.cos,1e-6)+MANUAL_RAY_DISTANCE_ALLOWANCE_MM)
+    # The operator supplies the nozzle orientation in manual mode. Do not
+    # constrain it to the automatic CAD-normal tilt cone, during capture,
+    # saved-catalogue replay, or manual path connection. Actual ray hits,
+    # minimum clearance and complete-mesh sprayer collision remain mandatory.
+    # This is not a coating-quality or robot-motion certification.
+    search.cos=-1.0
     for p in poses:
         stop()
         # Raw manual picks are metadata, not a second geometric constraint.
@@ -220,7 +223,6 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
                 reason=f"insufficient physical clearance (ray gap {gap:.3f} mm; minimum {search.minimum:.3f} mm)"
             elif gap>search.maximum+1e-6:
                 reason=f"ray gap {gap:.3f} mm exceeds approved standoff {search.maximum:.3f} mm"
-            elif -axis@search.normal[face]<search.cos-1e-9:reason="spray axis exceeds the configured tilt limit"
             elif search.surface.collides(nozzle,axis):reason="sprayer body intersects CAD"
             elif search.clearance.too_close(nozzle,search.labels[face],search.minimum):reason="adjacent CAD clearance is insufficient"
             else:reason=f"recorded target differs from the checked CAD hit by {error:.3f} mm"
