@@ -124,6 +124,16 @@ and reusable transfer optimization matrices reduce Python overhead. The log
 reports elapsed time by scene placement, validity, postcheck and numerical
 work; the fixed painting clock is not the wall-clock analysis duration.
 
+AT5 has its own adaptive wall-clock budget rather than AT4's 1800-second
+overall ceiling. It reserves time from the actual dense collision grid,
+updates its estimate after each completed placement/validity/postcheck,
+and keeps headroom for numerical searches and final verification. The
+overall ceiling is four hours. A stalled ROS operation is never granted
+extra time by a progress update; original per-service timeouts and the
+minimum remaining time for scene mutation remain unchanged. Cancellation,
+budget exhaustion or a validation failure still restores the original
+scene without a partial export. `[AT5 BUDGET]` reports the active reservation.
+
 The live log switches to PASSED or FAILED when the worker returns, and the
 stop button becomes Close log. After a pass, the foreground save dialog
 writes the matched CSV and joint JSON; cancelling it leaves the completed

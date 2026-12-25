@@ -1,10 +1,19 @@
 """AT5-only scene verification acceleration; never cache collision results."""
 import numpy as np
 from AT3_Scene import rigid, pose_matrix, product_object, compare_meshes
+from AT4_Scene import BudgetExceeded
 
 
 def at5_scene_class(base):
     class FastAT5Scene(base):
+        def call(self,client,request):
+            try:
+                return super().call(client,request)
+            except BudgetExceeded as exc:
+                # Inherited scene mutation guard still requires its entire
+                # service timeout before dispatch; only the stage name changes.
+                raise BudgetExceeded(str(exc).replace("AT4 ","AT5 ",1)) from exc
+
         def check_product(self,obj,matrix):
             # Same geometry/frame/primitive checks as AT3_Scene.check_product.
             if (obj is None or obj.header.frame_id not in self.identity_frames

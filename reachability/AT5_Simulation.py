@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 
 from AT3_Scene import FRAME, rigid
-from AT4_Scene import MovingScene, AnalysisBudget, scoped_at4_scene_class
+from AT4_Scene import MovingScene, scoped_at4_scene_class
+from AT5_Budget import AT5Budget
 from AT5_Scene import at5_scene_class
 from AT4_Simulation import limit_snapshot, verify_live_limits, SIMULATION_ACCELERATION_LIMIT_RAD_S2
 from Axial_IK import AxialIK
@@ -45,8 +46,10 @@ def run(directory):
         from Robot3_Analysis import BASE as frame
         from Robot3_ATX_Scene import Robot3Scene
         scene_type=scoped_at4_scene_class(Robot3Scene)
-    budget=AnalysisBudget(270.)
     def log(message):print(message,flush=True)
+    budget=AT5Budget(sum(len(g["time_s"]) for g in request["groups"]),log=log)
+    log(f"[AT5 BUDGET] Initial {budget.remaining():.1f}s; adaptive per-grid/sample reservations; "
+        f"overall ceiling {budget.HARD_LIMIT_S/3600:g}h; normal ROS service timeouts unchanged.")
     def stop():
         if (directory/"stop").exists():raise RuntimeError("AT5 cancelled; no export")
         budget.check()
@@ -88,6 +91,7 @@ def run(directory):
         timings=dict(place=0.,validity=0.,verify=0.,samples=0,proposals=0.,proposal_count=0)
         def collision(x,q):
             begin=time.monotonic()
+            sample_started=begin
             place(x)
             timings["place"]+=time.monotonic()-begin
             query=GetStateValidity.Request()
@@ -99,6 +103,7 @@ def run(directory):
             session.verify()
             timings["verify"]+=time.monotonic()-begin
             timings["samples"]+=1
+            budget.record_collision_sample(time.monotonic()-sample_started)
             return bool(valid)
         def propose(q0,q1,x):
             begin=time.monotonic()
