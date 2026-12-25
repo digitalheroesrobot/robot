@@ -127,7 +127,7 @@ def main():
 
     trajectory_runner = CsvJsonTrajectoryManager(window)
     painting_orchestrator = PaintingOrchestrator(window)
-    startup_recovery_ok = painting_orchestrator.recover_stale_state()
+    painting_orchestrator.cleanup_previous_run()
     window.set_operation_safety_check(
         lambda: painting_orchestrator.can_switch_mode
     )
@@ -295,6 +295,5 @@ def main():
     environment.shutdown_progress.connect(window.update_shutdown_progress)
     environment.shutdown_complete.connect(window.finish_shutdown)
     window.showMaximized()
-    if startup_recovery_ok:
-        QTimer.singleShot(0, lambda: environment.activate("REAL"))
+    QTimer.singleShot(0, lambda: environment.activate("REAL"))
     return app.exec()
