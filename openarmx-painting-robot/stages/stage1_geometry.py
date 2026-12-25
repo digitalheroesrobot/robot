@@ -138,6 +138,7 @@ def execute_stage1(
     stl_path: str | Path,
     result_manager: ResultManager,
     source_unit: str | None = None,
+    world_vertical=(0., 0., 1.),
 ) -> dict:
     """
     Execute Stage 1 geometry analysis.
@@ -233,6 +234,11 @@ def execute_stage1(
         mesh,
         coordinate_unit=detected_unit,
     )
+    from core.geometry_analyzer import SUPPORTED_UNITS_TO_MM
+    from core.painting_geometry import classify_painting_geometry
+    report["painting_geometry"] = classify_painting_geometry(
+        np.asarray(mesh.vertices,float)*SUPPORTED_UNITS_TO_MM[detected_unit],
+        mesh.faces, patch_labels, report["surface_segmentation"]["patches"], world_vertical)
 
     # --------------------------------------------------------
     # 5. Source information

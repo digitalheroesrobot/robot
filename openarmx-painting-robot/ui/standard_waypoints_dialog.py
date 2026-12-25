@@ -149,7 +149,7 @@ class _SurfaceItem(QListWidgetItem):
 
 
 class StandardWaypointDialog(QDialog):
-    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False):
+    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None):
         super().__init__(parent)
         self.setWindowTitle("Generate standard waypoints — select surfaces")
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
@@ -157,7 +157,8 @@ class StandardWaypointDialog(QDialog):
         self._group_edit_patch=None
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
-        self.method_overrides={}
+        self.method_overrides={int(p):method for p,method in (recommended_methods or {}).items()
+                               if method in METHOD_LABELS and (allow_side_surface or method!="side_surface")}
         self.visible_patches=None
         self._visibility_key=None
         self._picked_visibility=None
@@ -186,7 +187,7 @@ class StandardWaypointDialog(QDialog):
         self.list.currentItemChanged.connect(self.on_list_highlight)
         self.show_all.toggled.connect(self.refresh)
         self.default_method=layout.default_method
-        self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Internal circular/helical: verified inward cylindrical surfaces with sampled gun insertion checks; Automatic: chooses internal circular for recognized bores, circular for round exterior faces, otherwise contour.")
+        self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Internal circular/helical: verified inward cylindrical surfaces with sampled gun insertion checks; Automatic: chooses internal circular for recognized bores, circular for round exterior faces, otherwise contour. Geometry Analysis suggestions appear as editable per-surface overrides; the default applies to surfaces without an override.")
         self.patch_method=layout.patch_method
         self.highlighted_label=layout.highlighted_label
         self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")

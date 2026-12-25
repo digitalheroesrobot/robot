@@ -4876,7 +4876,7 @@ class ProductViewer(QWidget):
 
         self._render_product(reset_camera=True)
 
-    def show_surface_patches(self, mesh, labels):
+    def show_surface_patches(self, mesh, labels, *, painting_catalogue=None):
         labels = np.asarray(labels)
 
         if labels.ndim != 1:
@@ -4899,6 +4899,11 @@ class ProductViewer(QWidget):
         self.current_mesh = self._prepare_product_mesh(mesh)
 
         self.patch_labels = labels.astype(np.int32, copy=True)
+        self._painting_catalogue = painting_catalogue
+        self._painting_patch_rgb = None
+        if painting_catalogue is not None:
+            from core.painting_geometry import face_type_colors
+            self._painting_patch_rgb = face_type_colors(self.patch_labels, painting_catalogue)
         
         self.face_status_labels = None
         self.trajectory_data = None
@@ -14879,9 +14884,16 @@ class ProductViewer(QWidget):
         ):
             polydata = self._to_polydata(self.current_mesh)
 
-            polydata.cell_data["Surface Patch"] = (
-                self.patch_labels.astype(float)
-            )
+            type_rgb=getattr(self,"_painting_patch_rgb",None)
+            if type_rgb is not None and len(type_rgb)==len(self.patch_labels):
+                polydata.cell_data["Painting Method RGB"]=type_rgb
+                patch_style=dict(scalars="Painting Method RGB",rgb=True,preference="cell",show_scalar_bar=False)
+            else:
+                type_rgb=None
+                polydata.cell_data["Surface Patch"]=self.patch_labels.astype(float)
+                patch_style=dict(scalars="Surface Patch",cmap=PATCH_COLORS,categories=True,show_scalar_bar=True,
+                                 scalar_bar_args={"title":"Surface Patches","color":"#D8E5ED",
+                                                  "title_font_size":11,"label_font_size":9})
 
             # Keep every original triangle in this actor so direct picking
             # still maps its cell ID to the original patch_labels array.
@@ -14895,9 +14907,7 @@ class ProductViewer(QWidget):
 
             self._pose_actor = self.plotter.add_mesh(
                 polydata,
-                scalars="Surface Patch",
-                cmap=PATCH_COLORS,
-                categories=True,
+                **patch_style,
                 opacity=background_opacity,
                 show_edges=False,
                 smooth_shading=True,
@@ -14905,14 +14915,13 @@ class ProductViewer(QWidget):
                 diffuse=0.72,
                 specular=0.32,
                 specular_power=32,
-                show_scalar_bar=True,
-                scalar_bar_args={
-                    "title": "Surface Patches",
-                    "color": "#D8E5ED",
-                    "title_font_size": 11,
-                    "label_font_size": 9,
-                },
             )
+            if type_rgb is not None:
+                from core.painting_geometry import TYPES
+                counts=self._painting_catalogue["counts"]
+                self.plotter.add_legend([(f"{label} ({counts.get(kind,0)})",color)
+                                         for kind,(label,color) in TYPES.items()],
+                                        loc="upper right",bcolor="#101C28",size=(.27,.26))
 
             # Reapply the exact STEP CAD actor pose captured before
             # clearing the renderer. This keeps the displayed patch map
@@ -14947,14 +14956,12 @@ class ProductViewer(QWidget):
                 if selected_polydata.n_cells > 0:
                     # Read the exact color assigned to this Patch ID by
                     # the same Turbo lookup table used for the product.
-                    patch_rgb = [0.0, 0.0, 0.0]
-                    lookup_table = (
-                        self._pose_actor.GetMapper().GetLookupTable()
-                    )
-                    lookup_table.GetColor(
-                        float(self.selected_patch_id),
-                        patch_rgb,
-                    )
+                    if type_rgb is not None:
+                        patch_rgb=type_rgb[np.flatnonzero(selected_mask)[0]].astype(float)/255.
+                    else:
+                        patch_rgb = [0.0, 0.0, 0.0]
+                        lookup_table = self._pose_actor.GetMapper().GetLookupTable()
+                        lookup_table.GetColor(float(self.selected_patch_id),patch_rgb)
                     patch_color = "#{:02X}{:02X}{:02X}".format(
                         *[
                             int(round(max(0.0, min(1.0, channel)) * 255))

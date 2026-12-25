@@ -2465,7 +2465,12 @@ class MainWindow(QMainWindow):
 
         self.patch_inspection_panel.show()
 
-        for patch_id in sorted(self.patch_inspection):
+        from core.painting_geometry import TYPES
+        catalogue=(self.current_stage1_result or {}).get("report",{}).get("painting_geometry",{})
+        by_id={int(p["patch_id"]):p for p in catalogue.get("patches",[])}
+        ranks={kind:i for i,kind in enumerate(TYPES)}
+        for patch_id in sorted(self.patch_inspection,
+                               key=lambda pid:(ranks.get(by_id.get(pid,{}).get("type"),len(ranks)),pid)):
 
             state = self.patch_inspection[patch_id]
 
@@ -2482,6 +2487,15 @@ class MainWindow(QMainWindow):
             select_button.setToolTip(
                 f"Select Patch {patch_id} in the 3D viewer"
             )
+            suggested=by_id.get(patch_id)
+            if suggested:
+                label,color=TYPES.get(suggested["type"],TYPES["review"])
+                select_button.setToolTip(f"{label} — {suggested['reason']} | Patch {patch_id}")
+                # Color-coded category marker independent of inspection state.
+                marker=QLabel("●")
+                marker.setStyleSheet(f"color: {color};")
+                marker.setToolTip(label)
+                row_layout.addWidget(marker)
 
             select_button.clicked.connect(
                 lambda checked=False, pid=patch_id:
@@ -4638,6 +4652,12 @@ class MainWindow(QMainWindow):
             else None
         )
 
+        try:
+            world_vertical = self._product_world_transform_m()[:3,:3].T @ np.array([0.,0.,1.])
+        except (ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Invalid Product Pose", str(exc))
+            return
+
         self._start_operation_ui("GEOMETRY INSPECTION")
 
         self._worker = OperationWorker(
@@ -4646,6 +4666,7 @@ class MainWindow(QMainWindow):
             stl_path=self.current_stl_path,
             result_manager=self.result_manager,
             source_unit=manual_override,
+            world_vertical=world_vertical,
         )
 
         self._worker.succeeded.connect(
@@ -4669,6 +4690,7 @@ class MainWindow(QMainWindow):
             self.viewer.show_surface_patches(
                 self.current_mesh,
                 labels,
+                painting_catalogue=report.get("painting_geometry"),
             )
 
             self._update_viewer_display_unit()
@@ -4818,6 +4840,7 @@ class MainWindow(QMainWindow):
             self.viewer.show_surface_patches(
                 self.current_mesh,
                 self.current_stage1_result["patch_labels"],
+                painting_catalogue=self.current_stage1_result.get("report",{}).get("painting_geometry"),
             )
 
             self._update_viewer_display_unit()
@@ -6536,8 +6559,12 @@ class MainWindow(QMainWindow):
                 up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
                 parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
             if manual_records is None:
+                from core.painting_geometry import recommended_methods
+                recommendations=recommended_methods(self.current_stage1_result.get("report",{}).get("painting_geometry",{}),
+                                                     product[:3,:3].T@np.array([0.,0.,1.]))
                 dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
-                    world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True)
+                    world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True,
+                    recommended_methods=recommendations)
                 dialog.setWindowTitle("Analyse Trajectory X — select surfaces and groups")
                 if dialog.exec()!=QDialog.Accepted:
                     return
@@ -8644,6 +8671,18 @@ class MainWindow(QMainWindow):
     # ========================================================
 
     def _show_analysis_summary(self, report):
+        catalogue=report.get("painting_geometry")
+        if catalogue is not None:
+            from core.painting_geometry import TYPES
+            self.summary_chart.hide()
+            counts=catalogue["counts"]
+            self.analysis_summary.setStyleSheet("QLabel { color: #D8E5ED; font-size: 9pt; }")
+            self.analysis_summary.setText(
+                f"<b style='color:#00E5FF'>{len(catalogue['patches']):,} SURFACE PATCHES</b><br>"+
+                "<br>".join(f"<span style='color:{color}'>● {label.upper()}: {counts.get(kind,0):,}</span>"
+                            for kind,(label,color) in TYPES.items())+
+                "<br><br>Geometry suggestions only. Confirm paintable surfaces and validate with ATX.")
+            return
         segmentation = report.get("surface_segmentation", {})
         patches = segmentation.get("patches", [])
 
