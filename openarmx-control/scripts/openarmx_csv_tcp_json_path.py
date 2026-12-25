@@ -606,11 +606,11 @@ class OpenArmXCSVTcpJsonPath(Node):
             f'{len(request.joint_positions)} joint values).'
         )
 
-        completed = rclpy.spin_until_future_complete(
+        rclpy.spin_until_future_complete(
             self, future, timeout_sec=30.0
         )
         elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
-        if not completed or not future.done():
+        if not future.done():
             self.fk_client.remove_pending_request(future)
             raise RuntimeError(
                 f'{label}: KDL FK service did not respond within 30.0s '
