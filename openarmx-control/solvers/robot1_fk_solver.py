@@ -12,15 +12,14 @@ import xacro
 from ament_index_python.packages import get_package_share_directory
 from kdl_parser_py.urdf import treeFromUrdfModel
 from rclpy.node import Node
-from std_msgs.msg import String
+from openarmx_fk_interfaces.srv import ComputeFkBatch
 from urdf_parser_py.urdf import URDF
 
 
 BASE_FRAME = "openarmx_body_link0"
 TCP_LINK = "openarmx_left_hand_tcp"
 JOINT_NAMES = [f"openarmx_left_joint{index}" for index in range(1, 8)]
-REQUEST_TOPIC = "/openarmx_fk_solver/robot1/request"
-RESPONSE_TOPIC = "/openarmx_fk_solver/robot1/response"
+SERVICE_NAME = "/openarmx_fk_solver/robot1/compute_batch"
 
 
 def build_robot_description():
@@ -71,10 +70,9 @@ class Robot1KdlFkSolver(Node):
             )
 
         self.fk_solver = PyKDL.ChainFkSolverPos_recursive(self.chain)
-        self.request_sub = self.create_subscription(
-            String, REQUEST_TOPIC, self._on_request, 10
+        self.fk_service = self.create_service(
+            ComputeFkBatch, SERVICE_NAME, self._on_compute_fk_batch
         )
-        self.response_pub = self.create_publisher(String, RESPONSE_TOPIC, 10)
         self.get_logger().info(
             "READY: Robot 1 KDL chain loaded from the MoveIt Xacro model; "
             f"{self.chain.getNrOfJoints()} joints, TCP={TCP_LINK}."
@@ -102,75 +100,59 @@ class Robot1KdlFkSolver(Node):
             float(qx), float(qy), float(qz), float(qw),
         ]
 
-    def _on_request(self, message):
+    def _on_compute_fk_batch(self, request, response):
         request_started_at = time.monotonic()
-        request_id = "unknown"
-        stage = "request parsing"
+        request_id = request.request_id or "unknown"
+        attempt = int(request.attempt)
+        stage = "request validation"
         try:
-            request = json.loads(message.data)
-            request_id = str(request["request_id"])
-            rows = request["joint_positions"]
-            if not isinstance(rows, list) or not rows:
-                raise ValueError("joint_positions must be a non-empty list.")
-
-            payload_bytes = len(message.data.encode("utf-8"))
+            flat_positions = list(request.joint_positions)
+            if not flat_positions or len(flat_positions) % len(JOINT_NAMES) != 0:
+                raise ValueError(
+                    "joint_positions must contain a non-empty multiple of seven values."
+                )
+            rows = [
+                flat_positions[index:index + len(JOINT_NAMES)]
+                for index in range(0, len(flat_positions), len(JOINT_NAMES))
+            ]
             self.get_logger().info(
-                f"REQUEST_RECEIVED: request_id={request_id} "
-                f"waypoints={len(rows)} payload_bytes={payload_bytes}."
+                f"SERVICE_REQUEST_RECEIVED: request_id={request_id} "
+                f"attempt={attempt} waypoints={len(rows)} "
+                f"joint_values={len(flat_positions)}."
             )
 
             stage = "FK calculation"
             fk_started_at = time.monotonic()
-            self.get_logger().info(
-                f"FK_STARTED: request_id={request_id} waypoints={len(rows)}."
-            )
             poses = [self._calculate_pose(row) for row in rows]
             fk_elapsed_ms = (time.monotonic() - fk_started_at) * 1000.0
+            response.request_id = request_id
+            response.count = len(poses)
+            response.poses = [value for pose in poses for value in pose]
+            response.error = ""
             self.get_logger().info(
-                f"FK_COMPLETED: request_id={request_id} poses={len(poses)} "
-                f"elapsed_ms={fk_elapsed_ms:.2f} "
+                f"FK_COMPLETED: request_id={request_id} attempt={attempt} "
+                f"poses={len(poses)} elapsed_ms={fk_elapsed_ms:.2f} "
                 f"ms_per_waypoint={fk_elapsed_ms / len(poses):.3f}."
             )
-            response = {
-                "request_id": request_id,
-                "poses": poses,
-                "count": len(poses),
-            }
         except Exception as error:
             elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
+            response.request_id = request_id
+            response.count = 0
+            response.poses = []
+            response.error = str(error)
             self.get_logger().error(
-                f"REQUEST_FAILED: request_id={request_id} stage={stage} "
-                f"elapsed_ms={elapsed_ms:.2f} error={error}\n"
-                f"{traceback.format_exc()}"
+                f"SERVICE_REQUEST_FAILED: request_id={request_id} "
+                f"attempt={attempt} stage={stage} elapsed_ms={elapsed_ms:.2f} "
+                f"error={error}\n{traceback.format_exc()}"
             )
-            response = {
-                "request_id": str(
-                    locals().get("request", {}).get("request_id", "")
-                ),
-                "error": str(error),
-                "traceback": traceback.format_exc(),
-            }
 
-        output = String()
-        output.data = json.dumps(response, separators=(",", ":"))
-        response_bytes = len(output.data.encode("utf-8"))
-        try:
-            self.response_pub.publish(output)
-            total_elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
-            self.get_logger().info(
-                f"RESPONSE_PUBLISHED: request_id={request_id} "
-                f"poses={response.get('count', 0)} "
-                f"response_bytes={response_bytes} "
-                f"total_elapsed_ms={total_elapsed_ms:.2f}."
-            )
-        except Exception as error:
-            self.get_logger().error(
-                f"RESPONSE_PUBLISH_FAILED: request_id={request_id} "
-                f"response_bytes={response_bytes} error={error}\n"
-                f"{traceback.format_exc()}"
-            )
-            raise
-
+        total_elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
+        self.get_logger().info(
+            f"SERVICE_RESPONSE_READY: request_id={request_id} attempt={attempt} "
+            f"poses={response.count} response_values={len(response.poses)} "
+            f"total_elapsed_ms={total_elapsed_ms:.2f}."
+        )
+        return response
 
 def main():
     rclpy.init()
