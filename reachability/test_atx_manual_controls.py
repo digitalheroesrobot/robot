@@ -91,7 +91,7 @@ class ManualTests(unittest.TestCase):
         from core.trajectory_x_pose import validate_manual_controls
         validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
         # The old normal-offset mouse position must not excuse insufficient
-        # physical clearance or a modified off-mesh target.
+        # physical clearance.
         rows[0]["nozzle_point_product"]=[10.,20.,49.]
         with self.assertRaisesRegex(ValueError,"clearance"):
             self.controls(rows)
@@ -117,10 +117,41 @@ class ManualTests(unittest.TestCase):
         rows[1]["nozzle_point_product"]=[30.,20.,45.]
         with self.assertRaisesRegex(ValueError,"clearance"):
             recheck_edited_side(rows,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,350.)
-    def test_reject_nonpaintable_or_modified_control(self):
-        for changes in (dict(face_index=-1),dict(surface_point_product=[999.,0.,0.])):
-            rows=copy.deepcopy(self.rows);rows[0].update(changes)
-            with self.assertRaises(ValueError):self.controls(rows)
+    def test_raw_pick_mismatch_has_no_distance_limit(self):
+        from core.trajectory_x_pose import validate_manual_controls
+        for offset in ([2.978,0.,0.],[0.,0.,2.978],[999.,0.,0.]):
+            with self.subTest(offset=offset):
+                rows=copy.deepcopy(self.rows)
+                original=self.catalogue["poses"][1]
+                rows[1]["surface_point_product"]=(np.array(original["surface_mm"])+offset).tolist()
+                before=copy.deepcopy(rows)
+                poses=self.controls(rows)
+                self.assertEqual(rows,before)
+                actual=poses[1]
+                self.assertEqual(actual["manual_pick_mm"],rows[1]["surface_point_product"])
+                np.testing.assert_allclose(actual["surface_mm"],original["surface_mm"],atol=1e-6)
+                self.assertEqual(actual["nozzle_mm"],original["nozzle_mm"])
+                self.assertEqual(actual["quat_xyzw"],original["quat_xyzw"])
+                validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+                poses[1]["surface_mm"]=rows[1]["surface_point_product"]
+                with self.assertRaisesRegex(ValueError,"recorded target differs"):
+                    validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+
+    def test_raw_pick_does_not_bypass_selected_patch_or_clearance(self):
+        rows=copy.deepcopy(self.rows)
+        rows[0]["face_index"]=-1
+        with self.assertRaisesRegex(ValueError,"paintable CAD"):
+            self.controls(rows)
+        rows=copy.deepcopy(self.rows)
+        rows[0]["nozzle_point_product"]=rows[-1]["nozzle_point_product"]
+        with self.assertRaisesRegex(ValueError,"outside the selected paintable patch"):
+            self.controls(rows)
+        rows=copy.deepcopy(self.rows)
+        rows[0]["nozzle_point_product"]=[10.,20.,49.]
+        rows[0]["surface_point_product"]=[999.,0.,0.]
+        with self.assertRaisesRegex(ValueError,"clearance"):
+            self.controls(rows)
+
     def hole_rows(self):
         return [dict(group_id=1,face_index=-1,_hole_route=True,
             nozzle_point_product=[float(i)*4,0.,0.],surface_point_product=[float(i)*4,0.,0.],
