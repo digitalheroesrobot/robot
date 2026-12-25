@@ -105,9 +105,42 @@ def warp_clock(times, fraction):
     return result
 
 
+def _side_spatial_targets(grid, anchors, xyz, rotations, hits, distances, points, velocity, offset):
+    """Match AT4's edge-local spatial progress, with immutable timed witnesses.
+
+    Return target geometry and derivatives with respect to the actual TCP.
+    Only the moving-side axial recovery uses this proposal objective.
+    """
+    edge_index=np.clip(np.searchsorted(anchors,grid,side="right")-1,0,len(anchors)-2)
+    a,b=edge_index,edge_index+1
+    edge=xyz[b]-xyz[a]
+    norm=np.einsum("ni,ni->n",edge,edge)
+    relative=points-offset-grid[:,None]*velocity
+    raw=np.einsum("ni,ni->n",relative-xyz[a],edge)/norm
+    phase=np.clip(raw,0.,1.)
+    phase_jac=edge/norm[:,None]
+    phase_jac[(raw<=0.)|(raw>=1.)]=0.
+    # Every original source has its own exact time and target; do not let
+    # nearest-edge projection hide a displaced source witness.
+    indices=np.searchsorted(grid,anchors)
+    phase[indices[:-1]]=0.
+    phase[indices[-1]]=1.
+    phase_jac[indices]=0.
+    base=rotations[a]
+    delta=(base.inv()*rotations[b]).as_rotvec()
+    axis=(base*Rotation.from_rotvec(phase[:,None]*delta)).as_matrix()[:,:,2]
+    axis_derivative=np.cross(base.apply(delta),axis)
+    hit_edge=hits[b]-hits[a]
+    distance_edge=distances[b]-distances[a]
+    p=xyz[a]+phase[:,None]*edge+offset+grid[:,None]*velocity
+    aim=hits[a]+phase[:,None]*hit_edge+offset+grid[:,None]*velocity
+    distance=distances[a]+phase*distance_edge
+    return p,axis,aim,distance,phase_jac,edge,axis_derivative,hit_edge,distance_edge
+
+
 def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
                                   offset, speed, stop, log, deadline, *,
-                                  source_times=None, surface=None, axial=False, adaptive_speed_cap=None):
+                                  source_times=None, surface=None, axial=False, adaptive_speed_cap=None, spatial_side=False, warm_start=None):
     """Optimize all joints against paint pose, original aim and relative speed.
 
     The source clock is immutable. Evaluate every source knot, intermediate
@@ -125,9 +158,19 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
     anchors = ts if source_times is None else np.asarray(source_times, float)
     if len(anchors)<2 or anchors[0]!=0 or abs(anchors[-1]-duration)>1e-10:
         return
+    if spatial_side and (not axial or adaptive_speed_cap is None or surface is None
+            or len(anchors)!=len(ts) or not np.array_equal(anchors,ts)):
+        raise ValueError("Spatial side recovery requires original timed axial surface witnesses")
     # Neither the optimizer's grid nor its knots replace original witnesses.
     grid = np.unique(np.r_[ts, anchors, np.linspace(0.,duration,
                          min(1200,max(40,math.ceil(duration/.008)+1)))])
+    if spatial_side:
+        grid=np.unique(np.r_[grid,anchors[:-1]+.25*np.diff(anchors),
+            anchors[:-1]+.5*np.diff(anchors),anchors[:-1]+.75*np.diff(anchors)])
+    if spatial_side and warm_start is not None:
+        if warm_start.x[0]!=0. or warm_start.x[-1]!=duration:
+            raise ValueError("Moving side warm start must retain the conveyor window")
+        grid=np.unique(np.r_[grid,warm_start.x])
     if len(grid)>3000:
         return
     xyz = np.asarray([p for p,_ in targets], float)
@@ -144,6 +187,13 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
         aim = np.column_stack([np.interp(grid,anchors,hits[:,j]) for j in range(3)])
         aim += offset+grid[:,None]*velocity
         distance = np.interp(grid,anchors,distance)
+    if spatial_side:
+        relative_xyz=xyz-offset-ts[:,None]*velocity
+        if np.any(np.linalg.norm(np.diff(relative_xyz,axis=0),axis=1)<1e-8):
+            return
+        source_rotations=Rotation.from_matrix(rotations)
+        source_distances=np.asarray(surface[1],float)
+        source_hits=np.asarray(surface[0],float)
     backend = get_backend()
     prior = None
     counts = list(dict.fromkeys(min(150,max(5,math.ceil(duration/s)+3))
@@ -154,6 +204,12 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
     pos_scale[[0,-1]]=.000002
     rot_scale=np.full((len(grid),1),.003)
     rot_scale[[0,-1]]=.00005
+    if spatial_side:
+        source_grid=np.searchsorted(grid,anchors)
+        pos_scale[source_grid]=.00002
+        rot_scale[source_grid]=.0002
+        pos_scale[[0,-1]]=.000002
+        rot_scale[[0,-1]]=.00005
     if adaptive_speed_cap is not None and len(ts)<=512:
         # Begin with the existing nonuniform source clock: a cubic basis with
         # the original knots can represent the dynamically feasible seed
@@ -163,6 +219,13 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
         break_sets=[ts,np.sort(np.r_[ts,midpoint[np.diff(ts)>.025]]),
                     np.linspace(0.,duration,counts[-1]-2)]
         seed_grid=CubicSpline(ts,seed,axis=0)(grid)
+        if spatial_side and warm_start is not None:
+            # Reuse already repaired guide geometry instead of restarting
+            # from the coarse AT2 witnesses and losing intermediate work.
+            seed_grid=warm_start(grid)
+            warm_breaks=np.unique(np.r_[ts,warm_start.x])
+            if len(warm_breaks)<=512:
+                break_sets.insert(0,warm_breaks)
     else:
         break_sets=[np.linspace(0.,duration,count-2) for count in counts]
     for stage,breaks in enumerate(break_sets):
@@ -191,17 +254,27 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
             p,r,jp,jr=optimizer_fk_batch(model,q,backend,stop,full_orientation=True)
             vp=np.einsum("nij,nj->ni",jp,qd)-velocity
             norm=np.linalg.norm(vp,axis=1)
-            orientation=(r[:,:,2]-target_r[:,:,2]) if axial else (r-target_r).reshape(-1,9)
+            desired_p,desired_axis=target_p,target_r[:,:,2]
+            desired_aim,desired_distance=(aim,distance) if surface is not None else (None,None)
+            position_jac=jp
             orientation_jac=jr[:,[2,5,8],:] if axial else jr
+            if spatial_side:
+                (desired_p,desired_axis,desired_aim,desired_distance,phase_jac,
+                 edge,axis_derivative,hit_edge,distance_edge)=_side_spatial_targets(
+                    grid,anchors,relative_xyz,source_rotations,source_hits,source_distances,p,velocity,offset)
+                phase_q=np.einsum("ni,nij->nj",phase_jac,jp)
+                position_jac=jp-edge[:,:,None]*phase_q[:,None,:]
+                orientation_jac=orientation_jac-axis_derivative[:,:,None]*phase_q[:,None,:]
+            orientation=(r[:,:,2]-desired_axis) if axial else (r-target_r).reshape(-1,9)
             speed_scale=.04*speed if adaptive_speed_cap is None else .04*adaptive_speed_cap
             speed_residual=(norm-speed)/speed_scale if adaptive_speed_cap is None else np.maximum(norm-adaptive_speed_cap*.98,0.)/speed_scale
             speed_active=np.ones_like(norm) if adaptive_speed_cap is None else (norm>adaptive_speed_cap*.98).astype(float)
-            residues=[((p-target_p)/pos_scale).ravel(),
+            residues=[((p-desired_p)/pos_scale).ravel(),
                       (orientation/rot_scale).ravel(),
                       speed_residual]
             jacobians=[]
             if with_jac:
-                jacobians.extend([_block_jacobian(B,jp/pos_scale[:,:,None]),
+                jacobians.extend([_block_jacobian(B,position_jac/pos_scale[:,:,None]),
                     _block_jacobian(B,orientation_jac/rot_scale[:,:,None])])
                 # For translational FK, the directional derivative of J
                 # along qdot equals d(J qdot)/dq (symmetric Hessians).
@@ -214,10 +287,13 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
                 local_v=np.einsum("ni,nij->nj",direction,jp)[:,None,:]/speed_scale*speed_active[:,None,None]
                 jacobians.append(_block_jacobian(B,local_q)+_block_jacobian(D,local_v))
             if surface is not None:
-                residues.append(((p+distance[:,None]*r[:,:,2]-aim)/.00005).ravel())
+                residues.append(((p+desired_distance[:,None]*r[:,:,2]-desired_aim)/.00005).ravel())
                 if with_jac:
                     ja=jr.reshape(-1,3,3,7)[:,:,2,:]
-                    jacobians.append(_block_jacobian(B,(jp+distance[:,None,None]*ja)/.00005))
+                    aim_jac=jp+desired_distance[:,None,None]*ja
+                    if spatial_side:
+                        aim_jac+=(distance_edge[:,None]*r[:,:,2]-hit_edge)[:,:,None]*phase_q[:,None,:]
+                    jacobians.append(_block_jacobian(B,aim_jac/.00005))
             for J in dynamic:
                 residues.append(J@c.ravel())
                 if with_jac: jacobians.append(J)

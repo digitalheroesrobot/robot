@@ -1299,6 +1299,19 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
                 and all(match(i,j) for i,j in enumerate(indices))):
             matched=indices.tolist()
     if window_adaptive and explicit_source_clock and len(matched)==1:
+        if side_adaptive and plan.get("_at4_moving_side"):
+            # Distinguish an absent clock sample from an existing sample
+            # whose pose fails. Both remain hard rejections.
+            for i,(t,j) in enumerate(zip(requested,indices)):
+                if j>=len(actual) or abs(actual[j]-t)>1e-12:
+                    raise PlanRejected(f"Missing exact adaptive side source-time witness {i+1} at {t:.9f}s")
+                if not match(i,j):
+                    pos=float(np.linalg.norm(points[j]-xyz[i]))
+                    ang=float(orientation_error(orientations[i],rotations[j]))
+                    raise PlanRejected(f"Adaptive side source-time witness {i+1} at {t:.9f}s fails pose: "
+                        f"position {pos*1000:.3f}/{position_tol*1000:.3f} mm; "
+                        f"{'spray axis' if axial_roll_free else 'orientation'} "
+                        f"{math.degrees(ang):.3f}/{math.degrees(orientation_tol):.3f} deg")
         raise PlanRejected("Missing exact adaptive side source-time witnesses" if side_adaptive else "Missing exact adaptive exterior source-time witnesses")
     if len(matched)==1:
         for i in range(1,len(xyz)-1):

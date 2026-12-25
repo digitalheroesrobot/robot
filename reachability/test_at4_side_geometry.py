@@ -79,6 +79,78 @@ class GeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(PlanRejected,"spray axis"):
             validate_paint_geometry(bad,model,poses,bad_samples,source_times=source,axial_roll_free=True)
 
+    def test_spatial_recovery_matches_projected_phase_and_exact_witnesses(self):
+        from AT4_Constrained_Recovery import _side_spatial_targets
+        anchors=np.array([0.,1.,2.])
+        grid=np.array([0.,.5,1.,1.5,2.])
+        xyz=np.array([[0.,0.,.2],[0.,.04,.2],[0.,.08,.2]])
+        rotations=Rotation.from_euler("x",np.array([[0.],[10.],[20.]]),degrees=True)
+        distances=np.array([.05,.06,.07])
+        hits=xyz+distances[:,None]*rotations.as_matrix()[:,:,2]
+        v=np.array([.03,0.,0.]);offset=np.array([.1,0.,0.])
+        points=np.array([[0.,0.,.2],[0.,.03,.2],[0.,.043,.2],[0.,.05,.2],[0.,.08,.2]])+offset+grid[:,None]*v
+        result=_side_spatial_targets(grid,anchors,xyz,rotations,hits,distances,points,v,offset)
+        pp,axes,aim,d,phase_jac,edge,axis_d,hit_edge,distance_edge=result
+        np.testing.assert_allclose(pp[[0,2,4]],xyz+offset+anchors[:,None]*v)
+        np.testing.assert_allclose(pp[[1,3]],points[[1,3]])
+        np.testing.assert_allclose(axes[1],Rotation.from_euler("x",7.5,degrees=True).as_matrix()[:,2])
+        np.testing.assert_allclose(aim[1],.25*hits[0]+.75*hits[1]+offset+grid[1]*v)
+        np.testing.assert_allclose(phase_jac[[0,2,4]],0.)
+        # Verify the projected-phase Jacobian against a finite difference.
+        delta=np.array([0.,1e-7,0.])
+        perturbed=points.copy();perturbed[1]+=delta
+        pp2,axes2,aim2,d2,*_=_side_spatial_targets(grid,anchors,xyz,rotations,hits,distances,perturbed,v,offset)
+        for change,derivative in ((pp2-pp,edge),(axes2-axes,axis_d),(aim2-aim,hit_edge)):
+            np.testing.assert_allclose(change[1],derivative[1]*(phase_jac[1]@delta),atol=1e-10)
+        self.assertAlmostEqual(d2[1]-d[1],distance_edge[1]*(phase_jac[1]@delta),places=10)
+
+    def test_spatial_spline_candidate_passes_original_dense_checks(self):
+        from AT4_Constrained_Recovery import constrained_spline_candidates
+        from Painting_Timing import validate_paint_geometry,SIDE_ADAPTIVE_PROFILE
+        from AT4_Planner import RelativeModel,RelativeSpline,sample_times
+        m=LinearModel()
+        t=np.array([0.,.13,.4,.75,1.])
+        v=np.array([.03,0.,0.]);offset=np.array([.1,0.,0.])
+        xyz=np.c_[np.zeros(5),.08*t,np.full(5,.2)]
+        points=xyz+offset+t[:,None]*v
+        q=np.c_[points,np.zeros((5,4))]
+        poses=np.c_[xyz,np.tile([0,0,0,1],(5,1))]
+        hits=xyz+[0,0,.05]
+        limits=(np.full(7,2.),np.full(7,10.),np.full(7,np.inf))
+        warm_times=np.sort(np.r_[t,.25,.55])
+        warm=BPoly.from_power_basis(CubicSpline(warm_times,
+            CubicSpline(t,q,axis=0)(warm_times),axis=0))
+        fit=constrained_spline_candidates(t,list(zip(points,[np.eye(3)]*5)),
+            q,m,limits,v,offset,.08,lambda:None,lambda _:None,time.monotonic()+5.,
+            source_times=t,surface=(hits,np.full(5,.05)),axial=True,
+            adaptive_speed_cap=.35,spatial_side=True,warm_start=warm)
+        spline=next(fit)
+        np.testing.assert_array_equal(spline.x,warm_times)
+        check_bounds(spline,m,limits)
+        plan=dict(spline=spline,times=spline.x,positions=spline(spline.x),duration=1.,
+            paint=True,cruise_speed=.08,side_max_speed=.35,speed_profile=SIDE_ADAPTIVE_PROFILE,
+            _at4_moving_side=True,_at4_source_times=t)
+        samples=[(float(x),np.r_[spline(x),x]) for x in sample_times(plan,.03)]
+        validate_paint_geometry(dict(plan,spline=RelativeSpline(spline)),RelativeModel(m,offset,v),
+            poses,samples,source_times=t,axial_roll_free=True)
+        np.testing.assert_allclose(spline(t),q,atol=1e-8)
+
+    def test_side_witness_error_distinguishes_pose_and_timestamp(self):
+        from Painting_Timing import validate_paint_geometry,PlanRejected,SIDE_ADAPTIVE_PROFILE
+        m=LinearModel()
+        t=np.array([0.,.5,1.])
+        joints=np.zeros((3,7));joints[:,0]=.08*t
+        spline=BPoly.from_power_basis(CubicSpline(t,joints,axis=0))
+        poses=np.c_[joints[:,:3],np.tile([0,0,0,1],(3,1))]
+        plan=dict(spline=spline,times=t,duration=1.,cruise_speed=.08,
+            side_max_speed=.35,speed_profile=SIDE_ADAPTIVE_PROFILE,_at4_moving_side=True)
+        samples=[(float(x),spline(x)) for x in t]
+        with self.assertRaisesRegex(PlanRejected,"source-time witness 2 at"):
+            validate_paint_geometry(plan,m,poses,[samples[0],samples[-1]],source_times=t,axial_roll_free=True)
+        poses[1,1]=.001
+        with self.assertRaisesRegex(PlanRejected,"witness 2 .*fails pose: position 1.000/0.500"):
+            validate_paint_geometry(plan,m,poses,samples,source_times=t,axial_roll_free=True)
+
     def test_original_source_witnesses_and_fixed_window_survive_guides(self):
         m=LinearModel()
         t=np.array([0.,.8,1.6,2.4,3.])

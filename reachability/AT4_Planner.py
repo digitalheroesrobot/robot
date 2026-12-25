@@ -621,6 +621,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         from AT4_Constrained_Recovery import constrained_spline_candidates
         best=[(float("inf"),ts,stationary)]
         geometry_seed=None
+        geometry_warm=None
         deadline=time.monotonic()+120.
         def certify_side(spline,clock):
             try:
@@ -656,16 +657,27 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     axial_roll_free=side_roll_free):
                 plan=certify_side(spline,witnesses)
                 if plan is not None:return plan
+                # Geometry proposals have already repaired intermediate
+                # points; keep that work for the final constrained search.
+                geometry_warm=(witnesses,spline(witnesses),spline)
         # Fit the best time allocations using a speed CAP objective rather
         # than pulling every sample back to the original mean cruise.
-        for _,clock,q in best:
+        fits=[(clock,q,None) for _,clock,q in best]
+        if geometry_warm is not None and side_roll_free:
+            fits=[geometry_warm]+fits[:1]
+        for clock,q,warm in fits:
             stop()
-            fit_targets=[(p+offset+velocity*t,r) for (p,r),t in zip(reference_fk,clock)]
+            # Use the immutable relative source poses, not FK of a moving
+            # seed. This also makes the spatial-phase objective explicit.
+            fit_targets=[(p[:3]+offset+velocity*t,r) for p,r,t in
+                         zip(poses,Rotation.from_quat(poses[:,3:]).as_matrix(),clock)]
             for spline in constrained_spline_candidates(clock,fit_targets,q,model,limits,
                     velocity,offset,ref["cruise_speed"],stop,log,time.monotonic()+45.,
                     source_times=clock,surface=getattr(check,"at4_surface_fit",None),
                     axial=getattr(check,"at4_allow_axial_roll",False),
-                    adaptive_speed_cap=ref["side_max_speed"]):
+                    adaptive_speed_cap=ref["side_max_speed"],
+                    spatial_side=side_roll_free and getattr(check,"at4_surface_fit",None) is not None,
+                    warm_start=warm):
                 plan=certify_side(spline,clock)
                 if plan is not None:return plan
         raise PlanRejected("Moving side adaptive search could not certify every source witness "
