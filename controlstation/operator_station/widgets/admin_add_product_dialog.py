@@ -214,13 +214,24 @@ class AdminAddProductDialog(QDialog):
 
     def _choose_path(self):
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Select Path", str(Path.home()),
-            "Path files (*.csv *.json);;All files (*)"
+            self, "Select Trajectory Package", str(Path.home()),
+            "Trajectory packages (*.traj)"
         )
         if filename:
+            try:
+                from ..services.product_catalog import ProductCatalog
+                metadata = ProductCatalog.validate_traj_package(filename)
+            except Exception as exc:
+                self.path_value = None
+                self.path_edit.clear()
+                self.pose_data = None
+                self._display_pose(None)
+                QMessageBox.warning(self, "INVALID TRAJECTORY", str(exc))
+                return
             self.path_value = filename
             self.path_edit.setText(filename)
-            self._load_pose_from_path(filename)
+            self.pose_data = metadata
+            self._display_pose(metadata)
 
     def _load_pose_from_path(self, filename):
         pose = None
@@ -269,12 +280,16 @@ class AdminAddProductDialog(QDialog):
             self.pose_edit.setPlaceholderText("No reference pose")
             return
         values = []
-        for key in ("x", "y", "z"):
-            if key in pose:
-                try:
-                    values.append(f"{key.upper()}={float(pose[key]):.4f}")
-                except (TypeError, ValueError):
-                    pass
+        if all(key in pose for key in ("roll", "pitch", "yaw")):
+            for key in ("roll", "pitch", "yaw"):
+                values.append(f"{key.upper()}={float(pose[key]):.2f}°")
+        else:
+            for key in ("x", "y", "z"):
+                if key in pose:
+                    try:
+                        values.append(f"{key.upper()}={float(pose[key]):.4f}")
+                    except (TypeError, ValueError):
+                        pass
         quaternion = pose.get("quaternion")
         if isinstance(quaternion, (list, tuple)) and len(quaternion) == 4:
             try:
