@@ -123,6 +123,7 @@ class PaintingOrchestrator(QObject):
             "environment": selected_product.get("environment"),
         }
         self._armed = True
+        self._seen_objects.clear()
         self._objects.clear()
         self._last_object_speed_mm_s = None
         self._emit_metrics(None)
@@ -386,8 +387,11 @@ class PaintingOrchestrator(QObject):
             return
 
         if object_id in self._seen_objects:
+            self._write_log(
+                "DUPLICATE_OBJECT_ENTRY_IGNORED",
+                f"object_id={object_id} already accepted in this production session",
+            )
             return
-        self._seen_objects.add(object_id)
         self._entry_crossing_count += 1
         speed_mm_s = (
             velocity[0] * 1000.0
@@ -406,6 +410,7 @@ class PaintingOrchestrator(QObject):
             )
             return
 
+        self._seen_objects.add(object_id)
         self._sequence += 1
         captured = {
             "object_id": object_id,
