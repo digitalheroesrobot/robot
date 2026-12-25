@@ -586,6 +586,16 @@ class OpenArmXCSVTcpJsonPath(Node):
             request_id = str(response.get('request_id', ''))
             if request_id:
                 self._fk_responses[request_id] = response
+                poses = response.get('poses')
+                pose_count = len(poses) if isinstance(poses, list) else 'invalid'
+                self.get_logger().info(
+                    f'KDL FK response callback received: request_id={request_id}, '
+                    f'poses={pose_count}.'
+                )
+            else:
+                self.get_logger().warning(
+                    'KDL FK response received without a request_id.'
+                )
         except (TypeError, ValueError):
             self.get_logger().error('KDL FK solver returned invalid JSON.')
 
@@ -600,54 +610,63 @@ class OpenArmXCSVTcpJsonPath(Node):
             'joint_positions': joint_positions,
         }, separators=(',', ':'))
 
-        connection_deadline = time.monotonic() + 20.0
-        while rclpy.ok() and self.fk_request_pub.get_subscription_count() < 1:
-            if time.monotonic() >= connection_deadline:
-                raise RuntimeError(
-                    f'{label}: persistent Robot 1 KDL FK solver is not ready. '
-                    'Check /tmp/operator_station_robot1_fk_solver.log.'
-                )
-            rclpy.spin_once(self, timeout_sec=0.05)
-
-        response = None
-        successful_attempt = None
-        total_started_at = time.monotonic()
-        for attempt in range(1, 6):
-            self._fk_responses.pop(request_id, None)
-            attempt_started_at = time.monotonic()
-            self.fk_request_pub.publish(request)
+        request_subscribers = 0
+        response_publishers = 0
+        connected = False
+        for check in range(1, 6):
+            request_subscribers = self.fk_request_pub.get_subscription_count()
+            response_publishers = self.fk_response_sub.get_publisher_count()
             self.get_logger().info(
-                f'{label}: KDL FK request published '
-                f'(attempt {attempt}/5, {len(joint_positions)} waypoints).'
+                f'{label}: checking KDL FK endpoints '
+                f'({check}/5): request_subscribers={request_subscribers}, '
+                f'response_publishers={response_publishers}.'
             )
-            response_deadline = attempt_started_at + 0.200
-            while rclpy.ok() and request_id not in self._fk_responses:
-                remaining = response_deadline - time.monotonic()
-                if remaining <= 0.0:
-                    break
-                rclpy.spin_once(self, timeout_sec=min(0.01, remaining))
-
-            response = self._fk_responses.pop(request_id, None)
-            if response is not None:
-                successful_attempt = attempt
-                elapsed_ms = (time.monotonic() - total_started_at) * 1000.0
-                self.get_logger().info(
-                    f'{label}: KDL FK response received on attempt '
-                    f'{attempt}/5 (total elapsed={elapsed_ms:.1f}ms).'
-                )
+            if request_subscribers >= 1 and response_publishers >= 1:
+                connected = True
                 break
+            if check < 5 and rclpy.ok():
+                rclpy.spin_once(self, timeout_sec=0.200)
 
-            self.get_logger().warning(
-                f'{label}: no KDL FK response within 200ms '
-                f'(attempt {attempt}/5).'
+        if not connected:
+            raise RuntimeError(
+                f'{label}: Robot 1 KDL FK endpoints are not both connected '
+                f'after 5 checks: request_subscribers={request_subscribers}, '
+                f'response_publishers={response_publishers}. '
+                'Check the persistent solver process and its ROS topics.'
             )
 
         self._fk_responses.pop(request_id, None)
+        request_started_at = time.monotonic()
+        self.fk_request_pub.publish(request)
+        self.get_logger().info(
+            f'{label}: KDL FK request published once '
+            f'(request_id={request_id}, {len(joint_positions)} waypoints).'
+        )
+
+        response_deadline = request_started_at + 5.0
+        while rclpy.ok() and request_id not in self._fk_responses:
+            remaining = response_deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            rclpy.spin_once(self, timeout_sec=min(0.05, remaining))
+
+        response = self._fk_responses.pop(request_id, None)
+        elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
         if response is None:
+            request_subscribers = self.fk_request_pub.get_subscription_count()
+            response_publishers = self.fk_response_sub.get_publisher_count()
             raise RuntimeError(
-                f'{label}: KDL FK batch timed out after 5 attempts '
-                f'(200ms each) for {len(joint_positions)} waypoints.'
+                f'{label}: no KDL FK response for request_id={request_id} '
+                f'within 5.0s after one publish '
+                f'({len(joint_positions)} waypoints; '
+                f'request_subscribers={request_subscribers}, '
+                f'response_publishers={response_publishers}).'
             )
+
+        self.get_logger().info(
+            f'{label}: KDL FK response matched request_id={request_id} '
+            f'after {elapsed_ms:.1f}ms.'
+        )
         if response.get('error'):
             raise RuntimeError(
                 f'{label}: KDL FK batch failed: {response["error"]}'
