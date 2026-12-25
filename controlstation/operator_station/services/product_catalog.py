@@ -126,9 +126,13 @@ class ProductCatalog:
         source = Path(stl_source).expanduser().resolve()
         if not source.is_file() or source.suffix.lower() != ".stl":
             raise ValueError("Select a valid STL file.")
+        if not path_value:
+            raise ValueError("A trajectory path package is required.")
+        if not isinstance(pose, dict) or not pose:
+            raise ValueError("A valid reference pose is required.")
         data = self._read()
-        traj_source = Path(path_value).expanduser().resolve() if path_value else None
-        metadata = self.validate_traj_package(traj_source) if traj_source else None
+        traj_source = Path(path_value).expanduser().resolve()
+        metadata = self.validate_traj_package(traj_source)
         if any(str(item.get("name", "")).casefold() == name.casefold()
                for item in data["products"]):
             raise ValueError(f"A product named '{name}' already exists.")
