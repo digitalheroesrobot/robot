@@ -6,7 +6,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
 from core.painting_geometry import (classify_painting_geometry, recommended_methods, face_type_colors, TYPES,
     geometry_patch_neighbors, automatic_painting_groups, effective_painting_catalogue, mixed_painting_groups,
-    surface_picker_colors, surface_click_patch, SURFACE_FOCUS_RGB, SURFACE_EXCLUDED_RGB)
+    surface_picker_rgba, surface_click_patch, SURFACE_BACKGROUND_ALPHA, SURFACE_EXCLUDED_RGB)
 
 
 def cylinder(radius=40.,inward=False,complete=True):
@@ -137,12 +137,17 @@ class TestPaintingGeometry(unittest.TestCase):
         colors=np.array([[0,10,20],[0,10,20],[30,40,50],[60,70,80]],np.uint8)
         labels=np.array([11,11,20,31])
         original=colors.copy()
-        result=surface_picker_colors(colors,labels,11,{20})
-        np.testing.assert_array_equal(result[:2],np.tile(SURFACE_FOCUS_RGB,(2,1)))
-        np.testing.assert_array_equal(result[2],SURFACE_EXCLUDED_RGB)
-        np.testing.assert_array_equal(result[3],colors[3])
+        result=surface_picker_rgba(colors,labels,11,{20})
+        np.testing.assert_array_equal(result[:2,:3],colors[:2])
+        np.testing.assert_array_equal(result[2,:3],SURFACE_EXCLUDED_RGB)
+        np.testing.assert_array_equal(result[3,:3],colors[3])
+        np.testing.assert_array_equal(result[:,3],[255,255,SURFACE_BACKGROUND_ALPHA,SURFACE_BACKGROUND_ALPHA])
         np.testing.assert_array_equal(colors,original)
-        np.testing.assert_array_equal(surface_picker_colors(colors,labels,None)[0],colors[0])
+        restored=surface_picker_rgba(colors,labels,None,{20})
+        np.testing.assert_array_equal(restored[:,3],255)
+        np.testing.assert_array_equal(restored[2,:3],SURFACE_EXCLUDED_RGB)
+        np.testing.assert_array_equal(surface_picker_rgba(colors,labels,20,{20})[2],
+                                      [*SURFACE_EXCLUDED_RGB,255])
 
     def test_cell_mapping_never_uses_overlay_or_out_of_range_indices(self):
         labels=np.array([100,9,-1,9])
@@ -218,6 +223,58 @@ class TestPaintingGeometry(unittest.TestCase):
         state["inspected"]=False
         click(window,20)
         combo.setCurrentIndex.assert_not_called()
+
+
+    def test_list_row_click_does_not_consume_editor_events_and_focuses_viewer(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text())
+        row=next(n for n in ast.walk(tree) if isinstance(n,ast.ClassDef) and n.name=="SurfaceSelectionRow")
+        node=next(n for n in row.body if isinstance(n,ast.FunctionDef) and n.name=="eventFilter")
+        ns=dict(QEvent=SimpleNamespace(MouseButtonPress=1),Qt=SimpleNamespace(LeftButton=1))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
+        widget=SimpleNamespace(surface_id=32,surfaceFocused=Mock())
+        event=SimpleNamespace(type=lambda:1,button=lambda:1)
+        self.assertFalse(ns["eventFilter"](widget,object(),event))
+        widget.surfaceFocused.emit.assert_called_once_with(32)
+        event.button=lambda:2
+        self.assertFalse(ns["eventFilter"](widget,object(),event))
+        self.assertEqual(widget.surfaceFocused.emit.call_count,1)
+        node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_select_patch_in_viewer")
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
+        window=SimpleNamespace(patch_inspection={32:{}},viewer=Mock(),_highlight_patch_row=Mock(),status_bar=Mock())
+        ns["_select_patch_in_viewer"](window,32)
+        window.viewer.select_surface_patch.assert_called_once_with(32)
+        window._highlight_patch_row.assert_called_once_with(32,scroll=False)
+
+    def test_mapper_updates_transparency_in_place(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("viewer_3d.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+        node=next(n for n in ast.walk(ast.parse(path.read_text()))
+                  if isinstance(n,ast.FunctionDef) and n.name=="_refresh_surface_picker_colors")
+        ns={}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
+        rgba=np.zeros((2,4),np.uint8)
+        mesh=Mock();mesh.cell_data={"Surface Selection RGBA":rgba}
+        viewer=SimpleNamespace(display_mode="patches",_surface_selection_mesh=mesh,
+            _surface_selection_base_rgb=np.array([[10,20,30],[40,50,60]],np.uint8),
+            patch_labels=np.array([1,2]),selected_patch_id=1,_surface_excluded_ids=set(),
+            _pose_actor=Mock(),_product_edge_actor=Mock(),plotter=Mock())
+        refresh=ns["_refresh_surface_picker_colors"]
+        refresh(viewer)
+        np.testing.assert_array_equal(rgba,[[10,20,30,255],[40,50,60,SURFACE_BACKGROUND_ALPHA]])
+        mesh.GetCellData.return_value.GetArray.return_value.Modified.assert_called_once()
+        viewer._pose_actor.GetMapper.return_value.Update.assert_called_once()
+        viewer.plotter.render.assert_called_once()
+        viewer.selected_patch_id=None
+        refresh(viewer)
+        np.testing.assert_array_equal(rgba[:,3],255)
 
 
 if __name__=='__main__':unittest.main()

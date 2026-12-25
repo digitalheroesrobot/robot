@@ -218,21 +218,26 @@ def mixed_painting_groups(assignments,methods):
 
 # The central picker retains the geometry classification under its transient
 # selection highlight. These are display-only colors, not approval flags.
-SURFACE_FOCUS_RGB=(255,191,85)
+SURFACE_BACKGROUND_ALPHA=41  # ~16% opacity, as in the original inspection view
 SURFACE_EXCLUDED_RGB=(101,108,115)
 
 
-def surface_picker_colors(base_rgb, labels, focused=None, excluded=()):
+def surface_picker_rgba(base_rgb, labels, focused=None, excluded=()):
+    """Retain display colors and fade only the non-focused CAD triangles."""
     base=np.asarray(base_rgb,dtype=np.uint8)
     labels=np.asarray(labels)
     if base.shape!=(len(labels),3):
         raise ValueError("Surface selection colors must match the original face count")
-    result=base.copy()
+    result=np.empty((len(labels),4),np.uint8)
+    result[:,:3]=base
+    result[:,3]=255
     excluded=tuple(excluded)
     if excluded:
-        result[np.isin(labels,excluded)]=SURFACE_EXCLUDED_RGB
+        result[np.isin(labels,excluded),:3]=SURFACE_EXCLUDED_RGB
     if focused is not None:
-        result[labels==focused]=SURFACE_FOCUS_RGB
+        mask=labels==focused
+        if mask.any():
+            result[~mask,3]=SURFACE_BACKGROUND_ALPHA
     return result
 
 

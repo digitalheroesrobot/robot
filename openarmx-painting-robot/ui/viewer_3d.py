@@ -4941,13 +4941,25 @@ class ProductViewer(QWidget):
         if (self.display_mode!="patches" or mesh is None
                 or self._surface_selection_base_rgb is None):
             return
-        from core.painting_geometry import surface_picker_colors
-        colors=surface_picker_colors(self._surface_selection_base_rgb,self.patch_labels,
+        from core.painting_geometry import surface_picker_rgba
+        colors=surface_picker_rgba(self._surface_selection_base_rgb,self.patch_labels,
                                      self.selected_patch_id,self._surface_excluded_ids)
         # Modify the active mapper's cell colors, not the CAD actor, scene or
         # camera. The original triangle order remains the picking index.
-        mesh.cell_data["Surface Selection RGB"][:]=colors
+        # Explicitly invalidate the direct RGBA scalar array and mapper so
+        # changes are visible even on VTK versions caching mapped colors.
+        mesh.cell_data["Surface Selection RGBA"][:]=colors
+        array=mesh.GetCellData().GetArray("Surface Selection RGBA")
+        if array is not None:
+            array.Modified()
         mesh.Modified()
+        if self._pose_actor is not None:
+            mapper=self._pose_actor.GetMapper()
+            mapper.Modified()
+            mapper.Update()
+        edge=getattr(self,"_product_edge_actor",None)
+        if edge is not None:
+            edge.GetProperty().SetOpacity(.16 if self.selected_patch_id is not None else .92)
         self.plotter.render()
 
     def set_selected_patch(self, patch_id):
@@ -14843,7 +14855,7 @@ class ProductViewer(QWidget):
         ):
             polydata = self._to_polydata(self.current_mesh)
 
-            from core.painting_geometry import surface_picker_colors, TYPES
+            from core.painting_geometry import surface_picker_rgba, TYPES
             type_rgb=getattr(self,"_painting_patch_rgb",None)
             if type_rgb is not None and len(type_rgb)==len(self.patch_labels):
                 base=np.asarray(type_rgb,dtype=np.uint8)
@@ -14854,11 +14866,11 @@ class ProductViewer(QWidget):
                 _,inverse=np.unique(self.patch_labels,return_inverse=True)
                 base=palette[inverse.reshape(-1)%len(palette)]
             self._surface_selection_base_rgb=base
-            polydata.cell_data["Surface Selection RGB"]=surface_picker_colors(
+            polydata.cell_data["Surface Selection RGBA"]=surface_picker_rgba(
                 base,self.patch_labels,self.selected_patch_id,self._surface_excluded_ids)
             self._pose_actor=self.plotter.add_mesh(
-                polydata,scalars="Surface Selection RGB",rgb=True,
-                preference="cell",show_scalar_bar=False,opacity=1.,
+                polydata,scalars="Surface Selection RGBA",rgb=True,
+                preference="cell",show_scalar_bar=False,
                 show_edges=False,smooth_shading=False,pickable=True,
                 ambient=.35,diffuse=.65,specular=.08,
             )
@@ -14871,7 +14883,7 @@ class ProductViewer(QWidget):
                         for kind,(label,color) in TYPES.items()]
             else:
                 legend=[]
-            legend.extend([("Highlighted surface","#FFBF55"),("Excluded surface","#656C73")])
+            legend.append(("Excluded surface","#656C73"))
             self.plotter.add_legend(legend,loc="upper right",bcolor="#101C28",size=(.27,.30))
 
             # Keep the exact existing product pose; selection never moves CAD.
@@ -15068,7 +15080,7 @@ class ProductViewer(QWidget):
                     self._product_edge_actor = self.plotter.add_mesh(
                         edge_mesh,
                         color="#263640",
-                        opacity=0.92,
+                        opacity=(.16 if self.display_mode=="patches" and self.selected_patch_id is not None else .92),
                         style="wireframe",
                         line_width=1.35,
                         lighting=False,

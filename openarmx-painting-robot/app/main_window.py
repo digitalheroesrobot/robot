@@ -135,6 +135,25 @@ class ReorderableSprayGroupList(QListWidget):
             self.orderChanged.emit()
 
 
+class SurfaceSelectionRow(QFrame):
+    """Focus a surface from anywhere in its row without consuming editor clicks."""
+    surfaceFocused=Signal(int)
+
+    def __init__(self,surface_id,parent=None):
+        super().__init__(parent)
+        self.surface_id=int(surface_id)
+        self.installEventFilter(self)
+
+    def watch_controls(self):
+        for widget in self.findChildren(QWidget):
+            widget.installEventFilter(self)
+
+    def eventFilter(self,watched,event):
+        if event.type()==QEvent.MouseButtonPress and event.button()==Qt.LeftButton:
+            self.surfaceFocused.emit(self.surface_id)
+        return False
+
+
 # ============================================================
 # UNIT DEFINITIONS
 # ============================================================
@@ -1920,7 +1939,7 @@ class MainWindow(QMainWindow):
         )
         self.patch_progress_label.setObjectName("MetricValue")
         patch_layout.addWidget(self.patch_progress_label)
-        surface_hint=QLabel("Click a surface to highlight it in this list. Click it again to toggle Paint / No Paint on recognized, reviewed surfaces; use the dropdown for review decisions.")
+        surface_hint=QLabel("Select a surface here or in 3D; other surfaces become transparent. Click it again in 3D to toggle Paint / No Paint on recognized, reviewed surfaces.")
         surface_hint.setWordWrap(True)
         patch_layout.addWidget(surface_hint)
 
@@ -2482,8 +2501,9 @@ class MainWindow(QMainWindow):
 
             state = self.patch_inspection[patch_id]
 
-            row = QFrame()
+            row = SurfaceSelectionRow(patch_id)
             row.setObjectName("PatchRow")
+            row.surfaceFocused.connect(self._select_patch_in_viewer)
 
             outer=QVBoxLayout(row)
             outer.setContentsMargins(3,2,3,2)
@@ -2595,6 +2615,7 @@ class MainWindow(QMainWindow):
                 method_editor.currentIndexChanged.connect(lambda _,pid=patch_id,combo=method_editor:
                     self._edit_geometry_group(pid,method=combo.currentData()))
 
+            row.watch_controls()
             self.patch_rows_layout.addWidget(row)
 
             self.patch_row_widgets[patch_id] = {
@@ -2660,7 +2681,8 @@ class MainWindow(QMainWindow):
             return
 
         previous=getattr(self,"_highlighted_patch_row_id",None)
-        for current_id in {previous,patch_id}:
+        # Avoid re-polishing row editors on duplicate press/click signals.
+        for current_id in ({previous,patch_id} if previous!=patch_id else ()):
             row_widgets=self.patch_row_widgets.get(current_id)
             if row_widgets is None:
                 continue
@@ -2789,7 +2811,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        self._highlight_patch_row(self.selected_patch_id, scroll=True)
+        self._highlight_patch_row(self.selected_patch_id, scroll=False)
 
         self.status_bar.showMessage(
             f"SELECTED SURFACE {patch_id}  |  "
