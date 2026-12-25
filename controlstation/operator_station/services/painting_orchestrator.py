@@ -853,65 +853,77 @@ class PaintingOrchestrator(QObject):
                     pass
 
     def recover_stale_state(self):
-        """Recover only confirmed-paused orphan controllers; never interrupt unknown motion."""
+        """Stop leftover robot controllers, then remove their stale IPC markers."""
         self.IPC_DIR.mkdir(parents=True, exist_ok=True)
         processes = self._find_existing_robot_processes()
-        if processes and all(
-            item["kind"] == "painting"
-            and item["phase_file"]
-            and item["pause_ack_file"]
-            and item["resume_file"]
-            and not Path(item["resume_file"]).exists()
-            and self._read_marker(Path(item["phase_file"])) == "PAUSED"
-            and self._read_marker(Path(item["pause_ack_file"])) == "PAUSED"
-            for item in processes
-        ):
-            groups = set()
-            for item in processes:
-                try:
-                    groups.add(os.getpgid(item["pid"]))
-                except OSError:
-                    pass
+        if processes:
+            groups = {
+                item["pid"]
+                for item in processes
+                if self._safe_process_group(item["pid"]) == item["pid"]
+            }
+            self._write_log(
+                "STARTUP_RECOVERY",
+                f"Stopping leftover robot processes: {tuple((item['robot'], item['kind'], item['pid']) for item in processes)}",
+            )
+
             for group in groups:
                 try:
                     os.killpg(group, signal.SIGINT)
-                except OSError:
+                except ProcessLookupError:
                     pass
+                except OSError as error:
+                    self._write_log("STARTUP_RECOVERY_SIGNAL_FAILED", f"pgid={group} signal=SIGINT error={error}")
+
             deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline and any(
-                self._process_is_alive(item["pid"]) for item in processes
-            ):
+            while time.monotonic() < deadline:
+                remaining = self._find_existing_robot_processes()
+                if not remaining:
+                    break
                 time.sleep(0.05)
-            for group in groups:
-                if any(
-                    self._process_is_alive(item["pid"])
-                    and self._safe_process_group(item["pid"]) == group
-                    for item in processes
-                ):
-                    try:
-                        os.killpg(group, signal.SIGTERM)
-                    except OSError:
-                        pass
+
+            remaining = self._find_existing_robot_processes()
+            remaining_groups = {
+                item["pid"]
+                for item in remaining
+                if self._safe_process_group(item["pid"]) == item["pid"]
+            }
+            for group in remaining_groups:
+                try:
+                    os.killpg(group, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                except OSError as error:
+                    self._write_log("STARTUP_RECOVERY_SIGNAL_FAILED", f"pgid={group} signal=SIGTERM error={error}")
+
             deadline = time.monotonic() + 1.0
-            while time.monotonic() < deadline and any(
-                self._process_is_alive(item["pid"]) for item in processes
-            ):
+            while time.monotonic() < deadline:
+                remaining = self._find_existing_robot_processes()
+                if not remaining:
+                    break
                 time.sleep(0.05)
-            for group in groups:
-                if any(
-                    self._process_is_alive(item["pid"])
-                    and self._safe_process_group(item["pid"]) == group
-                    for item in processes
-                ):
-                    try:
-                        os.killpg(group, signal.SIGKILL)
-                    except OSError:
-                        pass
-            deadline = time.monotonic() + 1.0
-            while time.monotonic() < deadline and any(
-                self._process_is_alive(item["pid"]) for item in processes
-            ):
+
+            remaining = self._find_existing_robot_processes()
+            remaining_groups = {
+                item["pid"]
+                for item in remaining
+                if self._safe_process_group(item["pid"]) == item["pid"]
+            }
+            for group in remaining_groups:
+                try:
+                    os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError as error:
+                    self._write_log("STARTUP_RECOVERY_SIGNAL_FAILED", f"pgid={group} signal=SIGKILL error={error}")
+
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                remaining = self._find_existing_robot_processes()
+                if not remaining:
+                    break
                 time.sleep(0.05)
+
             processes = self._find_existing_robot_processes()
 
         if processes:
@@ -920,16 +932,18 @@ class PaintingOrchestrator(QObject):
                 for item in processes
             )
             self._startup_recovery_error = (
-                "Previous robot process(es) are still running. No IPC files were deleted "
-                "and START/mode switching are blocked until they are safely stopped: "
+                "A previous robot controller could not be stopped automatically: "
                 + "; ".join(details)
             )
-            self._write_log("STARTUP_RECOVERY_BLOCKED", self._startup_recovery_error)
+            self._write_log("STARTUP_RECOVERY_FAILED", self._startup_recovery_error)
             return False
 
         self._startup_recovery_error = None
         self._cleanup_ipc_files()
-        self._write_log("STARTUP_STATE_CLEANED", "No previous robot processes remain; stale PAUSE/RESUME/RESET markers were removed.")
+        self._write_log(
+            "STARTUP_STATE_CLEANED",
+            "Leftover robot processes were stopped and stale IPC markers were removed.",
+        )
         return True
 
     @staticmethod
