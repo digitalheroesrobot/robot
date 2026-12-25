@@ -406,14 +406,13 @@ class TrajectoryVisualizationManager(QObject):
             if object_id in self._seen_entry_objects:
                 return True
             self._seen_entry_objects.add(object_id)
-            if len(self._seen_entry_objects) == 2:
-                for robot in ACTIVE_ROBOTS:
-                    self._actual_tcp_path_points[robot].clear()
-                    marker = self._actual_tcp_path_markers.get(robot)
-                    if marker is not None:
-                        marker.points.clear()
-                    self._actual_tcp_path_last_publish[robot] = 0.0
-                reset_actual_paths = True
+            for robot in ACTIVE_ROBOTS:
+                self._actual_tcp_path_points[robot].clear()
+                marker = self._actual_tcp_path_markers.get(robot)
+                if marker is not None:
+                    marker.points.clear()
+                self._actual_tcp_path_last_publish[robot] = 0.0
+            reset_actual_paths = True
 
             crossing_fraction = (
                 (MEGAPOSE_ENTRY_X - previous_x) / (x - previous_x)
