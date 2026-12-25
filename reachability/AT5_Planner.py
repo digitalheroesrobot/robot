@@ -13,6 +13,7 @@ from AT4_Planner import check_bounds, sample_times, transfer
 from Painting_Timing import PlanRejected
 from AT5_Transfer_Optimization import boundary_check, optimize_guide, resample_guide
 from AT5_Boundary_Recovery import needs_recovery, boundary_candidates
+from AT5_Paint_Spline import PaintHermite
 
 SCOPE = "PAINT_AND_TRANSFER_SIMULATION"
 INTERPOLATION = "QUINTIC_HERMITE_Q_V_A"
@@ -50,7 +51,7 @@ def reconstruct(group, model, limits, stop):
     # sample grids. Never silently drop them; reject an ill-conditioned fit.
     if np.min(np.diff(local))<1e-8:
         raise PlanRejected(f"Group {group['group_id']}: painting sample clock has near-duplicate timestamps; export a numerically distinct AT4 pair")
-    spline=BPoly.from_power_basis(CubicSpline(local,q,axis=0))
+    spline=PaintHermite.from_samples(local,q)
     try:
         check_bounds(spline,model,limits)
     except PlanRejected as exc:
@@ -264,7 +265,10 @@ def recover_paint_boundary(plan, group, model, paint_limits, limits, at_start, a
                 coeff=candidate.derivative(order).c
                 if not np.allclose(coeff[-1,:-1],coeff[0,1:],rtol=0,
                                    atol=(1e-10,1e-7,1e-6)[order]):
-                    raise PlanRejected("Boundary fit failed numerical C2 continuity")
+                    delta=np.abs(coeff[-1,:-1]-coeff[0,1:])
+                    i,j=np.unravel_index(np.argmax(delta),delta.shape)
+                    raise PlanRejected(f"Boundary fit failed numerical C2 continuity: order {order}, "
+                                       f"joint {j+1}, knot {i+2}, mismatch {delta[i,j]:.6g}")
             recovered=_plan(candidate,True,plan["cruise_speed"])
             recovered["boundary_recovery"]=label
             # Keep original dense sample witnesses as well as the recovered

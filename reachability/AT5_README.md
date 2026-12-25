@@ -48,6 +48,13 @@ with fixed joint samples, pinned inner C2 joins, unchanged painting analysis
 limits and live-compatible transfer endpoints. Every recovered candidate
 must pass exact polynomial bounds, C2 continuity, the same TCP corridor
 and moving collision checks at the original and new dense sample grids.
+Dense or nearly coincident sample timestamps can amplify rounding error
+when differentiating absolute Bernstein joint-position coefficients. AT5
+therefore constructs the Hermite derivative hulls directly from local joint
+differences and shared knot derivatives in extended precision. This avoids
+degree-elevation cancellation without relaxing C2 or joint limits. The
+underlying interpolation contract is unchanged; a consumer implementing
+this contract should similarly evaluate derivatives in local coordinates.
 The JSON records `boundary_recovery` and `inferred_painting_derivatives`
 for transparency. The full painting segment is separately checked against
 live limits; a simulation-only painting segment remains marked as such.

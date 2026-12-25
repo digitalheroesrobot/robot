@@ -6,12 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 import numpy as np
-from scipy.interpolate import BPoly
+from scipy.interpolate import BPoly, CubicSpline
 
 from AT5_Planner import build_schedule, export_schedule, connection_state, plan_gap, waypoint_proposal, _plan, reconstruct
 from AT4_Planner import transfer, check_bounds
 from AT5_Transfer_Optimization import optimize_guide, boundary_check
 from AT5_Boundary_Recovery import boundary_candidates, needs_recovery
+from AT5_Paint_Spline import PaintHermite
 from Painting_Timing import PlanRejected
 from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
 from core.trajectory_5 import load_at5_groups, build_at5_payload, save_at5_exports
@@ -231,6 +232,71 @@ class AT5Tests(unittest.TestCase):
                                        [[.05,0,0],[.10,0,0],[.15,0,0]])]
         result=build_schedule(groups,self.s,self.m,self.limits,lambda *_:True)
         self.assertAlmostEqual(result[1]["plan"]["duration"],.5)
+
+    def test_dense_irregular_paint_clock_recovers_numerical_c2_failure(self):
+        # >1761 densely spaced witnesses, nonzero joint offset, including
+        # 1 microsecond separation. Recreate the old degree-elevation failure.
+        t=np.unique(np.r_[np.linspace(0,.1,1801),.05+1e-6])
+        q=np.zeros((len(t),7));q[:,0]=1.+.5*19.61485*t*t
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        envelope=(limits[0],np.full(7,25.),limits[2])
+        old=BPoly.from_power_basis(CubicSpline(t,q,axis=0))
+        check_bounds(old,self.m,envelope)
+        c=old.c.copy()
+        while len(c)<6:
+            n=len(c)-1;w=np.arange(1,n+1)[:,None,None]/(n+1)
+            c=np.concatenate((c[:1],w*c[:-1]+(1-w)*c[1:],c[-1:]),axis=0)
+        rounded=BPoly(c,t).derivative(2).c
+        self.assertGreater(np.max(np.abs(rounded[-1,:-1]-rounded[0,1:])),1e-6)
+        # Full integration, including independent geometry and moving checks.
+        t2=.1+10/3+np.array([0.,.1,.2])
+        q2=np.zeros((len(t2),3));q2[:,0]=1.9+.1*(t2-t2[0])
+        groups=[group(1,t,.4+.03*t,q[:,:3]),group(2,t2,.4+.03*t2,q2)]
+        phases=build_schedule(groups,self.s,self.m,limits,lambda *_:True,paint_limits=envelope)
+        p,bridge,_=[phase["plan"] for phase in phases]
+        self.assertTrue(p["boundary_recovery"])
+        self.assertAlmostEqual(bridge["duration"],10/3)
+        self.assertLessEqual(abs(connection_state(p,True)[2][0]),10.)
+        check_bounds(p["spline"],self.m,envelope)
+        for order in range(3):
+            c=p["spline"].derivative(order).c
+            np.testing.assert_array_equal(c[-1,:-1],c[0,1:])
+        result=export_schedule(phases,self.m,self.s,"robot1")
+        build_at5_payload(result,"robot1",groups)
+        # The exported Q/V/A data reproduce the exact stable polynomial.
+        saved=result[0]
+        read=PaintHermite(saved["time_s"],saved["joints"],
+                          saved["joint_velocity_rad_s"],saved["joint_acceleration_rad_s2"])
+        grid=np.linspace(0,.1,500)
+        for order in range(4):
+            np.testing.assert_allclose(read(grid,order),p["spline"](grid,order),atol=1e-10)
+
+    def test_stable_hulls_equal_ordinary_hermite_on_well_conditioned_intervals(self):
+        rng=np.random.default_rng(12)
+        t=np.array([0.,.17,.43,.9])
+        q=rng.uniform(-1,1,(4,7));v=rng.uniform(-.5,.5,(4,7));a=rng.uniform(-2,2,(4,7))
+        stable=PaintHermite(t,q,v,a)
+        reference=BPoly.from_derivatives(t,np.stack((q,v,a),axis=1))
+        for order in range(4):
+            np.testing.assert_allclose(stable.derivative(order).c,
+                                       reference.derivative(order).c,atol=1e-9)
+        # Real infeasibility remains a rejection, not a tolerance workaround.
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        with self.assertRaisesRegex(PlanRejected,"limit exceeded"):
+            check_bounds(stable,self.m,limits)
+
+    def test_stable_hulls_detect_true_acceleration_and_jerk_on_tiny_interval(self):
+        t=np.array([0.,1e-6]);q=np.zeros((2,7));q[:,0]=1.
+        v=np.zeros_like(q);a=np.zeros_like(q);v[1,0]=.001
+        limits=(np.full(7,3.),np.full(7,10.),np.full(7,np.inf))
+        with self.assertRaisesRegex(PlanRejected,"Acceleration limit exceeded"):
+            check_bounds(PaintHermite(t,q,v,a),self.m,limits)
+        # A separate smooth quintic with bounded acceleration but too much
+        # jerk still fails when a finite jerk cap is enabled.
+        t=np.array([0.,.1]);q=np.zeros((2,7));q[1,0]=.001
+        with self.assertRaisesRegex(PlanRejected,"Jerk limit exceeded"):
+            check_bounds(PaintHermite(t,q,np.zeros_like(q),np.zeros_like(q)),self.m,
+                         (np.full(7,3.),np.full(7,10.),np.full(7,1.)))
 
     def test_all_attempts_collide_no_complete_schedule(self):
         with self.assertRaisesRegex(PlanRejected,"No certified spray-off transfer"):

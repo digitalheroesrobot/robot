@@ -5,7 +5,6 @@ proposes an alternative AT5 reconstruction, never changes any source sample,
 and never certifies collision or actual hardware execution.
 """
 import numpy as np
-from scipy.interpolate import BPoly
 from scipy.optimize import linprog
 from AT5_Transfer_Optimization import _hulls
 from Painting_Timing import PlanRejected
@@ -17,20 +16,8 @@ def needs_recovery(spline, end, limits):
             or np.any(np.abs(spline(t,2))>limits[1]+1e-9))
 
 
-def _elevate(c):
-    """Exact Bernstein degree elevation, without resampling other segments."""
-    n=c.shape[0]-1
-    w=np.arange(1,n+1,dtype=float)/(n+1)
-    w=w.reshape((-1,)+(1,)*(c.ndim-1))
-    return np.concatenate((c[:1],w*c[:-1]+(1-w)*c[1:],c[-1:]),axis=0)
-
-
 def _replace(spline, left, right, derivatives):
-    patch=BPoly.from_derivatives(spline.x[left:right+1],derivatives)
-    c=spline.c.copy()
-    while len(c)<6:c=_elevate(c)
-    c[:,left:right]=patch.c
-    return BPoly(c,spline.x)
+    return spline.with_patch(left,right,derivatives)
 
 
 def _derivatives(spline,left,right,q):
@@ -110,11 +97,12 @@ def _optimized_patch(spline,q,left,right,at_start,at_end,model,paint_limits,live
         stop()
         if not result.success or result.x is None:
             raise PlanRejected(f"No bounded local boundary fit for joint {j+1} (LP status {result.status})")
+        original=d[:,1:,j].copy()
         d[:,1,j]=result.x[1:3*n:3]*scale/duration
         d[:,2,j]=result.x[2:3*n:3]*scale/duration**2
         # Exact C2 joins, not approximate LP equality solutions.
-        if not at_start:d[0,1:,j]=nominal[0,1:]*scale/np.array([duration,duration**2])
-        if not at_end:d[-1,1:,j]=nominal[-1,1:]*scale/np.array([duration,duration**2])
+        if not at_start:d[0,1:,j]=original[0]
+        if not at_end:d[-1,1:,j]=original[-1]
     return _replace(spline,left,right,d)
 
 
