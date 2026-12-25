@@ -61,6 +61,7 @@ class TrajectoryVisualizationManager(QObject):
         self._speed_timer = None
         self._tcp_path_timer = None
         self._robot_painting_active = {robot: False for robot in (1, 2, 3)}
+        self._track_all_tcp_paths = False
         self._tcp_last_samples = {}
         self._actual_tcp_path_points = {robot: [] for robot in ACTIVE_ROBOTS}
         self._actual_tcp_path_markers = {}
@@ -209,6 +210,7 @@ class TrajectoryVisualizationManager(QObject):
                     robot: self._make_trajectory_markers(robot, points_by_robot[robot])
                     for robot in ACTIVE_ROBOTS
                 }
+                self._track_all_tcp_paths = False
                 self._actual_tcp_path_points = {
                     robot: [] for robot in ACTIVE_ROBOTS
                 }
@@ -298,7 +300,7 @@ class TrajectoryVisualizationManager(QObject):
         for robot in ACTIVE_ROBOTS:
             with self._speed_lock:
                 active = self._robot_painting_active.get(robot, False)
-            if not active:
+            if not active and not self._track_all_tcp_paths:
                 continue
             try:
                 transform = self._tf_buffer.lookup_transform(
@@ -413,6 +415,7 @@ class TrajectoryVisualizationManager(QObject):
                     if marker is not None:
                         marker.points.clear()
                     self._actual_tcp_path_last_publish[robot] = 0.0
+                self._track_all_tcp_paths = True
                 reset_actual_paths = True
 
             crossing_fraction = (
