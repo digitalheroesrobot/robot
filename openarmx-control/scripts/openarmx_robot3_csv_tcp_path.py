@@ -28,8 +28,7 @@ from moveit_msgs.msg import (
     RobotState,
     RobotTrajectory,
 )
-from moveit_msgs.srv import GetCartesianPath, GetPositionIK
-from openarmx_fk_interfaces.srv import ComputeFkBatch
+from moveit_msgs.srv import GetCartesianPath, GetPositionIK, GetPositionFK
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -134,10 +133,7 @@ class OpenArmXCSVCircle(Node):
             GetCartesianPath, '/robot3/compute_cartesian_path'
         )
         self.ik_client = self.create_client(GetPositionIK, '/robot3/compute_ik')
-        self.fk_client = self.create_client(
-            ComputeFkBatch,
-            '/openarmx_fk_solver/robot3/compute_fk_batch',
-        )
+        self.fk_client = self.create_client(GetPositionFK, '/robot3/compute_fk')
         self.execute_client = ActionClient(
             self, ExecuteTrajectory, '/robot3/execute_trajectory'
         )
@@ -2207,84 +2203,38 @@ class OpenArmXCSVCircle(Node):
         return best_state
 
     def _get_tcp_fk(self, state, label):
-        service_name = (
-            '/openarmx_fk_solver/robot3/compute_fk_batch'
-        )
-        if not self.fk_client.wait_for_service(timeout_sec=10.0):
+        if not self.fk_client.wait_for_service(timeout_sec=5.0):
             self.get_logger().error(
-                f'{label}: Robot 3 KDL FK service '
-                f'{service_name} unavailable after 10.0s.'
+                f'/robot3/compute_fk service unavailable.'
             )
             return None
 
-        joint_positions = dict(zip(
-            state.joint_state.name,
-            state.joint_state.position,
-        ))
-        try:
-            row = [
-                float(joint_positions[name])
-                for name in self.expected_joint_names
-            ]
-        except (KeyError, TypeError, ValueError) as error:
-            self.get_logger().error(
-                f'{label}: cannot build ordered Robot 3 FK joint row: {error}.'
-            )
-            return None
-
-        request = ComputeFkBatch.Request()
-        request.joint_positions = row
+        request = GetPositionFK.Request()
+        request.header.frame_id = self.base_frame
+        request.header.stamp = self.get_clock().now().to_msg()
+        request.fk_link_names = [self.tcp_link]
+        request.robot_state = state
         future = self.fk_client.call_async(request)
-        self.get_logger().info(
-            f'{label}: Robot 3 KDL FK service request sent once '
-            '(1 waypoint).'
-        )
-        rclpy.spin_until_future_complete(self, future, timeout_sec=30.0)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=3.0)
         if not future.done():
-            self.fk_client.remove_pending_request(future)
-            self.get_logger().error(
-                f'{label}: Robot 3 KDL FK service did not respond '
-                'within 30.0s after one request.'
-            )
+            self.get_logger().error(f'{label}: forward-kinematics request timed out.')
             return None
 
-        try:
-            response = future.result()
-        except Exception as error:
+        response = future.result()
+        if (
+            response is None
+            or response.error_code.val != 1
+            or not response.pose_stamped
+        ):
+            code = (
+                int(response.error_code.val)
+                if response is not None else None
+            )
             self.get_logger().error(
-                f'{label}: Robot 3 KDL FK service call failed: {error}.'
+                f'{label}: forward kinematics failed; error_code={code}.'
             )
             return None
-
-        if response is None or response.error:
-            error_text = response.error if response is not None else 'no response'
-            self.get_logger().error(
-                f'{label}: Robot 3 KDL FK failed: {error_text}.'
-            )
-            return None
-        if response.count != 1 or len(response.poses) != 7:
-            self.get_logger().error(
-                f'{label}: Robot 3 KDL FK returned invalid result '
-                f'(count={response.count}, values={len(response.poses)}).'
-            )
-            return None
-
-        values = [float(value) for value in response.poses]
-        if not all(math.isfinite(value) for value in values):
-            self.get_logger().error(
-                f'{label}: Robot 3 KDL FK returned non-finite values.'
-            )
-            return None
-
-        pose = Pose()
-        pose.position.x, pose.position.y, pose.position.z = values[:3]
-        (
-            pose.orientation.x,
-            pose.orientation.y,
-            pose.orientation.z,
-            pose.orientation.w,
-        ) = values[3:]
-        return pose
+        return response.pose_stamped[0].pose
 
     def _load_joint_velocity_limits(self):
         """Load the lower of the configured actuator and MoveIt velocity limits."""
