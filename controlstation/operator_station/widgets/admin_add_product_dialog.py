@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import csv
+import math
 import json
 
 from PySide6.QtCore import Qt
@@ -82,6 +83,7 @@ class AdminAddProductDialog(QDialog):
         self.stl_edit.setPlaceholderText("Select an STL file")
         self.stl_edit.setFixedSize(255, 40)
         browse = QPushButton("SELECT")
+        self.stl_button = browse
         browse.setFixedSize(94, 40)
         browse.clicked.connect(self._choose_stl)
         stl_row = QHBoxLayout()
@@ -116,6 +118,7 @@ class AdminAddProductDialog(QDialog):
         self.path_edit.setPlaceholderText("Select a path")
         self.path_edit.setFixedSize(255, 40)
         path_button = QPushButton("SELECT")
+        self.path_button = path_button
         path_button.setFixedSize(94, 40)
         path_button.clicked.connect(self._choose_path)
         path_row = QHBoxLayout()
@@ -307,12 +310,6 @@ class AdminAddProductDialog(QDialog):
 
     def _accept_if_valid(self):
         name = self.name_edit.text().strip()
-        if not self.stl_edit.text().strip():
-            QMessageBox.warning(
-                self, "ADD PRODUCT",
-                "Select an STL file before adding the product.",
-            )
-            return
         if not name:
             QMessageBox.warning(
                 self, "ADD PRODUCT",
@@ -328,7 +325,45 @@ class AdminAddProductDialog(QDialog):
             self.name_edit.setFocus()
             self.name_edit.selectAll()
             return
+        if not self.stl_edit.text().strip():
+            QMessageBox.warning(
+                self, "ADD PRODUCT",
+                "Select an STL file before adding the product.",
+            )
+            self.stl_button.setFocus()
+            return
+        if not self.path_value or not self.path_edit.text().strip():
+            QMessageBox.warning(
+                self, "ADD PRODUCT",
+                "Select a valid trajectory path package before adding the product.",
+            )
+            self.path_button.setFocus()
+            return
+        if not self._has_valid_pose(self.pose_data):
+            QMessageBox.warning(
+                self, "ADD PRODUCT",
+                "A valid reference pose is required. Select a .traj package with pose metadata or capture a pose.",
+            )
+            self.select_button.setFocus()
+            return
         self.accept()
+
+    @staticmethod
+    def _has_valid_pose(pose):
+        if not isinstance(pose, dict) or not pose:
+            return False
+        angle_keys = ("roll", "pitch", "yaw")
+        position_keys = ("x", "y", "z")
+        keys = angle_keys if all(key in pose for key in angle_keys) else position_keys
+        if not all(key in pose for key in keys):
+            return False
+        try:
+            return all(
+                not isinstance(pose[key], bool) and math.isfinite(float(pose[key]))
+                for key in keys
+            )
+        except (TypeError, ValueError):
+            return False
 
     def _begin_selection(self):
         if self.megapose_widget is not None:
