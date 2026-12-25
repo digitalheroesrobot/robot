@@ -155,9 +155,22 @@ class RobotEnvironmentManager(QObject):
         )
         log_key = mode.lower()
         log_file_path = daily_log_path(log_key)
+        # Keep a parent-death signal across exec so a crashed Operator Station
+        # also terminates the detached MoveIt session.
+        parent_pid = os.getpid()
+        supervisor_code = (
+            "import ctypes, os, signal, sys; "
+            "parent=int(sys.argv[1]); "
+            "ctypes.CDLL(None).prctl(1, signal.SIGTERM); "
+            "os.getppid() == parent or os.kill(os.getpid(), signal.SIGTERM); "
+            "os.execv(sys.argv[2], sys.argv[2:])"
+        )
         try:
             self._process = subprocess.Popen(
-                ["/bin/bash", "-lc", command],
+                [
+                    "python3", "-c", supervisor_code, str(parent_pid),
+                    "/bin/bash", "-lc", command,
+                ],
                 cwd=str(self.MOVEIT_DIR),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
