@@ -9,8 +9,8 @@ import numpy as np
 from scipy.interpolate import BPoly, CubicSpline
 from scipy.spatial.transform import Rotation, Slerp
 
-from AT4_Planner import check_bounds, sample_times, transfer
-from Painting_Timing import PlanRejected
+from AT4_Planner import check_bounds, transfer
+from Painting_Timing import PlanRejected, STANDARD_PAINT_SPEED_M_S
 from AT5_Transfer_Optimization import boundary_check, optimize_guide, resample_guide
 from AT5_Boundary_Recovery import needs_recovery, boundary_candidates
 from AT5_Paint_Spline import PaintHermite
@@ -24,6 +24,36 @@ TRANSFER_SIMULATION_ACCELERATION_LIMIT_RAD_S2 = 20.
 def simulation_transfer_limits(live_limits):
     """AT5-only hypothetical acceleration cap; never write ROS parameters."""
     return (live_limits[0],np.full_like(live_limits[1],TRANSFER_SIMULATION_ACCELERATION_LIMIT_RAD_S2),live_limits[2])
+
+
+def sample_times(plan, conveyor):
+    """Exactly AT4's time/joint/conveyor grid, without unused spline evaluations."""
+    if plan["duration"]*max(100.,abs(conveyor)/.001)>MAX_SAMPLES:
+        raise PlanRejected("AT5 phase exceeds dense simulation sample budget")
+    knots=plan["times"]
+    vc=np.max(np.abs(plan["spline"].derivative().c),axis=(0,2))
+    step=.01
+    if plan.get("paint") and plan.get("cruise_speed",0.)>STANDARD_PAINT_SPEED_M_S:
+        step=min(step,.001/plan["cruise_speed"])
+    chunks=[];count=0
+    for i,(a,b) in enumerate(zip(knots,knots[1:])):
+        n=max(1,math.ceil((b-a)/step),math.ceil(float(vc[i])*(b-a)/math.radians(.25)))
+        count+=n
+        if count>=MAX_SAMPLES:raise PlanRejected("AT5 phase exceeds dense simulation sample budget")
+        chunks.append(np.linspace(a,b,n+1)[:-1])
+    base=np.r_[np.concatenate(chunks),knots[-1]]
+    # Same linspace subdivision as AT4, with a fast path for the normal
+    # one-millimetre conveyor condition. No sample is removed.
+    divisions=np.maximum(1,np.ceil(np.diff(base)*abs(conveyor)/.001)).astype(int)
+    if int(np.sum(divisions))+1>MAX_SAMPLES:
+        raise PlanRejected("AT5 phase exceeds dense simulation sample budget")
+    if np.all(divisions==1):
+        samples=np.unique(np.r_[base,plan.get("_at4_source_times",[])])
+    else:
+        parts=[np.linspace(a,b,n+1)[:-1] for a,b,n in zip(base,base[1:],divisions)]
+        samples=np.unique(np.r_[np.concatenate(parts),base[-1],plan.get("_at4_source_times",[])])
+    if len(samples)>MAX_SAMPLES:raise PlanRejected("AT5 phase exceeds dense simulation sample budget")
+    return samples
 
 
 def _plan(spline, paint=False, speed=0.):
@@ -77,9 +107,10 @@ def dense_paint_check(plan, group, model, samples, stop):
     interpolation=Slerp(t,rot)
     target=np.column_stack([np.interp(samples,t,pose[:,k]) for k in range(3)])
     rotations=interpolation(samples)
+    joints=plan["spline"](samples)
     for i,now in enumerate(samples):
         stop()
-        p,r,*_=model.fk(plan["spline"](now))
+        p,r,*_=model.fk(joints[i])
         if (np.linalg.norm(p-target[i])>.0005 or
                 (rotations[i].inv()*Rotation.from_matrix(r)).magnitude()>math.radians(.5)):
             raise PlanRejected(f"Group {group['group_id']}: reconstructed painting leaves captured TCP corridor at {now:.6f}s")
@@ -143,11 +174,12 @@ def _checked(plan, start, origin, conveyor, collision, stop, reserve, log, label
     if not plan["paint"] and len(samples)>9:
         coarse=np.unique(np.linspace(0,len(samples)-1,9).round().astype(int))
         order=np.r_[coarse,np.setdiff1d(order,coarse)]
+    joints=plan["spline"](samples)
     for i,index in enumerate(order):
         t=samples[index]
         stop()
         x=origin+conveyor*(start+float(t))
-        if not collision(x,plan["spline"](t)):
+        if not collision(x,joints[index]):
             raise PlanRejected(f"{label}: collision at t={start+t:.6f}s, World X={x:.6f}m")
         if (i+1)%100==0 or i+1==len(samples):
             log(f"[AT5] {label}: {i+1}/{len(samples)} sampled states checked")

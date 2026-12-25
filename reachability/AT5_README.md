@@ -96,3 +96,22 @@ execution. Existing AT4 simulation results can exceed physical dynamics
 and are reported accordingly. Production integration needs independent
 controller-side execution validation, synchronized conveyor feedback and
 appropriate protective systems. Do not execute directly from these files.
+
+## Analysis performance and completion feedback
+
+AT5 overlaps each read-only planning-scene request with the independent
+fresh graph/model verification, completing both before the next mutation or
+validity call. Exact repeated product poses avoid redundant scene mutations;
+all samples still receive fresh scene and state-validity checks. Byte-identical
+mesh payloads reuse decoded numerical geometry only, not collision results.
+The time/joint/conveyor sampling grid is unchanged. Numerical spline sampling
+and reusable transfer optimization matrices reduce Python overhead. The log
+reports elapsed time by scene placement, validity, postcheck and numerical
+work; the fixed painting clock is not the wall-clock analysis duration.
+
+The live log switches to PASSED or FAILED when the worker returns, and the
+stop button becomes Close log. After a pass, the foreground save dialog
+writes the matched CSV and joint JSON; cancelling it leaves the completed
+result available via Save export until the robot, geometry, pose or conveyor
+configuration changes. The status distinguishes completed-but-unsaved from
+saved output and identifies simulation-only results exceeding live dynamics.

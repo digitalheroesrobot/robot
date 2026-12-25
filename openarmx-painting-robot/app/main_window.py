@@ -5195,12 +5195,21 @@ class MainWindow(QMainWindow):
         dialog=QDialog(self);dialog.setWindowTitle(f"{self.selected_robot} — AT5 moving transfer live log")
         dialog.resize(900,560);layout=QVBoxLayout(dialog)
         self._reachability_log_dialog=dialog
+        self._at5_log_dialog=dialog
+        self._at5_state_label=QLabel("AT5 RUNNING — checking moving product")
+        self._at5_state_label.setStyleSheet("color: #FFD740; font-weight: bold; padding: 8px;")
+        layout.addWidget(self._at5_state_label)
         self._flush_reachability_log()
         self._reachability_log_view=QPlainTextEdit();self._reachability_log_view.setReadOnly(True)
         layout.addWidget(self._reachability_log_view)
         cancel=QPushButton("STOP AT5 — NO EXPORT")
+        self._at5_stop_button=cancel
         cancel.clicked.connect(self._request_stop_interactive_trajectory_analysis)
-        layout.addWidget(cancel);dialog.show()
+        layout.addWidget(cancel)
+        self._at5_save_button=QPushButton("SAVE AT5 CSV + JOINT JSON")
+        self._at5_save_button.hide()
+        layout.addWidget(self._at5_save_button)
+        dialog.show();dialog.raise_();dialog.activateWindow()
         self._worker=OperationWorker(run_at5,paths,vertices,faces,base,settings,
             self.project_root.parent/"reachability",robot_name=self.selected_robot,
             stop_event=self._reachability_stop_event,progress_callback=lambda message:self._worker.progress.emit(message))
@@ -5210,10 +5219,27 @@ class MainWindow(QMainWindow):
         self._worker.finished.connect(self._on_worker_thread_finished)
         self._worker.start()
 
+    def _set_at5_terminal_status(self,success):
+        dialog=self._at5_log_dialog
+        self._at5_state_label.setText("AT5 PASSED — SIMULATION COMPLETE" if success else "AT5 FAILED / CANCELLED — NO EXPORT")
+        self._at5_state_label.setStyleSheet(
+            "color: #00E676; font-weight: bold; padding: 8px;" if success
+            else "color: #FF5252; font-weight: bold; padding: 8px;")
+        self._at5_stop_button.clicked.disconnect(self._request_stop_interactive_trajectory_analysis)
+        self._at5_stop_button.setText("CLOSE LOG")
+        self._at5_stop_button.setEnabled(True)
+        self._at5_stop_button.clicked.connect(dialog.accept)
+        dialog.setWindowTitle("AT5 PASSED — simulation complete" if success else "AT5 FAILED — no complete export")
+        self.status_bar.showMessage("AT5 PASSED — SIMULATION COMPLETE" if success else "AT5 FAILED / CANCELLED — NO EXPORT")
+        self._flush_reachability_log()
+        dialog.show();dialog.raise_();dialog.activateWindow()
+        return dialog
+
     def _on_at5_failed(self,message):
         self._append_reachability_log("[AT5 FAILED] "+message)
         self._finish_operation_ui(False)
-        QMessageBox.warning(self,"AT5 — no complete export",message)
+        parent=self._set_at5_terminal_status(False)
+        QMessageBox.warning(parent,"AT5 — no complete export",message)
 
     def _on_at5_complete(self,result):
         from core.trajectory_5 import save_at5_exports
@@ -5241,19 +5267,47 @@ class MainWindow(QMainWindow):
         if result["transfer_live_limit_failures"]:
             summary+="\nTransfers exceeding live dynamics: "+", ".join(result["transfer_live_limit_failures"])+". 20 rad/s² simulation only; do not execute."
         self._append_reachability_log("[AT5 PASSED] "+summary)
-        filename=f"{robot}_at5_complete.csv"
-        if result["transfer_live_limit_failures"]:
-            filename=f"{robot}_at5_simulation_only.csv"
-            QMessageBox.warning(self,"AT5 — simulation-only dynamics",summary)
-        path,_=QFileDialog.getSaveFileName(self,"AT5 passed — save complete simulation CSV and joint JSON",
-            filename,"CSV (*.csv)")
-        if not path:return
-        if not path.lower().endswith(".csv"):path+=".csv"
-        try:
-            csv_path,joint_path=save_at5_exports(path,result)
-        except (OSError,ValueError) as exc:
-            QMessageBox.warning(self,"AT5 export failed",str(exc));return
-        QMessageBox.information(self,"AT5 simulation export",summary+f"\n\nCSV: {csv_path}\nJoint JSON: {joint_path}")
+        parent=self._set_at5_terminal_status(True)
+        button=self._at5_save_button
+        state_label=self._at5_state_label
+        log_view=self._reachability_log_view
+        # Capture the completed result and its dialog; a later analysis
+        # cannot redirect an older log's Save button to a different result.
+        def save():
+            if self._operation_running:
+                QMessageBox.warning(parent,"AT5 — save later","Finish the current analysis before saving this completed result.")
+                return
+            if (mesh is not self.current_mesh or robot!=self.selected_robot
+                    or not np.array_equal(base,self._get_selected_robot_product_transform())
+                    or not np.array_equal(robot_pose,_pose_matrix(self.world_robot_settings["robots"][robot]))
+                    or scale!=_unit_scale_to_meters(self.coordinate_unit)
+                    or motion!=workspace_motion_settings(self.world_robot_settings)):
+                QMessageBox.warning(parent,"AT5 — result settings changed","Restore the analysed robot, product and conveyor settings before saving.")
+                return
+            filename=f"{robot}_at5_complete.csv"
+            if result["painting_live_limit_failures"] or result["transfer_live_limit_failures"]:
+                filename=f"{robot}_at5_simulation_only.csv"
+                QMessageBox.warning(parent,"AT5 — simulation-only dynamics",summary)
+            path,_=QFileDialog.getSaveFileName(parent,"AT5 passed — save complete simulation CSV and joint JSON",
+                filename,"CSV (*.csv)")
+            if not path:
+                state_label.setText("AT5 PASSED — NOT SAVED; click SAVE AT5 CSV + JOINT JSON")
+                return
+            if not path.lower().endswith(".csv"):path+=".csv"
+            try:
+                csv_path,joint_path=save_at5_exports(path,result)
+            except (OSError,ValueError) as exc:
+                state_label.setText("AT5 PASSED — EXPORT FAILED; retry SAVE")
+                QMessageBox.warning(parent,"AT5 export failed",str(exc));return
+            state_label.setText("AT5 PASSED — CSV AND JOINT JSON SAVED")
+            self.status_bar.showMessage("AT5 COMPLETE — SIMULATION FILES SAVED")
+            log_view.appendPlainText(f"[AT5 EXPORT] CSV: {csv_path}\nJoint JSON: {joint_path}")
+            scrollbar=log_view.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+            QMessageBox.information(parent,"AT5 simulation export",summary+f"\n\nCSV: {csv_path}\nJoint JSON: {joint_path}")
+        button.clicked.connect(save)
+        button.show()
+        save()
 
     def _analyse_trajectory_4(self, *, export_directory=None):
         from core.trajectory_4 import run_at4

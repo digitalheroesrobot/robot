@@ -2,11 +2,13 @@
 """AT5 disposable planning-only ROS worker; never sends a motion action."""
 import json
 import sys
+import time
 from pathlib import Path
 import numpy as np
 
 from AT3_Scene import FRAME, rigid
 from AT4_Scene import MovingScene, AnalysisBudget, scoped_at4_scene_class
+from AT5_Scene import at5_scene_class
 from AT4_Simulation import limit_snapshot, verify_live_limits, SIMULATION_ACCELERATION_LIMIT_RAD_S2
 from Axial_IK import AxialIK
 from Painting_Limits import LIMIT_KEYS, resolve_joint_limits
@@ -57,7 +59,7 @@ def run(directory):
             # Future motion is always relative to the USER-selected base,
             # not the live object's old pose.
             selected_base=rigid(mesh["base"]).copy()
-            session=scene_type(node,mesh["vertices"],mesh["faces"],selected_base,budget)
+            session=at5_scene_class(scene_type)(node,mesh["vertices"],mesh["faces"],selected_base,budget)
         if session.runtime_mode not in ("hardware_free","fake_hardware"):
             raise PlanRejected("AT5 requires verified offline MoveIt")
         model=AxialIK(session.read_description("move_group"),frame,TCP_LINK,LEFT_JOINTS)
@@ -83,14 +85,23 @@ def run(directory):
             session.place(target)
         def state(q):
             return set_left_positions(session.original.robot_state,list(map(float,q)))
+        timings=dict(place=0.,validity=0.,verify=0.,samples=0,proposals=0.,proposal_count=0)
         def collision(x,q):
+            begin=time.monotonic()
             place(x)
+            timings["place"]+=time.monotonic()-begin
             query=GetStateValidity.Request()
             query.group_name=GROUP_NAME;query.robot_state=state(q)
+            begin=time.monotonic()
             valid=session.call(validity,query).valid
+            timings["validity"]+=time.monotonic()-begin
+            begin=time.monotonic()
             session.verify()
+            timings["verify"]+=time.monotonic()-begin
+            timings["samples"]+=1
             return bool(valid)
         def propose(q0,q1,x):
+            begin=time.monotonic()
             place(x)
             query=GetMotionPlan.Request();mpr=query.motion_plan_request
             mpr.group_name=GROUP_NAME
@@ -107,6 +118,8 @@ def run(directory):
             mpr.goal_constraints=[constraints]
             answer=session.call(motion,query).motion_plan_response
             session.verify()
+            timings["proposals"]+=time.monotonic()-begin
+            timings["proposal_count"]+=1
             if answer.error_code.val!=1:
                 log(f"[AT5] MoveIt proposal failed at World X={x:.6f}: error {answer.error_code.val}")
                 return None
@@ -121,8 +134,15 @@ def run(directory):
             # rather than by arbitrary point index, before bounded fitting.
             return np.vstack((q0,path,q1))
         log(f"[AT5] {robot}: offline planning only, fixed conveyor clock, transfer acceleration simulation cap {TRANSFER_SIMULATION_ACCELERATION_LIMIT_RAD_S2:g} rad/s²; live dynamics checked separately, AT4 simulation painting envelope, no execution")
+        started=time.monotonic()
         phases=build_schedule(request["groups"],settings,model,limits,collision,
                               stop=stop,reserve=budget.reserve_collision_samples,log=log,propose=propose,paint_limits=paint_limits,transfer_limits=transfer_limits)
+        log(f"[AT5 PERFORMANCE] collision samples={timings['samples']}; "
+            f"placement={timings['place']:.2f}s; validity={timings['validity']:.2f}s; "
+            f"postcheck={timings['verify']:.2f}s; "
+            f"MoveIt proposals={timings['proposal_count']} ({timings['proposals']:.2f}s); "
+            f"numerical/other={max(0.,time.monotonic()-started-sum(timings[k] for k in ('place','validity','verify','proposals'))):.2f}s; "
+            f"byte-identical mesh reads={getattr(session,'at5_mesh_hits',0)}")
         result=export_schedule(phases,model,settings,robot)
         for entry in result:
             entry["model_signature"]=signature

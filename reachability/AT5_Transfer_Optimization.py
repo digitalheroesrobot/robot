@@ -4,6 +4,7 @@ Only proposes numerical trajectories. The caller MUST check exact bounds
 and every moving-scene collision sample before accepting any candidate.
 """
 import math
+from functools import lru_cache
 import numpy as np
 from scipy.interpolate import BPoly
 from scipy.optimize import linprog
@@ -64,6 +65,13 @@ def _split(c):
 
 def _hulls(times):
     """Maps normalized-time q/v/a variables to subdivided Bernstein hulls."""
+    return _cached_hulls(tuple(float(t) for t in times))
+
+
+@lru_cache(maxsize=32)
+def _cached_hulls(times):
+    # Pure numerical matrices; no ROS, IK or collision state cached.
+    times=np.asarray(times,float)
     n = len(times)
     eye = np.eye(3*n).reshape(n, 3, 3*n)
     poly = BPoly.from_derivatives(times, eye)
@@ -73,8 +81,10 @@ def _hulls(times):
         for c in poly.derivative(order).c.transpose(1,0,2):
             for half in _split(c):
                 rows.extend(_split(half))
-        result.append(np.vstack(rows))
-    return result
+        matrix=np.vstack(rows)
+        matrix.setflags(write=False)
+        result.append(matrix)
+    return tuple(result)
 
 
 def optimize_guide(nodes, a, b, duration, model, limits, stop, *,
@@ -103,6 +113,12 @@ def optimize_guide(nodes, a, b, duration, model, limits, stop, *,
         center = (hi+lo)/2
         if not math.isfinite(radius) or radius <= 0:
             raise PlanRejected("Invalid joint position range for transfer optimization")
+        if (lo<=a[0][j]<=hi and a[0][j]==b[0][j]
+                and a[1][j]==a[2][j]==b[1][j]==b[2][j]==0.
+                and np.all(guide[:,j]==a[0][j])):
+            deriv[:,:,j]=0.
+            deriv[:,0,j]=a[0][j]
+            continue
         bounds = []
         for i in range(count):
             if i in (0,count-1):
