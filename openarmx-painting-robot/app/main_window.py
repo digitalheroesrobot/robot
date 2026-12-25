@@ -7,8 +7,8 @@ import threading
 
 import numpy as np
 
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer, QEvent
+from PySide6.QtGui import QColor, QPainter, QPen, QWheelEvent
+from PySide6.QtCore import QThread, Signal, Qt, QSize, QSettings, QTimer, QEvent, QPointF
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -133,6 +133,81 @@ class ReorderableSprayGroupList(QListWidget):
         super().dropEvent(event)
         if event.isAccepted():
             self.orderChanged.emit()
+
+
+def _scroll_surface_list(editor, event):
+    """Deliver the original wheel deltas to the enclosing list, not the editor."""
+    parent = editor.parentWidget()
+    while parent is not None and not isinstance(parent, QScrollArea):
+        parent = parent.parentWidget()
+    if parent is None:
+        event.ignore()
+        return
+    viewport = parent.viewport()
+    # Preserve pixel/angle deltas, touchpad phases and natural scrolling.
+    global_pos = event.globalPosition() if hasattr(event, "globalPosition") else event.globalPosF()
+    local_pos = QPointF(viewport.mapFromGlobal(global_pos.toPoint()))
+    forwarded = QWheelEvent(local_pos, global_pos, event.pixelDelta(), event.angleDelta(),
+                            event.buttons(), event.modifiers(), event.phase(), event.inverted())
+    QApplication.sendEvent(viewport, forwarded)
+    event.accept()
+
+
+class SurfaceListComboBox(QComboBox):
+    """Mouse wheel belongs to the surface list, never the closed editor."""
+    def wheelEvent(self, event):
+        _scroll_surface_list(self, event)
+
+
+class SurfaceListSpinBox(QSpinBox):
+    """Allow clicks and keyboard edits, but let wheel scrolling reach the list."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.lineEdit().installEventFilter(self)
+
+    def wheelEvent(self, event):
+        _scroll_surface_list(self, event)
+
+    def eventFilter(self, watched, event):
+        if watched is self.lineEdit() and event.type() == QEvent.Wheel:
+            _scroll_surface_list(self, event)
+            return True
+        return super().eventFilter(watched, event)
+
+
+class SurfaceReviewCheckBox(QCheckBox):
+    """A label-free, high-contrast checkbox, independent of global HUD QSS."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(26, 26)
+        self.setAccessibleName("Surface inspected")
+        self.setToolTip("Mark this surface as visually inspected.")
+        self.toggled.connect(self.update)
+
+    def hitButton(self, position):
+        return self.rect().contains(position)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        checked = self.isChecked()
+        enabled = self.isEnabled()
+        x, y = (self.width()-20)//2, (self.height()-20)//2
+        border = "#B9EAF2" if enabled and (self.hasFocus() or self.underMouse()) else "#7496A5"
+        fill = "#39D9ED" if checked else "#0C1822"
+        if not enabled:
+            border, fill = "#526873", "#527D88" if checked else "#15242C"
+        painter.setPen(QPen(QColor(border), 1.6))
+        painter.setBrush(QColor(fill))
+        painter.drawRoundedRect(x, y, 20, 20, 4, 4)
+        if checked:
+            pen = QPen(QColor("#09313D"), 2.4)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            painter.drawLine(x+5, y+10, x+9, y+14)
+            painter.drawLine(x+9, y+14, x+16, y+6)
+        painter.end()
 
 
 class SurfaceSelectionRow(QFrame):
@@ -2056,15 +2131,15 @@ class MainWindow(QMainWindow):
             QFrame#PatchRow QPushButton:hover { color: #00E5FF; }
             QFrame#PatchRow QComboBox, QFrame#PatchRow QSpinBox {
                 background: #142633; color: #DAEAF2; border: 1px solid #304858;
-                border-radius: 4px; padding: 2px 5px; font-size: 12px;
+                border-radius: 4px; padding: 2px 7px; font-size: 13px;
                 min-height: 0px; min-width: 0px;
             }
             QFrame#PatchRow QComboBox:disabled, QFrame#PatchRow QSpinBox:disabled {
                 color: #91AAB9; background: #14202A;
             }
-            QFrame#PatchRow QComboBox::drop-down { width: 18px; border: none; }
+            QFrame#PatchRow QComboBox { padding-right: 21px; }
+            QFrame#PatchRow QComboBox::drop-down { width: 20px; border: none; }
             QFrame#PatchRow QSpinBox::up-button, QFrame#PatchRow QSpinBox::down-button { width: 16px; }
-            QFrame#PatchRow QCheckBox::indicator { width: 13px; height: 13px; }
         """)
 
         self.patch_rows_layout = QVBoxLayout(
@@ -2555,12 +2630,14 @@ class MainWindow(QMainWindow):
             if suggested:
                 label,color=TYPES.get(suggested["type"],TYPES["review"])
                 select_button.setToolTip(f"{label} — {suggested['reason']} | Surface {patch_id}")
-                # Color-coded category marker independent of inspection state.
-                marker=QLabel("●")
-                marker.setStyleSheet(f"color: {color}; font-size: 13px;")
-                marker.setFixedWidth(14)
-                marker.setToolTip(label)
-                row_layout.addWidget(marker)
+                # Always show the recognized type, even when its method needs review.
+                marker=QLabel(f"●  {label}")
+                marker.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
+                marker.setToolTip(suggested["reason"])
+            else:
+                marker=QLabel("●  Unclassified surface")
+                marker.setStyleSheet("color: #AFC3D0; font-size: 13px;")
+            outer.addWidget(marker)
 
             select_button.clicked.connect(
                 lambda checked=False, pid=patch_id:
@@ -2568,16 +2645,14 @@ class MainWindow(QMainWindow):
             )
 
             # Inspected checkbox
-            inspected_checkbox = QCheckBox("Reviewed")
-            inspected_checkbox.setToolTip(
-                "Mark this Patch as visually inspected."
-            )
+            inspected_checkbox = SurfaceReviewCheckBox()
             inspected_checkbox.setChecked(
                 bool(state.get("inspected", True))
             )
 
             # Decision dropdown
-            decision_selector = QComboBox()
+            decision_selector = SurfaceListComboBox()
+            decision_selector.setAccessibleName("Paintable")
 
             decision_selector.addItem("Paint", DECISION_PAINT)
             decision_selector.addItem("No Paint", DECISION_NO_PAINT)
@@ -2623,18 +2698,21 @@ class MainWindow(QMainWindow):
                 )
             )
 
-            row_layout.addWidget(select_button,1)
             row_layout.addWidget(inspected_checkbox)
+            row_layout.addWidget(select_button,1)
 
             group_editor=method_editor=None
+            edit_row=QGridLayout()
+            edit_row.setContentsMargins(0,0,0,0)
+            edit_row.setHorizontalSpacing(6)
+            edit_row.setVerticalSpacing(3)
             if suggested:
                 from core.standard_spray_patterns import METHOD_LABELS
-                edit_row=QHBoxLayout()
-                edit_row.setSpacing(5)
                 group_label=QLabel("Group")
                 group_label.setToolTip("Painting Group ID")
                 row_layout.addWidget(group_label)
-                group_editor=QSpinBox()
+                group_editor=SurfaceListSpinBox()
+                group_editor.setAccessibleName("Painting Group ID")
                 group_editor.setRange(1,2147483647)
                 group_editor.setKeyboardTracking(False)
                 group_editor.setValue(suggested["group_id"])
@@ -2642,7 +2720,8 @@ class MainWindow(QMainWindow):
                 group_editor.setFixedWidth(66)
                 group_editor.setFixedHeight(25)
                 row_layout.addWidget(group_editor)
-                method_editor=QComboBox()
+                method_editor=SurfaceListComboBox()
+                method_editor.setAccessibleName("Surface type and painting method")
                 method_editor.addItem("Needs review",None)
                 for method,label in METHOD_LABELS.items():
                     method_editor.addItem(label,method)
@@ -2659,14 +2738,17 @@ class MainWindow(QMainWindow):
                     method_editor.clear()
                     method_editor.addItem("Small hole · linked",None)
                     method_editor.setToolTip(suggested["reason"])
-                edit_row.addWidget(method_editor, 3)
-                edit_row.addWidget(decision_selector, 2)
-                outer.addLayout(edit_row)
+                edit_row.addWidget(QLabel("Method"),0,0)
+                edit_row.addWidget(method_editor,1,0)
+                edit_row.setColumnStretch(0,3)
+                edit_row.setColumnStretch(1,2)
                 group_editor.valueChanged.connect(lambda value,pid=patch_id:self._edit_geometry_group(pid,group_id=value))
                 method_editor.currentIndexChanged.connect(lambda _,pid=patch_id,combo=method_editor:
                     self._edit_geometry_group(pid,method=combo.currentData()))
-            else:
-                outer.addWidget(decision_selector)
+            decision_column=1 if suggested else 0
+            edit_row.addWidget(QLabel("Paintable"),0,decision_column)
+            edit_row.addWidget(decision_selector,1,decision_column)
+            outer.addLayout(edit_row)
 
             row.watch_controls()
             self.patch_rows_layout.addWidget(row)
@@ -2678,7 +2760,7 @@ class MainWindow(QMainWindow):
                 "decision": decision_selector,
                 "group":group_editor,
                 "method":method_editor,
-                "type_marker":marker if suggested else None,
+                "type_marker":marker,
             }
 
         self.patch_rows_layout.addStretch()
@@ -2726,8 +2808,9 @@ class MainWindow(QMainWindow):
             record=next(r for r in catalogue["patches"] if r["patch_id"]==patch_id)
             label,color=TYPES[record["type"]]
             marker=self.patch_row_widgets[patch_id]["type_marker"]
-            marker.setStyleSheet(f"color: {color};")
-            marker.setToolTip(label)
+            marker.setText(f"●  {label}")
+            marker.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
+            marker.setToolTip(record["reason"])
             self.patch_row_widgets[patch_id]["select_button"].setToolTip(f"{label} | Surface {patch_id}")
         if self.current_stage2_result is None:
             self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})

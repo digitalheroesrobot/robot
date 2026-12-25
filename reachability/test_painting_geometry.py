@@ -319,6 +319,84 @@ class TestPaintingGeometry(unittest.TestCase):
         window.viewer.select_surface_patch.assert_called_once_with(32)
         window._highlight_patch_row.assert_called_once_with(32,scroll=False)
 
+    def test_surface_hud_editors_scroll_and_show_defaults(self):
+        """Exercise actual isolated Qt widgets, without importing ROS or the 3D viewer."""
+        import ast
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+        try:
+            from PySide6 import QtCore, QtGui, QtWidgets
+        except ImportError:
+            try:
+                from PySide2 import QtCore, QtGui, QtWidgets
+            except ImportError:
+                self.skipTest("Qt widgets unavailable")
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text())
+        names={"SurfaceListComboBox","SurfaceListSpinBox","SurfaceReviewCheckBox","SurfaceSelectionRow","_scroll_surface_list"}
+        ns={**vars(QtCore),**vars(QtGui),**vars(QtWidgets),
+            "DECISION_PAINT":"paint","DECISION_NO_PAINT":"no_paint","DECISION_REQUIRES_INSPECTION":"requires"}
+        nodes=[n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name in names]
+        build=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_build_patch_rows")
+        exec(compile(ast.Module(body=nodes+[build],type_ignores=[]),str(path),"exec"),ns)
+        app=QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        scroll=QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.resize(370,220)
+        body=QtWidgets.QWidget()
+        layout=QtWidgets.QVBoxLayout(body)
+        panel=QtWidgets.QWidget()
+        records=[dict(patch_id=i,type="side_surface",recommended_method="side_surface",group_id=i+1,
+                      reason="Vertical surface") for i in range(8)]
+        decisions=["paint","no_paint","requires"]+["paint"]*5
+        window=SimpleNamespace(patch_inspection={i:dict(inspected=i!=2,decision=decisions[i]) for i in range(8)},
+            _clear_patch_rows=Mock(),patch_inspection_panel=panel,patch_rows_layout=layout,patch_row_widgets={},
+            _effective_geometry_groups=lambda:{"patches":records},_select_patch_in_viewer=Mock(),
+            _on_patch_inspected_changed=Mock(),_on_patch_decision_changed=Mock(),_edit_geometry_group=Mock())
+        ns["_build_patch_rows"](window)
+        scroll.setWidget(body)
+        scroll.show()
+        app.processEvents()
+        try:
+            first=window.patch_row_widgets[0]
+            self.assertEqual(first["checkbox"].text(),"")
+            self.assertTrue(first["checkbox"].isChecked())
+            self.assertIn("Vertical side surface",first["type_marker"].text())
+            self.assertEqual(first["method"].currentData(),"side_surface")
+            self.assertEqual(first["group"].value(),1)
+            for i,expected in enumerate(decisions):
+                self.assertEqual(window.patch_row_widgets[i]["decision"].currentData(),expected)
+            checkbox=first["checkbox"]
+            pos=QtCore.QPointF(checkbox.rect().center())
+            checked=checkbox.grab().toImage().pixelColor(5,5)
+            for typ,buttons in [(QtCore.QEvent.MouseButtonPress,QtCore.Qt.LeftButton),
+                                (QtCore.QEvent.MouseButtonRelease,QtCore.Qt.NoButton)]:
+                app.sendEvent(checkbox,QtGui.QMouseEvent(typ,pos,QtCore.Qt.LeftButton,buttons,QtCore.Qt.NoModifier))
+            self.assertFalse(checkbox.isChecked())
+            self.assertNotEqual(checked,checkbox.grab().toImage().pixelColor(5,5))
+            window._on_patch_inspected_changed.assert_called_once_with(0,False)
+            for editor in (first["decision"],first["method"],first["group"],first["group"].lineEdit()):
+                editor.setFocus()
+                app.processEvents()
+                scroll.verticalScrollBar().setValue(0)
+                pos=editor.rect().center()
+                event=QtGui.QWheelEvent(QtCore.QPointF(pos),QtCore.QPointF(editor.mapToGlobal(pos)),
+                    QtCore.QPoint(0,0),QtCore.QPoint(0,-120),QtCore.Qt.NoButton,QtCore.Qt.NoModifier,
+                    QtCore.Qt.NoScrollPhase,False)
+                app.sendEvent(editor,event)
+                self.assertGreater(scroll.verticalScrollBar().value(),0)
+                self.assertEqual(first["decision"].currentData(),"paint")
+                self.assertEqual(first["method"].currentData(),"side_surface")
+                self.assertEqual(first["group"].value(),1)
+            window._on_patch_decision_changed.assert_not_called()
+            window._edit_geometry_group.assert_not_called()
+        finally:
+            scroll.close()
+            panel.close()
+
     def test_mapper_updates_transparency_in_place(self):
         import ast
         from types import SimpleNamespace
