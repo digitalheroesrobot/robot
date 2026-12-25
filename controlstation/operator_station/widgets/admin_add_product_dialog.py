@@ -15,13 +15,14 @@ from .product_select_dialog import STLPreview
 
 
 class AdminAddProductDialog(QDialog):
-    def __init__(self, megapose_widget=None, parent=None):
+    def __init__(self, megapose_widget=None, parent=None, existing_product_names=None):
         super().__init__(parent)
         self.setWindowTitle("ADD PRODUCT")
         self.setModal(True)
         self.resize(1100, 550)
         self.megapose_widget = megapose_widget
         self.pose_data = None
+        self.existing_product_names = {str(name).casefold() for name in (existing_product_names or [])}
         self.path_value = None
         self._capture_pose_pending = False
         self._camera_host = None
@@ -102,7 +103,8 @@ class AdminAddProductDialog(QDialog):
         )
         preview_layout = QVBoxLayout(self.preview_frame)
         preview_layout.setContentsMargins(2, 2, 2, 2)
-        self.preview = STLPreview(interactive=False)
+        self.preview = STLPreview(interactive=True)
+        self.preview.zoom = 1.15
         self.preview.setMinimumSize(0, 0)
         self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.preview.setStyleSheet("background:#07121A; border:0;")
@@ -194,7 +196,7 @@ class AdminAddProductDialog(QDialog):
         cancel.setFixedSize(112, 40)
         ok.setFixedSize(88, 40)
         cancel.clicked.connect(self.reject)
-        ok.clicked.connect(self.accept)
+        ok.clicked.connect(self._accept_if_valid)
         footer.addWidget(cancel)
         footer.addWidget(ok)
         root.addLayout(footer)
@@ -282,7 +284,7 @@ class AdminAddProductDialog(QDialog):
         values = []
         if all(key in pose for key in ("roll", "pitch", "yaw")):
             for key in ("roll", "pitch", "yaw"):
-                values.append(f"{key.upper()}={float(pose[key]):.2f}°")
+                values.append(f"{float(pose[key]):.2f}°")
         else:
             for key in ("x", "y", "z"):
                 if key in pose:
@@ -297,6 +299,18 @@ class AdminAddProductDialog(QDialog):
             except (TypeError, ValueError):
                 pass
         self.pose_edit.setText("   ".join(values) if values else "Reference pose loaded")
+
+    def _accept_if_valid(self):
+        name = self.name_edit.text().strip()
+        if name.casefold() in self.existing_product_names:
+            QMessageBox.warning(
+                self, "ADD PRODUCT",
+                f"A product named '{name}' already exists. Enter a different name.",
+            )
+            self.name_edit.setFocus()
+            self.name_edit.selectAll()
+            return
+        self.accept()
 
     def _begin_selection(self):
         if self.megapose_widget is not None:
