@@ -169,10 +169,6 @@ class RobotEnvironmentManager(QObject):
             )
             self._log_file = _ReaderManagedLog()
         except OSError as exc:
-            try:
-                log.close()
-            except Exception:
-                pass
             self._process = None
             self._mode = mode
             self.state_changed.emit(
