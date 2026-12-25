@@ -39,6 +39,7 @@ from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
+from openarmx_fk_interfaces.srv import ComputeFkBatch
 
 
 class OpenArmXCSVTcpJsonPath(Node):
@@ -122,14 +123,9 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
 
         self.move_group_client = ActionClient(self, MoveGroup, '/move_action')
-        self.fk_request_pub = self.create_publisher(
-            String, '/openarmx_fk_solver/robot1/request', 10
+        self.fk_client = self.create_client(
+            ComputeFkBatch, '/openarmx_fk_solver/robot1/compute_fk_batch'
         )
-        self.fk_response_sub = self.create_subscription(
-            String, '/openarmx_fk_solver/robot1/response',
-            self._fk_response_callback, 10
-        )
-        self._fk_responses = {}
         self.execute_client = ActionClient(
             self, ExecuteTrajectory, '/execute_trajectory'
         )
@@ -580,112 +576,71 @@ class OpenArmXCSVTcpJsonPath(Node):
         )
         return True
 
-    def _fk_response_callback(self, message):
-        try:
-            response = json.loads(message.data)
-            request_id = str(response.get('request_id', ''))
-            if request_id:
-                self._fk_responses[request_id] = response
-                poses = response.get('poses')
-                pose_count = len(poses) if isinstance(poses, list) else 'invalid'
-                self.get_logger().info(
-                    f'KDL FK response callback received: request_id={request_id}, '
-                    f'poses={pose_count}.'
-                )
-            else:
-                self.get_logger().warning(
-                    'KDL FK response received without a request_id.'
-                )
-        except (TypeError, ValueError):
-            self.get_logger().error('KDL FK solver returned invalid JSON.')
-
     def _get_tcp_fk_batch(self, joint_positions, label):
         if not joint_positions:
             raise RuntimeError(f'{label}: no joint waypoints were supplied.')
 
-        request_id = uuid.uuid4().hex
-        request = String()
-        request.data = json.dumps({
-            'request_id': request_id,
-            'joint_positions': joint_positions,
-        }, separators=(',', ':'))
-
-        request_subscribers = 0
-        response_publishers = 0
-        connected = False
-        for check in range(1, 6):
-            request_subscribers = self.fk_request_pub.get_subscription_count()
-            response_publishers = self.count_publishers('/openarmx_fk_solver/robot1/response')
-            self.get_logger().info(
-                f'{label}: checking KDL FK endpoints '
-                f'({check}/5): request_subscribers={request_subscribers}, '
-                f'response_publishers={response_publishers}.'
-            )
-            if request_subscribers >= 1 and response_publishers >= 1:
-                connected = True
-                break
-            if check < 5 and rclpy.ok():
-                rclpy.spin_once(self, timeout_sec=0.200)
-
-        if not connected:
+        if not self.fk_client.wait_for_service(timeout_sec=10.0):
             raise RuntimeError(
-                f'{label}: Robot 1 KDL FK endpoints are not both connected '
-                f'after 5 checks: request_subscribers={request_subscribers}, '
-                f'response_publishers={response_publishers}. '
-                'Check the persistent solver process and its ROS topics.'
+                f'{label}: Robot 1 KDL FK service '
+                '/openarmx_fk_solver/robot1/compute_fk_batch is unavailable '
+                'after 10.0s.'
             )
 
-        self._fk_responses.pop(request_id, None)
+        request = ComputeFkBatch.Request()
+        request.joint_positions = [
+            float(value)
+            for row in joint_positions
+            for value in row
+        ]
+        if len(request.joint_positions) != len(joint_positions) * 7:
+            raise RuntimeError(
+                f'{label}: expected seven joint values per waypoint.'
+            )
+
         request_started_at = time.monotonic()
-        self.fk_request_pub.publish(request)
+        future = self.fk_client.call_async(request)
         self.get_logger().info(
-            f'{label}: KDL FK request published once '
-            f'(request_id={request_id}, {len(joint_positions)} waypoints).'
+            f'{label}: KDL FK service request sent once '
+            f'({len(joint_positions)} waypoints, '
+            f'{len(request.joint_positions)} joint values).'
         )
 
-        response_deadline = request_started_at + 5.0
-        while rclpy.ok() and request_id not in self._fk_responses:
-            remaining = response_deadline - time.monotonic()
-            if remaining <= 0.0:
-                break
-            rclpy.spin_once(self, timeout_sec=min(0.05, remaining))
-
-        response = self._fk_responses.pop(request_id, None)
+        completed = rclpy.spin_until_future_complete(
+            self, future, timeout_sec=30.0
+        )
         elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
+        if not completed or not future.done():
+            self.fk_client.remove_pending_request(future)
+            raise RuntimeError(
+                f'{label}: KDL FK service did not respond within 30.0s '
+                f'after one request ({len(joint_positions)} waypoints).'
+            )
+
+        try:
+            response = future.result()
+        except Exception as error:
+            raise RuntimeError(
+                f'{label}: KDL FK service call failed: {error}'
+            ) from error
         if response is None:
-            request_subscribers = self.fk_request_pub.get_subscription_count()
-            response_publishers = self.count_publishers('/openarmx_fk_solver/robot1/response')
+            raise RuntimeError(f'{label}: KDL FK service returned no response.')
+        if response.error:
+            raise RuntimeError(f'{label}: KDL FK batch failed: {response.error}')
+        if response.count != len(joint_positions):
             raise RuntimeError(
-                f'{label}: no KDL FK response for request_id={request_id} '
-                f'within 5.0s after one publish '
-                f'({len(joint_positions)} waypoints; '
-                f'request_subscribers={request_subscribers}, '
-                f'response_publishers={response_publishers}).'
-            )
-
-        self.get_logger().info(
-            f'{label}: KDL FK response matched request_id={request_id} '
-            f'after {elapsed_ms:.1f}ms.'
-        )
-        if response.get('error'):
-            raise RuntimeError(
-                f'{label}: KDL FK batch failed: {response["error"]}'
-            )
-
-        values = response.get('poses')
-        if not isinstance(values, list) or len(values) != len(joint_positions):
-            actual = len(values) if isinstance(values, list) else 'invalid'
-            raise RuntimeError(
-                f'{label}: KDL FK returned {actual} poses for '
+                f'{label}: KDL FK returned {response.count} poses for '
                 f'{len(joint_positions)} waypoints.'
+            )
+        if len(response.poses) != response.count * 7:
+            raise RuntimeError(
+                f'{label}: KDL FK returned an invalid flattened pose array '
+                f'({len(response.poses)} values for {response.count} poses).'
             )
 
         poses = []
-        for index, row in enumerate(values):
-            if not isinstance(row, list) or len(row) != 7:
-                raise RuntimeError(
-                    f'{label}: KDL FK result {index + 1} has an invalid pose.'
-                )
+        for index in range(response.count):
+            row = response.poses[index * 7:(index + 1) * 7]
             if not all(math.isfinite(float(value)) for value in row):
                 raise RuntimeError(
                     f'{label}: KDL FK result {index + 1} is non-finite.'
@@ -700,10 +655,9 @@ class OpenArmXCSVTcpJsonPath(Node):
             ) = map(float, row[3:])
             poses.append(pose)
 
-        elapsed_ms = (time.monotonic() - total_started_at) * 1000.0
         self.get_logger().info(
-            f'{label}: KDL FK calculated {len(poses)} waypoints in one batch '
-            f'in {elapsed_ms:.2f} ms ({elapsed_ms / len(poses):.3f} ms/waypoint).'
+            f'{label}: KDL FK service response received '
+            f'({len(poses)} poses, {elapsed_ms:.1f}ms, one request).'
         )
         return poses
 
