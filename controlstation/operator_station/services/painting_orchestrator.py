@@ -802,7 +802,7 @@ class PaintingOrchestrator(QObject):
     @staticmethod
     def _process_argument(raw_command, name):
         import re
-        match = re.search(rf"(?:^|\\s){re.escape(name)}(?:=|\\s+)([^\\s;]+)", raw_command)
+        match = re.search(rf"(?:^|\s){re.escape(name)}(?:=|\s+)([^\s;]+)", raw_command)
         return match.group(1).strip("'\\\"") if match else None
 
     def _find_existing_robot_processes(self):
@@ -817,7 +817,7 @@ class PaintingOrchestrator(QObject):
             if not entry.name.isdigit():
                 continue
             try:
-                raw = (entry / "cmdline").read_bytes().replace(b"\\0", b" ").decode(
+                raw = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(
                     "utf-8", errors="replace"
                 )
             except OSError:
