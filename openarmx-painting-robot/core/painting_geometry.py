@@ -297,3 +297,54 @@ def surface_click_patch(labels,cell_id):
         return None
     patch=int(labels[int(cell_id)])
     return patch if patch>=0 else None
+
+# Robot ownership is independent of the geometry classification and Group ID.
+ROBOT_AREA_COLORS = {"robot1": "#4BA8FF", "robot2": "#2AC5A0", "robot3": "#F59E42"}
+
+
+def robot_area_colors(labels, assignments):
+    labels = np.asarray(labels)
+    colors = np.tile(np.array([132, 143, 155], dtype=np.uint8), (len(labels), 1))
+    for robot, color in ROBOT_AREA_COLORS.items():
+        ids = [int(pid) for pid, owner in assignments.items() if owner == robot]
+        colors[np.isin(labels, ids)] = [int(color[i:i+2], 16) for i in (1, 3, 5)]
+    return colors
+
+
+def robot_painting_mask(labels, allowed, assignments, robot):
+    """Restrict paintable targets; leave the complete CAD collision mesh intact."""
+    labels, allowed = np.asarray(labels), np.asarray(allowed, dtype=bool)
+    if labels.shape != allowed.shape or robot not in ROBOT_AREA_COLORS:
+        raise ValueError("Invalid robot painting area context.")
+    return allowed & np.isin(labels, [int(p) for p, owner in assignments.items() if owner == robot])
+
+
+def assign_robot_area(assignments, selected, eligible, catalogue, robot):
+    """One owner per surface. Linked small holes follow their parent flange."""
+    if robot is not None and robot not in ROBOT_AREA_COLORS:
+        raise ValueError("Unknown painting robot.")
+    eligible, selected = set(map(int, eligible)), set(map(int, selected))
+    pairs = [(int(p["patch_id"]), int(p["attached_to"])) for p in catalogue.get("patches", [])
+             if p.get("attached_to") is not None]
+    # Close the selection over linked surfaces, not unrelated members of a group.
+    for child, parent in pairs:
+        if child in selected or parent in selected:
+            selected.update((child, parent))
+    updated = {int(p): r for p, r in assignments.items() if int(p) in eligible and r in ROBOT_AREA_COLORS}
+    for pid in selected & eligible:
+        if robot is None:
+            updated.pop(pid, None)
+        else:
+            updated[pid] = robot
+    return updated, selected & eligible
+
+
+def painting_area_fingerprint(vertices, faces, labels, unit):
+    """Never reuse surface ownership against a differently indexed mesh."""
+    import hashlib
+    digest = hashlib.sha256(str(unit).encode("utf-8"))
+    for data, dtype in ((vertices, "<f8"), (faces, "<i8"), (labels, "<i8")):
+        array = np.ascontiguousarray(data, dtype=dtype)
+        digest.update(str(array.shape).encode("ascii"))
+        digest.update(array.tobytes())
+    return digest.hexdigest()

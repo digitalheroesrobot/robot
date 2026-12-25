@@ -46,6 +46,21 @@ class CatalogueTests(unittest.TestCase):
         self.assertTrue(r["loaded_from_file"]);self.assertFalse(r["executable"])
         self.assertEqual(group_availability(r)[1]["fully_available_x_m"],[[.405,.5]])
         self.assertEqual(r["stations"],self.result["stations"])
+    def test_pre_assignment_catalogue_requires_owned_surfaces_and_same_original_context(self):
+        # Old full-product mask included a second surface which now belongs to another robot.
+        self.f=np.vstack([self.f,self.f])
+        self.labels=np.array([41,42])
+        self.allowed=np.array([True,False])
+        full=np.array([True,True])
+        self.result["reuse_context"]=context_signature(self.v,self.f,self.labels,full,self.profile,5.,45.)
+        with self.assertRaises(ValueError):
+            self.load()
+        self.assertTrue(self.load(legacy_allowed=full)["loaded_from_file"])
+        with self.assertRaises(ValueError):
+            self.load(allowed=np.array([False,True]),legacy_allowed=full)
+        with self.assertRaises(ValueError):
+            self.load(vertices=self.v+1,legacy_allowed=full)
+
     def test_selected_window_export_and_reload(self):
         from core.atx_group_availability import catalogue_filename,selected_pose_rows,selected_windows
         # Add an extra station so the chosen window differs from recommendation.

@@ -329,6 +329,7 @@ class ProductViewer(QWidget):
     product_transform_changed = Signal(object)
     patch_selected = Signal(int)
     surface_reclicked = Signal(int)
+    surface_shift_clicked = Signal(int)
     route_readiness_changed = Signal(bool)
     spray_samples_changed = Signal()
     hole_insertion_depth_changed = Signal(float, float)
@@ -445,9 +446,10 @@ class ProductViewer(QWidget):
         self._surface_selection_mesh = None
         self._surface_selection_base_rgb = None
         self._surface_excluded_ids = set()
+        self._surface_robot_assignments = None
         self._last_surface_click = None
         self._surface_click_observer = SurfaceClickObserver(
-            self.plotter.interactor, self._on_surface_picker_click)
+            self.plotter.interactor, self._on_surface_picker_click, with_modifiers=True)
         interactor = self.plotter.iren.interactor
 
         # Interactive spray-path input. Spray input owns the viewport
@@ -4913,6 +4915,7 @@ class ProductViewer(QWidget):
         self._selected_surface_group = None
         self._last_surface_click = None
         self._surface_excluded_ids = set()
+        self._surface_robot_assignments = None
 
         self.display_mode = "patches"
         self._set_trajectory_controls_visible(False)
@@ -4931,6 +4934,11 @@ class ProductViewer(QWidget):
         self._painting_patch_rgb=face_type_colors(self.patch_labels,catalogue)
         self._render_product(reset_camera=False)
 
+    def set_surface_robot_assignments(self, assignments):
+        """Display exclusive robot ownership while retaining original cell IDs."""
+        self._surface_robot_assignments = None if assignments is None else dict(assignments)
+        self._refresh_surface_picker_colors()
+
     def set_surface_exclusions(self,patch_ids):
         """Tint explicitly excluded surfaces without altering classification."""
         excluded=set(map(int,patch_ids))
@@ -4945,7 +4953,12 @@ class ProductViewer(QWidget):
                 or self._surface_selection_base_rgb is None):
             return
         from core.painting_geometry import surface_picker_rgba
-        colors=surface_picker_rgba(self._surface_selection_base_rgb,self.patch_labels,
+        base=self._surface_selection_base_rgb
+        owners=getattr(self,"_surface_robot_assignments",None)
+        if owners is not None:
+            from core.painting_geometry import robot_area_colors
+            base=robot_area_colors(self.patch_labels,owners)
+        colors=surface_picker_rgba(base,self.patch_labels,
                                      getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
                                      self._surface_excluded_ids)
         # Modify the active mapper's cell colors, not the CAD actor, scene or
@@ -12496,7 +12509,7 @@ class ProductViewer(QWidget):
         self._refresh_interactive_recorded_path_actor()
         return result
 
-    def _on_surface_picker_click(self, position):
+    def _on_surface_picker_click(self, position, shift=False):
         """Pick the same original CAD cell as the ATX picker, after camera release."""
         if (self.display_mode!="patches" or self.patch_labels is None
                 or self._pose_actor is None or self._interactive_spray_active
@@ -12520,6 +12533,10 @@ class ProductViewer(QWidget):
             patch_id=surface_click_patch(self.patch_labels,picker.GetCellId())
             if patch_id is None:
                 self._last_surface_click=None
+                return
+            if shift:
+                self._last_surface_click=None
+                self.surface_shift_clicked.emit(patch_id)
                 return
             now=time.monotonic()
             previous=self._last_surface_click
@@ -14895,6 +14912,9 @@ class ProductViewer(QWidget):
                 _,inverse=np.unique(self.patch_labels,return_inverse=True)
                 base=palette[inverse.reshape(-1)%len(palette)]
             self._surface_selection_base_rgb=base
+            if getattr(self,"_surface_robot_assignments",None) is not None:
+                from core.painting_geometry import robot_area_colors
+                base=robot_area_colors(self.patch_labels,self._surface_robot_assignments)
             polydata.cell_data["Surface Selection RGBA"]=surface_picker_rgba(
                 base,self.patch_labels,getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
                 self._surface_excluded_ids)

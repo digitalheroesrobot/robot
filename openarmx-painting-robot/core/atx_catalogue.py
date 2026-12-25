@@ -56,7 +56,7 @@ def _same_pose(a,b):
 
 
 def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,robot,motion,
-                   cancel_event,*,tilt_deg,progress_callback,side_speed_bounds=None,robot_name="robot1"):
+                   cancel_event,*,tilt_deg,progress_callback,side_speed_bounds=None,robot_name="robot1",legacy_allowed=None):
     """Validate structure and context; legacy files rebuild only sparse CAD controls."""
     def stop():
         if cancel_event.is_set():raise RuntimeError("ATX load cancelled")
@@ -193,7 +193,10 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     result["best_zone_sampled_m"]=[[float(grid[b[0]]),float(grid[b[-1]])] for b in bands]
     signature=context_signature(vertices,faces,labels,allowed,profile,spacing,tilt_deg)
     if "reuse_context" in result:
-        _require(result["reuse_context"]==signature,"CAD mesh, paintable surfaces or spray settings changed since ATX")
+        legacy_signature=(context_signature(vertices,faces,labels,legacy_allowed,profile,spacing,tilt_deg)
+                          if legacy_allowed is not None else None)
+        _require(result["reuse_context"]==signature or (legacy_signature is not None and result["reuse_context"]==legacy_signature),
+                 "CAD mesh, paintable surfaces or spray settings changed since ATX")
         _require(not legacy_methods,"Saved ATX selection methods missing")
     else:
         progress_callback("[ATX LOAD] Legacy JSON: checking sparse CAD controls only (no IK scan).")

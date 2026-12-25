@@ -234,6 +234,7 @@ class SurfaceSelectionRow(QFrame):
     """Focus a surface from anywhere in its row without consuming editor clicks."""
     surfaceFocused=Signal(int)
     groupFocused=Signal(int)
+    surfaceShiftFocused=Signal(int)
 
     def __init__(self,surface_id,parent=None):
         super().__init__(parent)
@@ -245,6 +246,11 @@ class SurfaceSelectionRow(QFrame):
             widget.installEventFilter(self)
 
     def eventFilter(self,watched,event):
+        if (event.type()==QEvent.MouseButtonPress and event.button()==Qt.LeftButton
+                and (watched is self or isinstance(watched,(QLabel,QPushButton)))
+                and event.modifiers() & Qt.ShiftModifier):
+            self.surfaceShiftFocused.emit(self.surface_id)
+            return True
         if (event.type()==QEvent.MouseButtonDblClick and event.button()==Qt.LeftButton
                 and (watched is self or isinstance(watched,(QLabel,QPushButton)))):
             self.groupFocused.emit(self.surface_id)
@@ -330,12 +336,11 @@ WORKFLOW_STAGES = [
         "action": "ANALYZE GEOMETRY",
     },
     {
-        "name": "SURFACE IDENTIFICATION",
+        "name": "ASSIGN PAINTING AREA",
         "description": (
-            "Inspect each geometric patch and assign its "
-            "painting decision."
+            "Select CAD surfaces with Shift-click and assign them to Robot 1, 2 or 3."
         ),
-        "action": "IDENTIFY PAINTABLE SURFACES",
+        "action": "ASSIGN PAINTING AREA",
     },
     {
         "name": "ROUTE GENERATION",
@@ -358,7 +363,7 @@ WORKFLOW_STAGES = [
 PIPELINE_ITEMS = [
     "Product loading",
     "Geometry inspection",
-    "Paintable surface identification",
+    "Assign painting area",
     "Spray trajectory generation",
 ]
 
@@ -631,6 +636,7 @@ class MainWindow(QMainWindow):
         self._reachability_stop_event = None
 
         self.patch_inspection = {}
+        self.painting_area_assignments = {}
         self.patch_row_widgets = {}
         self.selected_patch_id = None
 
@@ -1021,6 +1027,11 @@ class MainWindow(QMainWindow):
                 return
             self._atx_handoff=None
             self._manual_atx_mesh=None
+            restart_empty_route=self.active_stage==STAGE_SPRAY_TRAJECTORY and self.viewer._interactive_spray_active
+            if restart_empty_route:
+                self.viewer.finish_interactive_spray_path()
+        else:
+            restart_empty_route=False
         self.selected_robot = name
         if hasattr(self, "analyse_trajectory_button"):
             self._refresh_analysis_buttons()
@@ -1030,6 +1041,7 @@ class MainWindow(QMainWindow):
                 self.world_robot_settings_path, self.world_robot_settings
             )
             self._refresh_selected_robot_pose_display()
+            if restart_empty_route:self._start_interactive_spray_path()
             if robot_transition:self._refresh_workflow_ui()
             self.status_bar.showMessage(
                 f"ACTIVE ROBOT FRAME: {name.upper()} | PRODUCT POSE UPDATED",
@@ -1277,6 +1289,7 @@ class MainWindow(QMainWindow):
             self._on_viewer_patch_selected
         )
         self.viewer.surface_reclicked.connect(self._on_viewer_surface_reclicked)
+        self.viewer.surface_shift_clicked.connect(self._toggle_selected_surface)
         self.viewer.route_readiness_changed.connect(
             self._on_manual_route_readiness_changed
         )
@@ -2035,20 +2048,43 @@ class MainWindow(QMainWindow):
         # PAINTING SELECTION SUMMARY
         # ----------------------------------------------------
         self.patch_progress_label = QLabel(
-            "SURFACES REVIEWED: 0 / 0 (0%)"
+            "PAINTING AREAS ASSIGNED: 0 / 0"
         )
         self.patch_progress_label.setObjectName("MetricValue")
         patch_layout.addWidget(self.patch_progress_label)
-        surface_hint=QLabel("Select a surface here or in 3D; other surfaces become transparent. Click it again in 3D to toggle Paint / No Paint on recognized, reviewed surfaces.")
+        surface_hint=QLabel("Click a surface to select it. Shift-click adds/removes surfaces; double-click selects its Group ID. Assign the selection to a robot below.")
         surface_hint.setWordWrap(True)
         patch_layout.addWidget(surface_hint)
+        from core.painting_geometry import ROBOT_AREA_COLORS
+        self.robot_area_controls=QWidget()
+        area_layout=QVBoxLayout(self.robot_area_controls)
+        area_layout.setContentsMargins(0,0,0,0)
+        area_layout.setSpacing(5)
+        buttons=QHBoxLayout()
+        self.robot_area_buttons=[]
+        for i,(robot,color) in enumerate(ROBOT_AREA_COLORS.items(),1):
+            button=QPushButton(f"Robot {i}")
+            button.setStyleSheet(f"QPushButton {{ color: {color}; border: 1px solid {color}; padding: 6px; font-weight: bold; }}")
+            button.clicked.connect(lambda checked=False,r=robot:self._assign_selected_painting_area(r))
+            buttons.addWidget(button)
+            self.robot_area_buttons.append(button)
+        area_layout.addLayout(buttons)
+        self.robot_area_counts=QLabel()
+        self.robot_area_counts.setWordWrap(True)
+        area_layout.addWidget(self.robot_area_counts)
+        clear_button=QPushButton("Clear selected assignment")
+        clear_button.clicked.connect(lambda:self._assign_selected_painting_area(None))
+        area_layout.addWidget(clear_button)
+        self.robot_area_buttons.append(clear_button)
+        patch_layout.addWidget(self.robot_area_controls)
+        self.robot_area_controls.hide()
 
         # ----------------------------------------------------
         # PAINTING SELECTION STATUS
         # Exactly one status label
         # ----------------------------------------------------
         self.patch_inspection_status_label = QLabel(
-            "PAINTING SELECTION INCOMPLETE"
+            "PAINTING AREA ASSIGNMENT INCOMPLETE"
         )
         self.patch_inspection_status_label.setObjectName(
             "PatchInspectionStatus"
@@ -2189,7 +2225,7 @@ class MainWindow(QMainWindow):
         # functions use "patch_inspection".
         # ----------------------------------------------------
         patch_section = self._make_collapsible_section(
-            "PAINTING SURFACES",
+            "PAINTING AREAS",
             "patch_inspection",
             patch_content,
         )
@@ -2638,6 +2674,7 @@ class MainWindow(QMainWindow):
             row.setObjectName("PatchRow")
             row.surfaceFocused.connect(self._select_patch_in_viewer)
             row.groupFocused.connect(self._on_viewer_surface_reclicked)
+            row.surfaceShiftFocused.connect(self._toggle_selected_surface)
 
             outer=QVBoxLayout(row)
             outer.setContentsMargins(8,6,8,6)
@@ -2666,6 +2703,9 @@ class MainWindow(QMainWindow):
                 marker=QLabel("●  Unclassified surface")
                 marker.setStyleSheet("color: #AFC3D0; font-size: 13px;")
             outer.addWidget(marker)
+            owner_badge=QLabel("Unassigned")
+            owner_badge.hide()
+            outer.addWidget(owner_badge)
 
             select_button.clicked.connect(
                 lambda checked=False, pid=patch_id:
@@ -2788,6 +2828,7 @@ class MainWindow(QMainWindow):
                 "group":group_editor,
                 "method":method_editor,
                 "type_marker":marker,
+                "owner":owner_badge,
             }
 
         self.patch_rows_layout.addStretch()
@@ -2894,6 +2935,7 @@ class MainWindow(QMainWindow):
 
         self._highlighted_patch_row_ids=selected_ids
         self._highlighted_patch_row_id=primary if primary in selected_ids else None
+        self._refresh_area_buttons()
         if scroll and primary in selected_ids:
             self._expand_patch_inspection_section()
             self.patch_inspection_panel.show()
@@ -3062,6 +3104,13 @@ class MainWindow(QMainWindow):
             return
 
         self._sync_surface_selection_colors()
+        if self.current_stage2_result is not None:
+            eligible=self._eligible_painting_areas()
+            updated={p:r for p,r in self.painting_area_assignments.items() if p in eligible}
+            if updated!=self.painting_area_assignments:
+                self.painting_area_assignments=updated
+                self._atx_handoff=None
+                self._save_painting_areas()
         self._refresh_patch_progress()
         if self.current_stage2_result is None:
             # Selection before Stage 2 does not bypass its classification.
@@ -3069,7 +3118,7 @@ class MainWindow(QMainWindow):
 
         self._persist_patch_inspection()
 
-        all_inspected = self._all_patches_inspected()
+        all_inspected = self._painting_area_ready()
 
         self.stage_completed[
             STAGE_SURFACE_IDENTIFICATION
@@ -3079,13 +3128,12 @@ class MainWindow(QMainWindow):
 
         if all_inspected:
             self.status_bar.showMessage(
-                "PAINTING SELECTION COMPLETE  |  "
-                "100% OF SURFACES REVIEWED  |  "
+                 "PAINTING AREAS ASSIGNED  |  "
                 "SPRAY TRAJECTORY AVAILABLE"
             )
         else:
             self.status_bar.showMessage(
-                "PAINTING SELECTION INCOMPLETE"
+                "PAINTING AREA ASSIGNMENT INCOMPLETE"
             )
 
         if self.active_stage == STAGE_SURFACE_IDENTIFICATION:
@@ -3100,40 +3148,139 @@ class MainWindow(QMainWindow):
             for item in self.patch_inspection.values()
         )
 
+    def _eligible_painting_areas(self):
+        if self.current_stage2_result is None:
+            return set()
+        labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+        allowed=np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE
+        return {int(p) for p in np.unique(labels[allowed])
+                if self.patch_inspection.get(int(p),{}).get("inspected")
+                and self.patch_inspection[int(p)]["decision"]==DECISION_PAINT}
+
+    def _painting_area_ready(self):
+        eligible=self._eligible_painting_areas()
+        return bool(eligible) and self._all_patches_inspected() and all(
+            self.painting_area_assignments.get(p) in ("robot1","robot2","robot3") for p in eligible)
+
+    def _robot_paintable_mask(self, labels, allowed):
+        from core.painting_geometry import robot_painting_mask
+        return robot_painting_mask(labels,allowed,self.painting_area_assignments,self.selected_robot)
+
+    def _toggle_selected_surface(self, patch_id):
+        if self._operation_running or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
+            return
+        if patch_id not in self.patch_inspection:
+            return
+        selected=set(getattr(self,"_highlighted_patch_row_ids",set()))
+        selected.symmetric_difference_update({patch_id})
+        if not selected:
+            self._show_full_product_view()
+            return
+        primary=patch_id if patch_id in selected else min(selected)
+        self.viewer.set_selected_surface_group(selected,primary)
+        self.selected_patch_id=primary
+        self._highlight_patch_rows(selected,primary)
+        self.status_bar.showMessage(f"{len(selected)} SURFACES SELECTED · CHOOSE A ROBOT")
+
+    def _painting_area_editable(self):
+        return not (self._operation_running or self.interactive_spray_path is not None
+                    or getattr(self.viewer,"_interactive_spray_records",[])
+                    or getattr(self.viewer,"_interactive_pending_spray_strokes",[])
+                    or getattr(self.viewer,"_interactive_spray_stroke_input_poses",[]))
+
+    def _assign_selected_painting_area(self, robot):
+        if self.current_stage2_result is None or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
+            return
+        if not self._painting_area_editable():
+            QMessageBox.warning(self,"Assign Painting Area","Clear the current spray route before changing its robot assignments.")
+            return
+        from core.painting_geometry import assign_robot_area
+        selected=set(getattr(self,"_highlighted_patch_row_ids",set()))
+        updated,changed=assign_robot_area(self.painting_area_assignments,selected,
+            self._eligible_painting_areas(),self._effective_geometry_groups(),robot)
+        if not changed:
+            self.status_bar.showMessage("Select reviewed paintable surfaces first.",8000)
+            return
+        self.painting_area_assignments=updated
+        self._atx_handoff=None
+        self._side_optimization_handoff=None
+        self._manual_atx_mesh=None
+        self._save_painting_areas()
+        self._refresh_patch_progress()
+        self._refresh_workflow_ui()
+        self._show_surface_identification_summary()
+        owner=robot.upper() if robot else "UNASSIGNED"
+        self.status_bar.showMessage(f"{len(changed)} SURFACES · {owner}",8000)
+
+    def _painting_area_storage(self):
+        from core.painting_geometry import painting_area_fingerprint
+        path=Path(self.result_manager.result_path(self.current_stl_path,stage_number=2,
+                                                  filename="painting_area_assignments.json"))
+        fingerprint=painting_area_fingerprint(self.current_mesh.vertices,self.current_mesh.faces,
+                                               self.current_stage1_result["patch_labels"],self.coordinate_unit)
+        return path,fingerprint
+
+    def _save_painting_areas(self):
+        try:
+            path,fingerprint=self._painting_area_storage()
+            path.parent.mkdir(parents=True,exist_ok=True)
+            temporary=path.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"mesh_sha256":fingerprint,
+                "assignments":self.painting_area_assignments},indent=2),encoding="utf-8")
+            temporary.replace(path)
+        except Exception as exc:
+            self.status_bar.showMessage(f"PAINTING AREA SAVE FAILED: {exc}",15000)
+
+    def _restore_painting_areas(self):
+        try:
+            path,fingerprint=self._painting_area_storage()
+            if path.exists():
+                data=json.loads(path.read_text(encoding="utf-8"))
+                if data.get("mesh_sha256")==fingerprint:
+                    self.painting_area_assignments={int(p):r for p,r in data["assignments"].items()
+                        if int(p) in self.patch_inspection and r in ("robot1","robot2","robot3")}
+        except Exception as exc:
+            self.status_bar.showMessage(f"PAINTING AREA RESTORE FAILED: {exc}",15000)
+
+    def _refresh_area_display(self):
+        from core.painting_geometry import ROBOT_AREA_COLORS
+        active=self.current_stage2_result is not None
+        self.robot_area_controls.setVisible(active and self.active_stage==STAGE_SURFACE_IDENTIFICATION)
+        eligible=self._eligible_painting_areas()
+        owners=self.painting_area_assignments
+        for pid,widgets in self.patch_row_widgets.items():
+            owner=owners.get(pid) if active and pid in eligible else None
+            badge=widgets["owner"]
+            badge.setVisible(active)
+            badge.setText(owner.upper() if owner else ("Unassigned" if pid in eligible else "Not assigned"))
+            badge.setStyleSheet("font-weight: 600; color: "+ROBOT_AREA_COLORS.get(owner,"#AFC3D0"))
+        if active:
+            self.viewer.set_surface_robot_assignments({p:r for p,r in owners.items() if p in eligible})
+        counts=[sum(owners.get(p)==r for p in eligible) for r in ROBOT_AREA_COLORS]
+        self.robot_area_counts.setText(f"R1 {counts[0]}   ·   R2 {counts[1]}   ·   R3 {counts[2]}   ·   Unassigned {len(eligible)-sum(counts)}")
+        self._refresh_area_buttons()
+
+    def _refresh_area_buttons(self):
+        if not hasattr(self,"robot_area_buttons"):
+            return
+        enabled=(self.active_stage==STAGE_SURFACE_IDENTIFICATION and self.current_stage2_result is not None
+                 and self._painting_area_editable() and bool(getattr(self,"_highlighted_patch_row_ids",set())))
+        self.robot_area_controls.setVisible(self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION)
+        for button in self.robot_area_buttons:
+            button.setEnabled(enabled)
+
     def _refresh_patch_progress(self):
-        """Update the percentage of patches selected for painting."""
-
-        total = len(self.patch_inspection)
-
-        selected = sum(
-            1
-            for state in self.patch_inspection.values()
-            if state.get("inspected", True)
-        )
-
-        percentage = (
-            round(selected * 100 / total)
-            if total > 0
-            else 0
-        )
-
-        self.patch_progress_label.setText(
-            f"SURFACES REVIEWED: {selected} / {total} "
-            f"({percentage}%)"
-        )
-
+        eligible=self._eligible_painting_areas()
+        selected=sum(p in self.painting_area_assignments for p in eligible)
+        percentage=round(100*selected/len(eligible)) if eligible else 0
+        pending=sum(not r.get("inspected") for r in self.patch_inspection.values())
+        self.patch_progress_label.setText(f"PAINTING AREAS ASSIGNED: {selected} / {len(eligible)} · {pending} to review")
         self.patch_progress_bar.setValue(percentage)
-
-        all_selected = self.current_stage2_result is not None and total > 0 and selected == total
-
-        self.stage_completed[
-            STAGE_SURFACE_IDENTIFICATION
-        ] = all_selected
-
+        self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=self._painting_area_ready()
+        self._refresh_area_display()
         self._refresh_stage2_action_visibility()
+        self._refresh_area_buttons()
 
-    
-    
     # ========================================================
     # STAGE 2 MANUAL DECISION APPLICATION
     # ========================================================
@@ -3524,6 +3671,7 @@ class MainWindow(QMainWindow):
         self.pending_stage3_parameters = None
 
         self.patch_inspection = {}
+        self.painting_area_assignments = {}
         self.patch_row_widgets = {}
         self.selected_patch_id = None
 
@@ -3910,11 +4058,7 @@ class MainWindow(QMainWindow):
 
         if stage_index == STAGE_SPRAY_TRAJECTORY:
 
-            all_patches_inspected = (
-                self.current_stage2_result is not None
-                and bool(self.patch_inspection)
-                and self._all_patches_inspected()
-            )
+            all_patches_inspected = self._painting_area_ready()
 
             return (
                 self.current_mesh is not None
@@ -3955,6 +4099,16 @@ class MainWindow(QMainWindow):
                 recorded_path_button.setChecked(True)
 
         if stage_index == STAGE_SURFACE_IDENTIFICATION:
+            if self._painting_area_editable():
+                if self.viewer._interactive_spray_active:
+                    self.viewer.finish_interactive_spray_path()
+                    self.viewer.interaction_mode_panel.hide()
+                self.viewer.show_surface_patches(self.current_mesh,self.current_stage1_result["patch_labels"],
+                    painting_catalogue=self._effective_geometry_groups())
+                self._highlight_patch_rows((),scroll=False)
+                self._sync_surface_selection_colors()
+                self._refresh_patch_progress()
+            self._expand_patch_inspection_section()
             self._show_surface_identification_summary()
 
         elif stage_index == STAGE_GEOMETRY_INSPECTION:
@@ -4062,11 +4216,7 @@ class MainWindow(QMainWindow):
         # SYNCHRONIZE STAGE 2 COMPLETION
         # ----------------------------------------------------
 
-        all_patches_inspected = (
-            self.current_stage2_result is not None
-            and bool(self.patch_inspection)
-            and self._all_patches_inspected()
-        )
+        all_patches_inspected = self._painting_area_ready()
 
         self.stage_completed[
             STAGE_SURFACE_IDENTIFICATION
@@ -4082,7 +4232,7 @@ class MainWindow(QMainWindow):
             # simulation begins. Stage 2 remains the editing stage.
             self._set_patch_inspection_readonly(True)
         elif self.active_stage == STAGE_SURFACE_IDENTIFICATION:
-            self._set_patch_inspection_readonly(False)
+            self._set_patch_inspection_readonly(not self._painting_area_editable() if self.current_stage2_result is not None else False)
 
         # ----------------------------------------------------
         # MAIN ACTION BUTTON
@@ -4125,7 +4275,7 @@ class MainWindow(QMainWindow):
             if self.current_stage2_result is None:
 
                 self.start_analysis_button.setText(
-                    "IDENTIFY PAINTABLE SURFACES"
+                    "ASSIGN PAINTING AREA"
                 )
 
                 self.start_analysis_button.setEnabled(
@@ -4150,7 +4300,7 @@ class MainWindow(QMainWindow):
             else:
 
                 self.start_analysis_button.setText(
-                    "PATCH INSPECTION IN PROGRESS"
+                    "PAINTING AREA ASSIGNMENT IN PROGRESS"
                 )
 
                 self.start_analysis_button.setEnabled(False)
@@ -4354,7 +4504,7 @@ class MainWindow(QMainWindow):
         ):
 
             self._set_workflow_status(
-                "STATUS: ALL PATCHES INSPECTED",
+                "STATUS: PAINTING AREAS ASSIGNED",
                 "#00E676",
             )
 
@@ -4364,7 +4514,7 @@ class MainWindow(QMainWindow):
         ):
 
             self._set_workflow_status(
-                "STATUS: PATCH INSPECTION IN PROGRESS",
+                "STATUS: PAINTING AREA ASSIGNMENT IN PROGRESS",
                 "#FFD740",
             )
 
@@ -4381,7 +4531,7 @@ class MainWindow(QMainWindow):
         elif self.active_stage == STAGE_SURFACE_IDENTIFICATION:
 
             self._set_workflow_status(
-                "STATUS: READY FOR SURFACE IDENTIFICATION",
+                "STATUS: READY TO ASSIGN PAINTING AREAS",
                 "#00E5FF",
             )
 
@@ -4405,6 +4555,7 @@ class MainWindow(QMainWindow):
 
         self._refresh_pipeline()
         self._refresh_stage2_action_visibility()
+        self._refresh_area_buttons()
 
 
 
@@ -4413,11 +4564,11 @@ class MainWindow(QMainWindow):
         Refresh the Stage 2 inspection message and action button.
 
         If Stage 2 inspection is incomplete:
-            - Show PATCH INSPECTION IN PROGRESS
+            - Show PAINTING AREA ASSIGNMENT IN PROGRESS
             - Hide the main action button
 
         If all patches are inspected:
-            - Hide PATCH INSPECTION IN PROGRESS
+            - Hide PAINTING AREA ASSIGNMENT IN PROGRESS
             - Show SPRAY TRAJECTORY
         """
 
@@ -4448,7 +4599,7 @@ class MainWindow(QMainWindow):
 
             return
 
-        all_inspected = self._all_patches_inspected()
+        all_inspected = self._painting_area_ready()
 
         if all_inspected:
 
@@ -4463,13 +4614,13 @@ class MainWindow(QMainWindow):
         else:
 
             self.start_analysis_button.setText(
-                "PATCH INSPECTION IN PROGRESS"
+                "PAINTING AREA ASSIGNMENT IN PROGRESS"
             )
             self.start_analysis_button.setEnabled(False)
             self.start_analysis_button.setVisible(True)
 
             self.patch_inspection_status_label.setText(
-                "PATCH INSPECTION IN PROGRESS"
+                "PAINTING AREA ASSIGNMENT IN PROGRESS"
             )
 
             self.patch_inspection_status_label.setStyleSheet(
@@ -4584,7 +4735,7 @@ class MainWindow(QMainWindow):
                 return
 
             # Verify the actual inspection records.
-            all_inspected = self._all_patches_inspected()
+            all_inspected = self._painting_area_ready()
 
             if not all_inspected:
 
@@ -4597,8 +4748,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(
                     self,
                     "Patch Inspection Incomplete",
-                    "All patches must be inspected before "
-                    "generating the spray trajectory.",
+                    "Review all surfaces and assign every paintable surface to a robot before generating the spray trajectory.",
                 )
 
                 return
@@ -4614,6 +4764,7 @@ class MainWindow(QMainWindow):
             # Apply the operator's final Stage 2 decisions, then enter the
             # interactive stage; its entry handler starts recording once.
             self._apply_manual_patch_decisions()
+            self._refresh_patch_progress()
             self._persist_patch_inspection()
             self._select_workflow_stage(STAGE_SPRAY_TRAJECTORY)
             return
@@ -5041,10 +5192,11 @@ class MainWindow(QMainWindow):
             # Present the grouped surface list immediately, before Stage 2.
             # Existing Stage 2 validation remains mandatory.
             self._initialize_patch_inspection()
+            self._restore_painting_areas()
             self._sync_surface_selection_colors()
             self._expand_patch_inspection_section()
             self._show_analysis_summary(report)
-            self._expand_summary_section()
+            self._expand_patch_inspection_section()
             self._finish_operation_ui(True)
 
             self.status_bar.showMessage(
@@ -5182,14 +5334,14 @@ class MainWindow(QMainWindow):
             # automatic baseline. Since no patches are inspected
             # yet, the automatic labels remain unchanged.
             self._apply_manual_patch_decisions()
+            self._refresh_patch_progress()
             self._persist_patch_inspection()
 
             self._show_surface_identification_summary()
             self._finish_operation_ui(True)
 
             self.status_bar.showMessage(
-                f"STAGE 2 AUTOMATIC CLASSIFICATION COMPLETE  |  "
-                f"{len(self.patch_inspection)} SURFACES REQUIRE REVIEW"
+                f"ASSIGN PAINTING AREA  |  SHIFT-CLICK SURFACES AND CHOOSE ROBOT 1, 2 OR 3"
             )
 
         except Exception as exc:
@@ -5206,7 +5358,7 @@ class MainWindow(QMainWindow):
         self._finish_operation_ui(False)
 
         self.workflow_status_label.setText(
-            "STATUS: SURFACE IDENTIFICATION FAILED"
+            "STATUS: PAINTING AREA PREPARATION FAILED"
         )
 
         QMessageBox.critical(
@@ -6027,7 +6179,7 @@ class MainWindow(QMainWindow):
                 vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
                 faces=np.asarray(self.current_mesh.faces,int).copy()
                 labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-                allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+                allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
                 profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
                 footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
                 profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -6876,7 +7028,7 @@ class MainWindow(QMainWindow):
             vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
             faces=np.asarray(self.current_mesh.faces,int).copy()
             labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
-            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
             actor=self.viewer.get_product_transform().copy()
             product=self._product_world_transform_m(actor)
             robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
@@ -6891,6 +7043,8 @@ class MainWindow(QMainWindow):
                                  if r.get("recommended_method") is not None and r.get("attached_to") is None}
                 group_assignments={r["patch_id"]:r["group_id"] for r in catalogue["patches"] if r.get("attached_to") is None}
                 target_allowed=independent_painting_targets(labels,allowed,catalogue)
+                if not np.any(target_allowed):
+                    raise ValueError("No independent paintable surfaces assigned to "+self.selected_robot.upper()+".")
                 dialog=StandardWaypointDialog(vertices,faces,labels,target_allowed,self,
                     world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True,
                     recommended_methods=recommendations,group_assignments=group_assignments or None,
@@ -7114,7 +7268,8 @@ class MainWindow(QMainWindow):
             vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
             faces=np.asarray(self.current_mesh.faces,int).copy()
             labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
-            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            full_allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            allowed=self._robot_paintable_mask(labels,full_allowed)
             actor=self.viewer.get_product_transform().copy()
             product=self._product_world_transform_m(actor)
             robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
@@ -7140,6 +7295,7 @@ class MainWindow(QMainWindow):
             worker=OperationWorker(prepare_atx_report,load_catalogue,context,path,vertices,faces,labels,allowed,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,self._atx_stop,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),robot_name=self.selected_robot,
+                legacy_allowed=full_allowed,
                 side_speed_bounds=(float(self.robot_settings["at2_min_paint_speed_mm_s"]),
                     float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),
                 progress_callback=lambda line:self._worker.progress.emit(line))
@@ -7224,7 +7380,7 @@ class MainWindow(QMainWindow):
             self._atx_progress.show()
             vertices,faces,_=handoff["preview"]
             labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
-            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(profile,float(profile["standoff_mm"]))["included_angle_deg"])
             side_context=(vertices.copy(),faces.copy(),labels,allowed,profile,
@@ -7315,7 +7471,7 @@ class MainWindow(QMainWindow):
         settings["product_world"]=handoff["world_settings"]["product_world"]
         factor=float(MM_PER_UNIT[self.coordinate_unit])
         labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-        allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+        allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
         profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
         profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(profile,float(profile["standoff_mm"]))["included_angle_deg"])
         signature=context_signature(np.asarray(self.current_mesh.vertices,float)*factor,
@@ -7480,7 +7636,7 @@ class MainWindow(QMainWindow):
             from core.standard_waypoints import generate_and_screen, preview_world_camera
             from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
             labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
             vertices=np.asarray(self.current_mesh.vertices,float).copy()
             faces=np.asarray(self.current_mesh.faces,int).copy()
             if not np.any(allowed):
@@ -7909,9 +8065,9 @@ class MainWindow(QMainWindow):
                 sprayer_profile=parameters["sprayer_profile"],
                 coating_process=parameters["coating_process"],
                 excluded_face_mask=(
-                    np.asarray(
-                        self.current_stage2_result["face_status_labels"]
-                    ) != FACE_PAINTABLE_CANDIDATE
+                    ~self._robot_paintable_mask(
+                        np.asarray(self.current_stage1_result["patch_labels"]),
+                        np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE)
                     if isinstance(self.current_stage2_result, dict)
                     and self.current_stage2_result.get("face_status_labels") is not None
                     else None
@@ -8661,7 +8817,7 @@ class MainWindow(QMainWindow):
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
             labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-            allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
+            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
             motion=workspace_motion_settings(self.world_robot_settings)
             def hole_sample_validator(point,quaternion):
                 nonlocal hole_checks
@@ -9153,7 +9309,8 @@ class MainWindow(QMainWindow):
             f"PAINT: {paint_count:,}\n"
             f"UNPAINT: {no_paint_count:,}\n"
             f"REVIEW REQUIRED: {requires_count:,}\n"
-            f"DECIDED: {inspected:,} / {total:,}"
+            f"DECIDED: {inspected:,} / {total:,}\n"
+            f"ASSIGNED: {sum(p in self.painting_area_assignments for p in self._eligible_painting_areas())} / {len(self._eligible_painting_areas())}"
         )
 
 

@@ -33,6 +33,54 @@ class TestPaintingGeometry(unittest.TestCase):
     def classify(self,v,f,classification='curved',vertical=(0,0,1)):
         return classify_painting_geometry(v,f,np.full(len(f),13),[dict(patch_id=13,classification=classification)],vertical)
 
+    def test_robot_ownership_exclusive_and_linked_holes(self):
+        from core.painting_geometry import assign_robot_area, robot_painting_mask, robot_area_colors
+        catalogue={"patches":[{"patch_id":5,"attached_to":2},{"patch_id":2},{"patch_id":3}]}
+        owners,assigned=assign_robot_area({},[2,9],{2,3,5},catalogue,"robot1")
+        self.assertEqual(owners,{2:"robot1",5:"robot1"})
+        self.assertEqual(assigned,{2,5})
+        owners,_=assign_robot_area(owners,[5,3],{2,3,5},catalogue,"robot3")
+        self.assertEqual(owners,{2:"robot3",3:"robot3",5:"robot3"})
+        labels=np.array([2,3,5,7]); approved=np.array([True,False,True,True])
+        np.testing.assert_array_equal(robot_painting_mask(labels,approved,owners,"robot3"),[True,False,True,False])
+        self.assertFalse(robot_painting_mask(labels,approved,owners,"robot1").any())
+        colors=robot_area_colors(labels,owners)
+        np.testing.assert_array_equal(colors[0],colors[2])
+        self.assertFalse(np.array_equal(colors[0],colors[3]))
+        owners,_=assign_robot_area(owners,[2],{2,3,5},catalogue,None)
+        self.assertEqual(owners,{3:"robot3"})
+
+    def test_shift_selection_toggles_without_replacing_previous_selection(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        method=next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n,ast.FunctionDef)
+                    and n.name=="_toggle_selected_surface")
+        ns={"STAGE_SURFACE_IDENTIFICATION":2}
+        exec(compile(ast.Module(body=[method],type_ignores=[]),str(path),"exec"),ns)
+        window=SimpleNamespace(_operation_running=False,active_stage=2,patch_inspection={1:{},2:{}},
+                               _highlighted_patch_row_ids={1},viewer=Mock(),status_bar=Mock(),_show_full_product_view=Mock())
+        def highlight(ids,primary):window._highlighted_patch_row_ids=set(ids)
+        window._highlight_patch_rows=highlight
+        toggle=ns["_toggle_selected_surface"]
+        toggle(window,2)
+        self.assertEqual(window._highlighted_patch_row_ids,{1,2})
+        toggle(window,1)
+        self.assertEqual(window._highlighted_patch_row_ids,{2})
+        toggle(window,2)
+        window._show_full_product_view.assert_called_once()
+
+    def test_assignment_mesh_fingerprint_changes_with_geometry_or_units(self):
+        from core.painting_geometry import painting_area_fingerprint
+        v,f=square()
+        labels=[1,2]
+        key=painting_area_fingerprint(v,f,labels,"mm")
+        self.assertEqual(key,painting_area_fingerprint(v.copy(),f.copy(),labels,"mm"))
+        self.assertNotEqual(key,painting_area_fingerprint(v,f,[2,1],"mm"))
+        self.assertNotEqual(key,painting_area_fingerprint(v,f,labels,"m"))
+
     def test_inward_and_outward_cylinder(self):
         for inward,kind,method in [(True,'hole','internal_circular'),(False,'circle','circular')]:
             v,f=cylinder(inward=inward); p=self.classify(v,f)['patches'][0]
@@ -248,7 +296,7 @@ class TestPaintingGeometry(unittest.TestCase):
             _pose_actor=actor,_interactive_spray_active=False,_hook_pick_active=False,isVisible=lambda:True,
             _last_surface_click=None,selected_patch_id=None,_patch_cell_picker=picker,
             plotter=SimpleNamespace(interactor=widget,iren=SimpleNamespace(interactor=interactor),renderer=object()),
-            patch_selected=Mock(),surface_reclicked=Mock())
+            patch_selected=Mock(),surface_reclicked=Mock(),surface_shift_clicked=Mock())
         def focus(pid):
             view.selected_patch_id=pid
             view._last_surface_click=None
@@ -267,6 +315,9 @@ class TestPaintingGeometry(unittest.TestCase):
             handler(view,(50,50))
             handler(view,(50,50))
             self.assertEqual(view.surface_reclicked.emit.call_count,1)
+            handler(view,(50,50),shift=True)
+            view.surface_shift_clicked.emit.assert_called_once_with(20)
+            self.assertEqual(view.patch_selected.emit.call_count,3)
             picker.GetActor.return_value=object()
             handler(view,(50,50))
             self.assertIsNone(view._last_surface_click)
@@ -315,7 +366,7 @@ class TestPaintingGeometry(unittest.TestCase):
         exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),"exec"),ns)
         rows={i:{"row":Mock(),"select_button":Mock()} for i in (1,2,3)}
         window=SimpleNamespace(patch_row_widgets=rows,viewer=Mock(display_mode="patches",patch_labels=[1,2,3]),
-                               status_bar=Mock())
+                               status_bar=Mock(),_refresh_area_buttons=Mock())
         window._highlight_patch_rows=lambda ids,primary=None,scroll=True:ns["_highlight_patch_rows"](window,ids,primary,scroll)
         window._highlight_patch_rows((1,2),1,False)
         self.assertEqual(window._highlighted_patch_row_ids,{1,2})
@@ -356,11 +407,11 @@ class TestPaintingGeometry(unittest.TestCase):
         tree=ast.parse(path.read_text())
         row=next(n for n in ast.walk(tree) if isinstance(n,ast.ClassDef) and n.name=="SurfaceSelectionRow")
         node=next(n for n in row.body if isinstance(n,ast.FunctionDef) and n.name=="eventFilter")
-        ns=dict(QEvent=SimpleNamespace(MouseButtonPress=1,MouseButtonDblClick=2),Qt=SimpleNamespace(LeftButton=1),
+        ns=dict(QEvent=SimpleNamespace(MouseButtonPress=1,MouseButtonDblClick=2),Qt=SimpleNamespace(LeftButton=1,ShiftModifier=2),
                 QLabel=type("Label",(),{}),QPushButton=type("Button",(),{}))
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
-        widget=SimpleNamespace(surface_id=32,surfaceFocused=Mock(),groupFocused=Mock())
-        event=SimpleNamespace(type=lambda:1,button=lambda:1)
+        widget=SimpleNamespace(surface_id=32,surfaceFocused=Mock(),groupFocused=Mock(),surfaceShiftFocused=Mock())
+        event=SimpleNamespace(type=lambda:1,button=lambda:1,modifiers=lambda:0)
         self.assertFalse(ns["eventFilter"](widget,object(),event))
         widget.surfaceFocused.emit.assert_called_once_with(32)
         event.button=lambda:2
@@ -422,7 +473,7 @@ class TestPaintingGeometry(unittest.TestCase):
         window=SimpleNamespace(patch_inspection={i:dict(inspected=i!=2,decision=decisions[i]) for i in range(8)},
             _clear_patch_rows=Mock(),patch_inspection_panel=panel,patch_rows_layout=layout,patch_row_widgets={},
             _effective_geometry_groups=lambda:{"patches":records},_select_patch_in_viewer=Mock(),
-            _on_viewer_surface_reclicked=Mock(),_on_patch_inspected_changed=Mock(),_on_patch_decision_changed=Mock(),_edit_geometry_group=Mock())
+            _on_viewer_surface_reclicked=Mock(),_toggle_selected_surface=Mock(),_on_patch_inspected_changed=Mock(),_on_patch_decision_changed=Mock(),_edit_geometry_group=Mock())
         ns["_build_patch_rows"](window)
         scroll.setWidget(body)
         scroll.show()
