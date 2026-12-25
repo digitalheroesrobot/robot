@@ -127,6 +127,11 @@ def main():
 
     trajectory_runner = CsvJsonTrajectoryManager(window)
     painting_orchestrator = PaintingOrchestrator(window)
+    startup_recovery_ok = painting_orchestrator.recover_stale_state()
+    window.set_operation_safety_check(
+        lambda: painting_orchestrator.can_switch_mode
+    )
+    window.set_shutdown_guard(lambda: painting_orchestrator.can_shutdown)
 
     fk_solver_processes = {}
     fk_solver_log_readers = {}
@@ -205,7 +210,7 @@ def main():
 
     def on_trajectory_process_state(state, message):
         window.set_trajectory_process_state(state, message)
-        if state in ("FAILED", "STOP_FAILED", "RESET_FAILED"):
+        if state in ("FAILED", "RESET_FAILED"):
             QMessageBox.critical(window, "ROBOT OPERATION REQUIRES ATTENTION", message)
 
     def on_painting_orchestrator_state(state, message):
@@ -215,11 +220,11 @@ def main():
                 visualization.arm_product_motion()
             else:
                 visualization.resume_product_motion()
-        elif state in ("PAUSING", "PAUSED", "PAUSE_FAILED", "STOPPING", "STOP_FAILED", "STOPPED"):
+        elif state in ("PAUSING", "PAUSED", "PAUSE_FAILED"):
             visualization.pause_product_motion()
         elif state == "READY":
             visualization.reset_product_pose()
-        if state in ("FAILED", "PAUSE_FAILED", "STOP_FAILED", "RESET_FAILED"):
+        if state in ("FAILED", "PAUSE_FAILED", "RESET_FAILED"):
             QMessageBox.critical(window, "ROBOT OPERATION REQUIRES ATTENTION", message)
 
     def on_home_process_state(state, message):
@@ -255,7 +260,7 @@ def main():
     trajectory_runner.home_state_changed.connect(on_home_process_state)
     # window.start_requested.connect(trajectory_runner.start)
     window.start_requested.connect(painting_orchestrator.start)
-    window.stop_requested.connect(painting_orchestrator.stop)
+    window.pause_resume_requested.connect(painting_orchestrator.pause_or_resume)
     window.reset_requested.connect(request_return_home)
     visualization.start()
     app.aboutToQuit.connect(visualization.stop)
@@ -290,5 +295,15 @@ def main():
     environment.shutdown_progress.connect(window.update_shutdown_progress)
     environment.shutdown_complete.connect(window.finish_shutdown)
     window.showMaximized()
-    QTimer.singleShot(0, lambda: environment.activate("REAL"))
+    if startup_recovery_ok:
+        QTimer.singleShot(0, lambda: environment.activate("REAL"))
+    else:
+        QTimer.singleShot(
+            0,
+            lambda: QMessageBox.critical(
+                window,
+                "STARTUP RECOVERY BLOCKED",
+                painting_orchestrator.startup_recovery_error,
+            ),
+        )
     return app.exec()
