@@ -37,13 +37,11 @@ class TrajectoryVisualizationManager(QObject):
     tcp_speed_changed = Signal(int, object)
 
     # Select which robot visualizations are active for the current test.
-    PATH_COLORS = (
-        (1.0, 0.15, 0.10),
-        (0.10, 0.80, 1.00),
-        (0.20, 1.00, 0.25),
-        (1.00, 0.70, 0.10),
-        (0.80, 0.20, 1.00),
-    )
+    PATH_COLORS = ((0.66, 0.84, 0.66),)
+    ACTUAL_TCP_PATH_COLOR = (0.0, 0.50, 0.0)
+    TCP_PATH_SAMPLE_DISTANCE = 0.0005
+    TCP_PATH_MAX_POINTS = 20000
+    TCP_PATH_PUBLISH_PERIOD = 0.2
     MESH_SCALE = 0.001
     PRODUCT_TF_FRAME = "operator_station_workpiece"
 
@@ -60,8 +58,12 @@ class TrajectoryVisualizationManager(QObject):
         self._tf_listener = None
         self._transform_stamped_type = None
         self._speed_timer = None
+        self._tcp_path_timer = None
         self._robot_painting_active = {robot: False for robot in (1, 2, 3)}
         self._tcp_last_samples = {}
+        self._actual_tcp_path_points = {robot: [] for robot in ACTIVE_ROBOTS}
+        self._actual_tcp_path_markers = {}
+        self._actual_tcp_path_last_publish = {robot: 0.0 for robot in ACTIVE_ROBOTS}
         self._speed_lock = threading.Lock()
         self._product_pose = None
         self._publishers = {}
@@ -143,6 +145,9 @@ class TrajectoryVisualizationManager(QObject):
             self._speed_timer = node.create_timer(
                 speed_update_period, self._sample_robot_tcp_speeds
             )
+            self._tcp_path_timer = node.create_timer(
+                0.025, self._sample_actual_tcp_paths
+            )
             # RViz may start before robot_state_publisher restores robot-base TF
             # after a REAL/SIMULATION switch. Replay cached markers until it does.
             self._marker_timer = node.create_timer(
@@ -203,6 +208,20 @@ class TrajectoryVisualizationManager(QObject):
                     robot: self._make_trajectory_markers(robot, points_by_robot[robot])
                     for robot in ACTIVE_ROBOTS
                 }
+                self._actual_tcp_path_points = {
+                    robot: [] for robot in ACTIVE_ROBOTS
+                }
+                self._actual_tcp_path_last_publish = {
+                    robot: 0.0 for robot in ACTIVE_ROBOTS
+                }
+                self._actual_tcp_path_markers = {
+                    robot: self._make_actual_tcp_path_marker(robot)
+                    for robot in ACTIVE_ROBOTS
+                }
+                for robot in ACTIVE_ROBOTS:
+                    self._trajectory_markers[robot].append(
+                        self._actual_tcp_path_markers[robot]
+                    )
                 # Remove markers from the previously selected product/path set.
                 self._clear_pending = {robot: True for robot in ACTIVE_ROBOTS}
 
@@ -220,8 +239,17 @@ class TrajectoryVisualizationManager(QObject):
         if robot not in self._robot_painting_active:
             return
         with self._speed_lock:
+            was_active = self._robot_painting_active[robot]
             self._robot_painting_active[robot] = bool(active)
             self._tcp_last_samples.pop(robot, None)
+        if active and not was_active:
+            with self._lock:
+                self._actual_tcp_path_points[robot].clear()
+                marker = self._actual_tcp_path_markers.get(robot)
+                if marker is not None:
+                    marker.points.clear()
+                self._actual_tcp_path_last_publish[robot] = 0.0
+            self._publish_all()
         if not active:
             self.tcp_speed_changed.emit(robot, None)
 
@@ -267,6 +295,60 @@ class TrajectoryVisualizationManager(QObject):
                 for index in range(3)
             ))
             self.tcp_speed_changed.emit(robot, distance / dt * 1000.0)
+
+    def _sample_actual_tcp_paths(self):
+        """Record the measured TCP trace while each robot is painting."""
+        if self._tf_buffer is None or self._node is None:
+            return
+
+        now = time.monotonic()
+        changed = False
+        for robot in ACTIVE_ROBOTS:
+            with self._speed_lock:
+                active = self._robot_painting_active.get(robot, False)
+            if not active:
+                continue
+            try:
+                transform = self._tf_buffer.lookup_transform(
+                    ROBOT_FRAMES[robot], ROBOT_TCP_FRAMES[robot],
+                    self._time_type(),
+                )
+                translation = transform.transform.translation
+                position = (
+                    float(translation.x), float(translation.y), float(translation.z)
+                )
+                if not all(math.isfinite(value) for value in position):
+                    continue
+            except Exception:
+                continue
+
+            with self._lock:
+                points = self._actual_tcp_path_points.get(robot)
+                marker = self._actual_tcp_path_markers.get(robot)
+                if points is None or marker is None:
+                    continue
+                if points:
+                    previous = points[-1]
+                    distance = math.sqrt(sum(
+                        (position[index] - previous[index]) ** 2
+                        for index in range(3)
+                    ))
+                    if distance < self.TCP_PATH_SAMPLE_DISTANCE:
+                        continue
+                points.append(position)
+                if len(points) > self.TCP_PATH_MAX_POINTS:
+                    del points[0]
+                point = self._point_type()
+                point.x, point.y, point.z = position
+                marker.points.append(point)
+                if len(marker.points) > self.TCP_PATH_MAX_POINTS:
+                    del marker.points[0]
+                if now - self._actual_tcp_path_last_publish[robot] >= self.TCP_PATH_PUBLISH_PERIOD:
+                    self._actual_tcp_path_last_publish[robot] = now
+                    changed = True
+
+        if changed:
+            self._publish_all()
 
     def _time_type(self):
         from rclpy.time import Time
@@ -550,6 +632,22 @@ class TrajectoryVisualizationManager(QObject):
         marker.color.a = 1.0
         return marker
 
+    def _make_actual_tcp_path_marker(self, robot):
+        marker = self._marker_type()
+        marker.header.frame_id = ROBOT_FRAMES[robot]
+        marker.ns = f"operator_station_robot{robot}_actual_tcp_path"
+        marker.id = 0
+        marker.type = self._marker_type.LINE_STRIP
+        marker.action = self._marker_type.ADD
+        marker.scale.x = 0.0025
+        (
+            marker.color.r,
+            marker.color.g,
+            marker.color.b,
+        ) = self.ACTUAL_TCP_PATH_COLOR
+        marker.color.a = 1.0
+        return marker
+
     def _make_trajectory_markers(self, robot, points):
         """Build path markers in the robot's own base frame, with no World compensation."""
         grouped = {}
@@ -582,9 +680,9 @@ class TrajectoryVisualizationManager(QObject):
             waypoints.scale.x = 0.006
             waypoints.scale.y = 0.006
             waypoints.scale.z = 0.006
-            waypoints.color.r = 0.0
-            waypoints.color.g = 1.0
-            waypoints.color.b = 0.0
+            waypoints.color.r = 0.66
+            waypoints.color.g = 0.84
+            waypoints.color.b = 0.66
             waypoints.color.a = 1.0
 
             for item in group_points:
@@ -598,39 +696,6 @@ class TrajectoryVisualizationManager(QObject):
 
             markers.extend((line, waypoints))
 
-            # Limit orientation arrows to about 30 per group to keep RViz responsive.
-            arrow_step = max(1, len(group_points) // 30)
-            for point_index in range(0, len(group_points), arrow_step):
-                item = group_points[point_index]
-                arrow = self._marker_type()
-                arrow.header.frame_id = frame_id
-                arrow.ns = namespace + "_tcp_orientation"
-                arrow.id = point_index
-                arrow.type = self._marker_type.ARROW
-                arrow.action = self._marker_type.ADD
-                arrow.pose.position.x, arrow.pose.position.y, arrow.pose.position.z = (
-                    item["position"]
-                )
-                correction = (
-                    0.0, -math.sin(math.pi / 4.0), 0.0, math.cos(math.pi / 4.0)
-                )
-                orientation = self._quaternion_multiply(
-                    item["orientation"], correction
-                )
-                (
-                    arrow.pose.orientation.x,
-                    arrow.pose.orientation.y,
-                    arrow.pose.orientation.z,
-                    arrow.pose.orientation.w,
-                ) = self._normalize_quaternion(orientation)
-                arrow.scale.x = 0.025
-                arrow.scale.y = 0.0025
-                arrow.scale.z = 0.0025
-                arrow.color.r = red
-                arrow.color.g = green
-                arrow.color.b = blue
-                arrow.color.a = 1.0
-                markers.append(arrow)
 
         return markers
 
@@ -739,6 +804,9 @@ class TrajectoryVisualizationManager(QObject):
         if self._speed_timer is not None:
             self._speed_timer.cancel()
             self._speed_timer = None
+        if self._tcp_path_timer is not None:
+            self._tcp_path_timer.cancel()
+            self._tcp_path_timer = None
         if self._marker_timer is not None:
             self._marker_timer.cancel()
             self._marker_timer = None
@@ -768,6 +836,9 @@ class TrajectoryVisualizationManager(QObject):
         self._marker_timer = None
         self._speed_timer = None
         self._tcp_last_samples.clear()
+        self._actual_tcp_path_points = {robot: [] for robot in ACTIVE_ROBOTS}
+        self._actual_tcp_path_markers = {}
+        self._actual_tcp_path_last_publish = {robot: 0.0 for robot in ACTIVE_ROBOTS}
         self._robot_painting_active = {robot: False for robot in (1, 2, 3)}
         self._transform_stamped_type = None
         self._product_pose = None
