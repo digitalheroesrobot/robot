@@ -97,8 +97,18 @@ class ProductCatalog:
                     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                         raise ValueError(f"metadata.json has an invalid {key} value.")
                 entry_names = [name for name in names if Path(name).name == "entry.json"]
-                if not entry_names:
-                    raise ValueError("The .traj package must contain entry.json in each angle/speed directory.")
+                speed_directories = {
+                    str(Path(name).parent)
+                    for name in names
+                    if len(Path(name).parts) >= 2
+                    and Path(name).name.replace(".", "", 1).lstrip("-").isdigit()
+                    and Path(name).parent.name.replace(".", "", 1).lstrip("-").isdigit()
+                }
+                if not speed_directories or any(
+                    f"{directory}/entry.json" not in names
+                    for directory in speed_directories
+                ):
+                    raise ValueError("Every numeric angle/speed directory must contain entry.json.")
                 for entry_name in entry_names:
                     entry = json.loads(archive.read(entry_name).decode("utf-8"))
                     if not isinstance(entry, dict) or not entry:
