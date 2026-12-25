@@ -681,7 +681,7 @@ class OpenArmXCSVTcpJsonPath(Node):
             ) = map(float, row[3:])
             poses.append(pose)
 
-        elapsed_ms = (time.monotonic() - batch_started_at) * 1000.0
+        elapsed_ms = (time.monotonic() - total_started_at) * 1000.0
         self.get_logger().info(
             f'{label}: KDL FK calculated {len(poses)} waypoints in one batch '
             f'in {elapsed_ms:.2f} ms ({elapsed_ms / len(poses):.3f} ms/waypoint).'
