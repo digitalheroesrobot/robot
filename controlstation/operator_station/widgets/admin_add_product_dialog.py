@@ -207,12 +207,19 @@ class AdminAddProductDialog(QDialog):
         filename, _ = QFileDialog.getOpenFileName(
             self, "Select STL", str(Path.home()), "STL files (*.stl *.STL)"
         )
-        if filename:
-            self.stl_edit.setText(filename)
-            try:
-                self.preview.set_path(filename)
-            except Exception as exc:
-                QMessageBox.warning(self, "STL PREVIEW", str(exc))
+        if not filename:
+            return
+        try:
+            # Load into a temporary preview first so a failed selection cannot
+            # destroy the currently displayed, previously valid STL.
+            candidate = STLPreview(filename, interactive=True)
+        except Exception as exc:
+            QMessageBox.warning(self, "INVALID STL", str(exc))
+            return
+        self.preview.path = candidate.path
+        self.preview.triangles = candidate.triangles
+        self.preview.update()
+        self.stl_edit.setText(filename)
 
     def _choose_path(self):
         filename, _ = QFileDialog.getOpenFileName(
@@ -224,10 +231,8 @@ class AdminAddProductDialog(QDialog):
                 from ..services.product_catalog import ProductCatalog
                 metadata = ProductCatalog.validate_traj_package(filename)
             except Exception as exc:
-                self.path_value = None
-                self.path_edit.clear()
-                self.pose_data = None
-                self._display_pose(None)
+                # Keep the last valid package and its pose when a new choice
+                # fails validation.
                 QMessageBox.warning(self, "INVALID TRAJECTORY", str(exc))
                 return
             self.path_value = filename
@@ -302,6 +307,12 @@ class AdminAddProductDialog(QDialog):
 
     def _accept_if_valid(self):
         name = self.name_edit.text().strip()
+        if not self.stl_edit.text().strip():
+            QMessageBox.warning(
+                self, "ADD PRODUCT",
+                "Select an STL file before adding the product.",
+            )
+            return
         if not name:
             QMessageBox.warning(
                 self, "ADD PRODUCT",
