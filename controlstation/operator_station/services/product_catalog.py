@@ -100,15 +100,16 @@ class ProductCatalog:
                 speed_directories = {
                     str(Path(name).parent)
                     for name in names
-                    if len(Path(name).parts) >= 2
-                    and Path(name).name.replace(".", "", 1).lstrip("-").isdigit()
+                    if Path(name).suffix.lower() == ".csv"
+                    and len(Path(name).parts) >= 3
                     and Path(name).parent.name.replace(".", "", 1).lstrip("-").isdigit()
+                    and Path(name).parent.parent.name.replace(".", "", 1).lstrip("-").isdigit()
                 }
                 if not speed_directories or any(
                     f"{directory}/entry.json" not in names
                     for directory in speed_directories
                 ):
-                    raise ValueError("Every numeric angle/speed directory must contain entry.json.")
+                    raise ValueError("Every numeric angle/speed directory must contain entry.json and trajectory CSV files.")
                 for entry_name in entry_names:
                     entry = json.loads(archive.read(entry_name).decode("utf-8"))
                     if not isinstance(entry, dict) or not entry:
