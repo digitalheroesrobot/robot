@@ -582,15 +582,13 @@ class OpenArmXCSVTcpJsonPath(Node):
         if not joint_positions:
             raise RuntimeError(f'{label}: no joint waypoints were supplied.')
 
-        flat_positions = [
-            float(value)
-            for row in joint_positions
-            for value in row
-        ]
-        if len(flat_positions) != len(joint_positions) * 7:
-            raise RuntimeError(
-                f'{label}: expected seven joint values per waypoint.'
-            )
+        flat_positions = []
+        for index, row in enumerate(joint_positions):
+            if not isinstance(row, (list, tuple)) or len(row) != 7:
+                raise RuntimeError(
+                    f'{label}: waypoint {index + 1} must contain seven joint values.'
+                )
+            flat_positions.extend(float(value) for value in row)
 
         request_id = uuid.uuid4().hex
         batch_started_at = time.monotonic()
