@@ -95,6 +95,7 @@ if ros2 pkg prefix openarmx_bimanual_moveit_config &>/dev/null; then
         done
     }
     trap cleanup_robots EXIT
+trap 'exit 143' TERM
 
     # Launch the existing Robot 1 simulation without changing its configuration.
     if [[ "${OPENARMX_EMBEDDED_RVIZ:-0}" == "1" ]]; then
