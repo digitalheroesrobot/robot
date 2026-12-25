@@ -46,7 +46,6 @@ class PaintingOrchestrator(QObject):
     SCRIPTS_DIR = WORKSPACE / "openarmx-control" / "scripts"
     SETUP_FILE = WORKSPACE / "install" / "setup.bash"
     IPC_DIR = Path("/tmp/openarmx_operator_station")
-    STOP_TIMEOUT_SECONDS = 5.0
     PAUSE_TIMEOUT_SECONDS = 60.0
 
     def __init__(self, parent=None):
@@ -66,8 +65,7 @@ class PaintingOrchestrator(QObject):
         self._current = {robot: None for robot in ACTIVE_ROBOTS}
         self._reset_processes = {}
         self._reset_launch_failures = []
-        self._stop_unverified_robots = []
-        self._stop_started_at = None
+        self._startup_recovery_error = None
         self._pause_started_at = None
         self._pause_wait_started_at = None
         self._timer = QTimer(self)
@@ -129,7 +127,6 @@ class PaintingOrchestrator(QObject):
         self._objects.clear()
         self._last_object_speed_mm_s = None
         self._emit_metrics(None)
-        self._stop_unverified_robots.clear()
         self._timer.start()
         self._set_state(
             "RUNNING",
@@ -137,9 +134,6 @@ class PaintingOrchestrator(QObject):
             f"Active robots: {ACTIVE_ROBOTS}.",
         )
         return True
-
-    def stop(self):
-        return self.pause_or_resume()
 
     def pause_or_resume(self):
         if self._state == "PAUSED":
@@ -281,9 +275,9 @@ class PaintingOrchestrator(QObject):
                     "and stop motion before requesting HOME.",
                 )
                 return False
-        if self._state not in ("STOPPED", "PAUSED", "PAUSE_FAILED", "RESET_FAILED"):
+        if self._state not in ("PAUSED", "PAUSE_FAILED", "RESET_FAILED"):
             self.state_changed.emit(
-                "FAILED", f"RESET is available only after all robots are paused or safely stopped; current state={self._state}."
+                "FAILED", f"RESET is available only after all robots are paused; current state={self._state}."
             )
             return False
         if not ACTIVE_ROBOTS:
@@ -582,14 +576,6 @@ class PaintingOrchestrator(QObject):
         except OSError:
             return ""
 
-    def _stop_was_verified(self, current):
-        phase = self._read_marker(current["phase_file"])
-        if phase in ("PLANNING", "WAITING_FOR_TRIGGER", "COMPLETED"):
-            return True
-        if phase in ("APPROACH_EXECUTING", "PAINT_EXECUTING"):
-            return self._read_marker(current["stop_ack_file"]) == "MOVEIT_TERMINAL_STATE_CONFIRMED"
-        return False
-
     def _cleanup_task_files(self, current):
         for path in (
             current["ready_file"], current["trigger_file"],
@@ -601,88 +587,6 @@ class PaintingOrchestrator(QObject):
                 path.unlink()
             except FileNotFoundError:
                 pass
-
-    def _poll_stop(self):
-        reported_failures = []
-        for robot, current in self._current.items():
-            if current is None:
-                continue
-
-            verified = self._stop_was_verified(current)
-            return_code = current["process"].poll()
-            failure_marker = self._read_marker(current["stop_failed_file"])
-            if failure_marker and not verified:
-                reported_failures.append(robot)
-                if current.get("stop_failure_logged") != failure_marker:
-                    self._write_log(
-                        "ROBOT_STOP_FAILED_REPORTED",
-                        f"robot={robot} pid={current['process'].pid}; controller reported STOP failure immediately.",
-                    )
-                    current["stop_failure_logged"] = failure_marker
-
-            # The acknowledgement is written before the controller exits.
-            # Never discard the process record until both conditions are met.
-            if verified:
-                if return_code is None:
-                    continue
-                if not current.get("log_closed"):
-                    current["log"].close()
-                    current["log_closed"] = True
-                task = current["task"]
-                self._write_log(
-                    "ROBOT_STOPPED",
-                    f"robot={robot} object_id={task['object_id']} return_code={return_code} "
-                    f"phase={self._read_marker(current['phase_file'])!r}; STOP ACK confirmed.",
-                )
-                self._cleanup_task_files(current)
-                self._current[robot] = None
-                continue
-
-            if return_code is not None:
-                if not current.get("log_closed"):
-                    current["log"].close()
-                    current["log_closed"] = True
-                if not current.get("exit_unverified_logged"):
-                    task = current["task"]
-                    self._write_log(
-                        "ROBOT_STOP_UNVERIFIED",
-                        f"robot={robot} object_id={task['object_id']} return_code={return_code} "
-                        f"phase={self._read_marker(current['phase_file'])!r}; "
-                        "controller exited without STOP ACK. Retaining task state.",
-                    )
-                    current["exit_unverified_logged"] = True
-                if robot not in self._stop_unverified_robots:
-                    self._stop_unverified_robots.append(robot)
-                reported_failures.append(robot)
-
-        if any(current is not None for current in self._current.values()):
-            if reported_failures and self._state == "STOPPING":
-                failed_robots = tuple(sorted(set(reported_failures)))
-                self._set_state(
-                    "STOP_FAILED",
-                    f"Controller reported STOP failure for robot(s) {failed_robots}. "
-                    "Retry STOP now; controller processes remain alive where possible.",
-                )
-            if (
-                self._state == "STOPPING"
-                and self._stop_started_at is not None
-                and time.monotonic() - self._stop_started_at >= self.STOP_TIMEOUT_SECONDS
-            ):
-                self._set_state(
-                    "STOP_FAILED",
-                    "STOP acknowledgement was not confirmed for every active robot. "
-                    "Controller processes are retained where still alive so STOP can be retried. "
-                    "Do not RESET; verify the physical robot state and use the hardware emergency stop if motion continues.",
-                )
-            return
-
-        self._stop_unverified_robots.clear()
-        self._set_state(
-            "STOPPED",
-            "All active robot processes exited after STOP acknowledgement (or before motion began). RESET is now available.",
-        )
-        self._finish_production_session()
-        self._timer.stop()
 
     def _poll_reset(self):
         for robot, current in list(self._reset_processes.items()):
@@ -734,9 +638,6 @@ class PaintingOrchestrator(QObject):
             self._poll_pause()
             return
         if self._state == "PAUSED":
-            return
-        if self._state in ("STOPPING", "STOP_FAILED") and self._stop_started_at is not None:
-            self._poll_stop()
             return
         if self._state == "RESETTING":
             self._poll_reset()
@@ -864,28 +765,177 @@ class PaintingOrchestrator(QObject):
     def _write_log(event, message):
         write_log("work_orchestrator", event, message)
 
+    @property
+    def can_shutdown(self):
+        return (
+            self._state == "READY"
+            and not any(
+                current is not None and current["process"].poll() is None
+                for current in self._current.values()
+            )
+            and not any(
+                current["process"].poll() is None
+                for current in self._reset_processes.values()
+            )
+        )
+
+    @property
+    def can_switch_mode(self):
+        return self.can_shutdown and self._startup_recovery_error is None
+
+    @staticmethod
+    def _process_is_alive(pid):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+            return stat.rsplit(")", 1)[-1].strip().split()[0] != "Z"
+        except (FileNotFoundError, IndexError, OSError):
+            return False
+
+    @staticmethod
+    def _process_argument(raw_command, name):
+        import re
+        match = re.search(rf"(?:^|\\s){re.escape(name)}(?:=|\\s+)([^\\s;]+)", raw_command)
+        return match.group(1).strip("'\\\"") if match else None
+
+    def _find_existing_robot_processes(self):
+        script_kinds = {}
+        for robot, name in ROBOT_CONTROL_SCRIPTS.items():
+            script_kinds[str((self.SCRIPTS_DIR / name).resolve())] = ("painting", robot)
+        for robot, name in ROBOT_RESET_SCRIPTS.items():
+            script_kinds[str((self.SCRIPTS_DIR / name).resolve())] = ("home", robot)
+
+        found = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                raw = (entry / "cmdline").read_bytes().replace(b"\\0", b" ").decode(
+                    "utf-8", errors="replace"
+                )
+            except OSError:
+                continue
+            for script, (kind, robot) in script_kinds.items():
+                if script not in raw:
+                    continue
+                found.append({
+                    "pid": int(entry.name),
+                    "kind": kind,
+                    "robot": robot,
+                    "phase_file": self._process_argument(raw, "--phase-file"),
+                    "pause_ack_file": self._process_argument(raw, "--pause-ack-file"),
+                })
+                break
+        return found
+
+    def _cleanup_ipc_files(self):
+        if not self.IPC_DIR.is_dir():
+            return
+        suffixes = (
+            ".ready", ".trigger", ".stop_ack", ".stop_failed", ".stop_retry",
+            ".phase", ".pause", ".resume", ".pause_ack",
+        )
+        for path in self.IPC_DIR.iterdir():
+            if not path.is_file():
+                continue
+            if any(path.name.endswith(suffix) or path.name.endswith(suffix + ".tmp") for suffix in suffixes):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+
+    def recover_stale_state(self):
+        """Recover only confirmed-paused orphan controllers; never interrupt unknown motion."""
+        self.IPC_DIR.mkdir(parents=True, exist_ok=True)
+        processes = self._find_existing_robot_processes()
+        if processes and all(
+            item["kind"] == "painting"
+            and item["phase_file"]
+            and item["pause_ack_file"]
+            and self._read_marker(Path(item["phase_file"])) == "PAUSED"
+            and self._read_marker(Path(item["pause_ack_file"])) == "PAUSED"
+            for item in processes
+        ):
+            groups = set()
+            for item in processes:
+                try:
+                    groups.add(os.getpgid(item["pid"]))
+                except ProcessLookupError:
+                    pass
+            for group in groups:
+                try:
+                    os.killpg(group, signal.SIGINT)
+                except ProcessLookupError:
+                    pass
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and any(
+                self._process_is_alive(item["pid"]) for item in processes
+            ):
+                time.sleep(0.05)
+            for group in groups:
+                if any(
+                    self._process_is_alive(item["pid"])
+                    and self._safe_process_group(item["pid"]) == group
+                    for item in processes
+                ):
+                    try:
+                        os.killpg(group, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and any(
+                self._process_is_alive(item["pid"]) for item in processes
+            ):
+                time.sleep(0.05)
+            for group in groups:
+                if any(
+                    self._process_is_alive(item["pid"])
+                    and self._safe_process_group(item["pid"]) == group
+                    for item in processes
+                ):
+                    try:
+                        os.killpg(group, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and any(
+                self._process_is_alive(item["pid"]) for item in processes
+            ):
+                time.sleep(0.05)
+            processes = self._find_existing_robot_processes()
+
+        if processes:
+            details = tuple(
+                f"robot={item['robot']} kind={item['kind']} pid={item['pid']}"
+                for item in processes
+            )
+            self._startup_recovery_error = (
+                "Previous robot process(es) are still running. No IPC files were deleted "
+                "and START/mode switching are blocked until they are safely stopped: "
+                + "; ".join(details)
+            )
+            self._write_log("STARTUP_RECOVERY_BLOCKED", self._startup_recovery_error)
+            return False
+
+        self._startup_recovery_error = None
+        self._cleanup_ipc_files()
+        self._write_log("STARTUP_STATE_CLEANED", "No previous robot processes remain; stale PAUSE/RESUME/RESET markers were removed.")
+        return True
+
+    @staticmethod
+    def _safe_process_group(pid):
+        try:
+            return os.getpgid(pid)
+        except ProcessLookupError:
+            return None
+
     def shutdown(self):
+        if not self.can_shutdown:
+            self._write_log(
+                "SHUTDOWN_BLOCKED",
+                f"Shutdown requires READY with no active painting or HOME processes; state={self._state}.",
+            )
+            return False
         self._armed = False
         self._timer.stop()
-        for current in self._current.values():
-            if current is not None:
-                try:
-                    os.killpg(current["process"].pid, signal.SIGINT)
-                except OSError:
-                    pass
-        for current in self._reset_processes.values():
-            try:
-                os.killpg(current["process"].pid, signal.SIGINT)
-            except OSError:
-                pass
-        for current in self._current.values():
-            if current is not None:
-                try:
-                    current["log"].close()
-                except OSError:
-                    pass
-        for current in self._reset_processes.values():
-            try:
-                current["log"].close()
-            except OSError:
-                pass
+        self._cleanup_ipc_files()
+        return True
