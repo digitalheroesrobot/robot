@@ -1422,6 +1422,12 @@ class MainWindow(QMainWindow):
             "validate smooth joint motion and export one timed analysis CSV.")
         self.analyse_trajectory_4_button.clicked.connect(self._analyse_trajectory_4)
         csv_layout.addWidget(self.analyse_trajectory_4_button)
+        self.analyse_trajectory_5_button = QPushButton("AT5 — ANALYSE SPRAY-OFF TRANSFERS")
+        self.analyse_trajectory_5_button.setMinimumHeight(40)
+        self.analyse_trajectory_5_button.setToolTip(
+            "Import compensated AT4 pairs, plan fixed-time transfers and validate against the moving product.")
+        self.analyse_trajectory_5_button.clicked.connect(self._analyse_trajectory_5)
+        csv_layout.addWidget(self.analyse_trajectory_5_button)
 
 
         self.stop_analyse_trajectory_button = QPushButton("STOP ANALYSIS")
@@ -2149,6 +2155,12 @@ class MainWindow(QMainWindow):
         self.merge_at4_button.clicked.connect(self._merge_at4_trajectories)
         self.merge_at4_button.hide()
         action_layout.addWidget(self.merge_at4_button)
+        self.at5_import_button = QPushButton("AT5 — ANALYSE SPRAY-OFF TRANSFERS")
+        self.at5_import_button.setObjectName("SecondaryButton")
+        self.at5_import_button.setMinimumHeight(40)
+        self.at5_import_button.clicked.connect(self._analyse_trajectory_5)
+        self.at5_import_button.hide()
+        action_layout.addWidget(self.at5_import_button)
         self.atx_load_button=QPushButton("LOAD ATX RESULT (JSON)")
         self.atx_load_button.setObjectName("SecondaryButton")
         self.atx_load_button.setToolTip("Reuse an exported ATX catalogue for the active robot without rerunning IK.")
@@ -3889,6 +3901,9 @@ class MainWindow(QMainWindow):
         self.merge_at4_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.merge_at4_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
             and not self._operation_running)
+        self.at5_import_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
+        self.at5_import_button.setEnabled(route_page and self.current_mesh is not None
+            and self.selected_robot in ("robot1","robot2","robot3") and not self._operation_running)
         self.atx_load_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.atx_load_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
@@ -5023,6 +5038,10 @@ class MainWindow(QMainWindow):
             self.analyse_trajectory_3_button.setEnabled(enabled and self.selected_robot in ("robot1","robot2","robot3"))
         if hasattr(self, "analyse_trajectory_4_button"):
             self.analyse_trajectory_4_button.setEnabled(enabled and self.selected_robot in ("robot1","robot2","robot3"))
+        if hasattr(self, "analyse_trajectory_5_button"):
+            self.analyse_trajectory_5_button.setEnabled(self.active_stage==STAGE_SPRAY_SIMULATION
+                and self.current_mesh is not None and not self._operation_running
+                and self.selected_robot in ("robot1","robot2","robot3"))
         if hasattr(self, "runtime_retry_button"):
             self.runtime_retry_button.setEnabled(not self._operation_running and not self._runtime_retry_busy)
 
@@ -5128,6 +5147,106 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self,"Merged AT4 trajectories",f"CSV: {csv_path}\nJoint JSON: {joint_path}\n\n"
                                 "Painting timestamps and joint samples preserved on the shared conveyor clock. "
                                 "Only time gaps remain between groups; no transfer planning or execution authorization.")
+
+    def _analyse_trajectory_5(self):
+        from core.trajectory_5 import run_at5
+        from core.trajectory_reachability import _unit_scale_to_meters
+        from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
+        if self._operation_running or self.selected_robot not in ("robot1","robot2","robot3"):
+            return
+        if self.current_mesh is None:
+            QMessageBox.warning(self,"AT5","Load the same product CAD and configure its pose first.")
+            return
+        if self.selected_robot=="robot1" and (self._runtime_retry_busy or not self._trajectory_runtime_ready):
+            QMessageBox.warning(self,"AT5","Prepare the dedicated Robot 1 simulation with RETRY first.")
+            return
+        paths,_=QFileDialog.getOpenFileNames(self,"Select AT4 compensated CSVs or one merged CSV (matching joint JSON required)",
+                                            "","CSV (*.csv)")
+        if not paths:return
+        try:
+            motion=workspace_motion_settings(self.world_robot_settings)
+            base=self._get_selected_robot_product_transform()
+            robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
+            scale=_unit_scale_to_meters(self.coordinate_unit)
+            settings=dict(conveyor=motion["workspace_conveyor_speed_mm_s"]/1000.,
+                current_x=float((robot@base)[0,3]),axis=(robot[:3,:3].T@np.array([1.,0.,0.])).tolist(),
+                x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"])
+            vertices=np.asarray(self.current_mesh.vertices,float).copy()*scale
+            faces=np.asarray(self.current_mesh.faces,int).copy()
+        except Exception as exc:
+            QMessageBox.warning(self,"AT5",str(exc));return
+        if QMessageBox.question(self,"AT5 — Conveyor-aware spray-off transfers",
+                "Confirm these AT4 exports belong to the selected robot, product CAD and orientation. "
+                "AT5 preserves painting samples and fixed World X timing, reconstructs painting under the AT4 "
+                "simulation envelope (25 rad/s²) and checks actual live painting limits separately. "
+                "Transfers must meet live configured limits, with collision checks at each moving "
+                "product position. The selected offline scene is temporarily updated and restored. "
+                "The exported CSV has explicit phase and spray_on columns; joint JSON also includes derivatives. "
+                "Not controller-ready: initial approach, final stop, concurrent robots and runtime safety remain separate. "
+                "No hardware or conveyor commands. Continue?",
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+        self._at5_context=(self.current_mesh,self.selected_robot,base.copy(),scale,copy.deepcopy(motion),
+                           robot.copy())
+        self._reachability_stop_event=threading.Event()
+        self._trajectory_3_running=True
+        self._start_operation_ui(f"{self.selected_robot.upper()} — AT5 TRANSFERS")
+        self.stop_analyse_trajectory_button.show()
+        dialog=QDialog(self);dialog.setWindowTitle(f"{self.selected_robot} — AT5 moving transfer live log")
+        dialog.resize(900,560);layout=QVBoxLayout(dialog)
+        self._reachability_log_dialog=dialog
+        self._flush_reachability_log()
+        self._reachability_log_view=QPlainTextEdit();self._reachability_log_view.setReadOnly(True)
+        layout.addWidget(self._reachability_log_view)
+        cancel=QPushButton("STOP AT5 — NO EXPORT")
+        cancel.clicked.connect(self._request_stop_interactive_trajectory_analysis)
+        layout.addWidget(cancel);dialog.show()
+        self._worker=OperationWorker(run_at5,paths,vertices,faces,base,settings,
+            self.project_root.parent/"reachability",robot_name=self.selected_robot,
+            stop_event=self._reachability_stop_event,progress_callback=lambda message:self._worker.progress.emit(message))
+        self._worker.progress.connect(self._append_reachability_log)
+        self._worker.succeeded.connect(self._on_at5_complete)
+        self._worker.failed.connect(self._on_at5_failed)
+        self._worker.finished.connect(self._on_worker_thread_finished)
+        self._worker.start()
+
+    def _on_at5_failed(self,message):
+        self._append_reachability_log("[AT5 FAILED] "+message)
+        self._finish_operation_ui(False)
+        QMessageBox.warning(self,"AT5 — no complete export",message)
+
+    def _on_at5_complete(self,result):
+        from core.trajectory_5 import save_at5_exports
+        from core.trajectory_reachability import _unit_scale_to_meters
+        from ui.world_robot_settings import _pose_matrix,workspace_motion_settings
+        try:
+            mesh,robot,base,scale,motion,robot_pose=self._at5_context
+            if (self._reachability_stop_event is not None and self._reachability_stop_event.is_set()):
+                raise ValueError("AT5 cancelled; no export.")
+            if (mesh is not self.current_mesh or robot!=self.selected_robot or robot!=result["robot_name"]
+                    or not np.array_equal(base,self._get_selected_robot_product_transform())
+                    or not np.array_equal(robot_pose,_pose_matrix(self.world_robot_settings["robots"][robot]))
+                    or scale!=_unit_scale_to_meters(self.coordinate_unit)
+                    or motion!=workspace_motion_settings(self.world_robot_settings)):
+                raise ValueError("Robot, product pose or conveyor settings changed; no AT5 export.")
+        except Exception as exc:
+            self._on_at5_failed(str(exc));return
+        self._finish_operation_ui(True)
+        summary=(f"{result['groups']} painting groups, {result['transfers']} spray-off transfers, "
+                 f"{result['samples']} samples; fixed clock {result['duration_s']:.3f}s.\n"
+                 "Complete sampled single-robot simulation only. Initial approach, final stop and "
+                 "simultaneous robot motion not certified. No controller-ready plan.")
+        if result["painting_live_limit_failures"]:
+            summary+="\nPainting groups exceeding live dynamics: "+", ".join(result["painting_live_limit_failures"])+". Simulation envelope only."
+        self._append_reachability_log("[AT5 PASSED] "+summary)
+        path,_=QFileDialog.getSaveFileName(self,"AT5 passed — save complete simulation CSV and joint JSON",
+            f"{robot}_at5_complete.csv","CSV (*.csv)")
+        if not path:return
+        if not path.lower().endswith(".csv"):path+=".csv"
+        try:
+            csv_path,joint_path=save_at5_exports(path,result)
+        except (OSError,ValueError) as exc:
+            QMessageBox.warning(self,"AT5 export failed",str(exc));return
+        QMessageBox.information(self,"AT5 simulation export",summary+f"\n\nCSV: {csv_path}\nJoint JSON: {joint_path}")
 
     def _analyse_trajectory_4(self, *, export_directory=None):
         from core.trajectory_4 import run_at4

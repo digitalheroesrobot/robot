@@ -47,7 +47,7 @@ def stationary_environment(runtime,directory,log,*,runner=subprocess.run,stage="
         "import rclpy, moveit_msgs; "
         "import core.trajectory_x_search, core.trajectory_reachability; "
         "import Fixed_X_Dynamics, Cartesian_Analysis, AT3_Ranking; "
-        + ("import AT4_Simulation; " if stage=="AT4" else "import ATX_Pose_Feasibility; " if stage=="ATX" else "")
+        + ("import AT4_Simulation; " if stage=="AT4" else "import AT5_Simulation; " if stage=="AT5" else "import ATX_Pose_Feasibility; " if stage=="ATX" else "")
         + "print('OPENARMX_ABI_OK', numpy.__version__, numpy.__file__, scipy.__version__, scipy.__file__, flush=True); "
         "from Compute_Backend import ComputeBackend, configured_mode; "
         "backend=ComputeBackend(configured_mode(), log=lambda _:None); "

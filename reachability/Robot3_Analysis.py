@@ -65,7 +65,7 @@ def main(robot_name="robot3"):
     launch = child = None
     stopping = False
     stop_file = Path(sys.argv[5]) if len(sys.argv)==6 and Path(sys.argv[1]).name=="ATX_Pose_Feasibility.py" else None
-    if len(sys.argv)==3 and Path(sys.argv[1]).name in (f"{robot_name.capitalize()}_Stationary.py","AT4_Simulation.py"):
+    if len(sys.argv)==3 and Path(sys.argv[1]).name in (f"{robot_name.capitalize()}_Stationary.py","AT4_Simulation.py","AT5_Simulation.py"):
         stop_file=Path(sys.argv[2])/"stop"
     def stopped(): return stopping or (stop_file is not None and stop_file.exists())
     def cancel(*_):

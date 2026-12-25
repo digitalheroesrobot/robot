@@ -1,0 +1,59 @@
+# AT5 — conveyor-aware inter-group transfers
+
+AT5 is an independent **offline simulation** after AT4, available in
+Control Station below Analyse Trajectory 4 and beside Merge AT4 Trajectories.
+Select Robot 1, 2 or 3, load the intended product CAD and pose, then select
+one already merged AT4 CSV or multiple compensated AT4 CSVs. Each must have
+its matching `.csv.joints.json`. The operator must confirm that the earlier
+exports refer to the selected CAD/orientation; the legacy AT4 files do not
+include a CAD fingerprint.
+
+AT5 sorts painting groups by product World X, aligns their local clocks at
+the configured conveyor speed, and preserves every painting joint, pose and
+within-group timestamp. It does not change painting speed, source groups,
+ATX/AT2/AT3/AT4 validation or the old timing-only merge. Every positive gap
+is filled; overlapping/touching windows are rejected.
+
+The older AT4 exports contain sampled joint positions, not the original
+spline or its derivatives. AT5 reconstructs each painting spline, checks
+the original joint/TCP matches, bounds the reconstructed joint polynomial,
+checks the captured TCP pose corridor and rechecks every dense sample in
+the moving CAD scene. It uses AT4's 25 rad/s² simulation envelope for
+painting and separately records whether it meets live limits. Transfers
+must meet the configured live position, velocity, acceleration and enabled
+jerk limits, including the exact painting endpoint velocity/acceleration.
+A direct C2 joint transfer is tried first; if rejected, MoveIt path
+proposals and axial withdrawal/approach waypoint proposals are tried.
+Static planning responses are only proposals; each retimed path is checked
+against the actual conveyor position at every dense sample. No available
+candidate, cancellation, scene/limit change or exhausted budget means no
+combined export. The scene is restored before result publication.
+
+## Export format and integration contract
+
+- CSV retains the original ten AT4 columns and appends `phase`, `spray_on`,
+  `validation_scope` and `execution_preflight_required`.
+- Joint JSON remains an ordered list of phases: painting groups and transfer
+  groups (`T1`, `T2`, etc.). It includes shared timestamps, World X, joints,
+  TCP poses, velocity and acceleration vectors, group/robot identity,
+  live-dynamics result and explicit non-executable metadata.
+- `spray_on` is **the state for the following interval**. The last painting
+  sample switches the spray off; all intermediate transfer samples are off;
+  the next painting start switches it on. There are no duplicate timestamps.
+- The joint interpolation contract is `QUINTIC_HERMITE_Q_V_A`: reconstruct
+  every interval across the *flattened* chronological phase list from the
+  two rows' joint position, velocity and acceleration. Transfer boundaries
+  are the adjacent painting samples. The transfer JSON's start/end metadata
+  identifies those exact boundary times. Do not plan another independent
+  MoveGroup transfer between these groups.
+- This is intentionally not an automatic replacement for a legacy consumer
+  that ignores spray or interpolation metadata. No .plan.json is generated,
+  no controller command is sent, and existing exports are never overwritten.
+
+AT5 validates sampled single-robot simulation only, not continuous swept
+collision freedom, product tracking uncertainty, multi-robot concurrent
+motion, initial approach/final stopping, coating coverage or physical
+execution. Existing AT4 simulation results can exceed physical dynamics
+and are reported accordingly. Production integration needs independent
+controller-side execution validation, synchronized conveyor feedback and
+appropriate protective systems. Do not execute directly from these files.

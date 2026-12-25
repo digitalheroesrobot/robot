@@ -1,0 +1,280 @@
+"""AT5: fixed-clock, single-robot simulation of complete painting + transfers.
+
+Imported samples are immutable. Reconstruct the joint interpolation explicitly
+and certify it again. No ROS calls, controller commands or hardware authority
+in this module. Collision and optional MoveIt proposal callbacks are injected.
+"""
+import math
+import numpy as np
+from scipy.interpolate import BPoly, CubicSpline
+from scipy.spatial.transform import Rotation, Slerp
+
+from AT4_Planner import check_bounds, sample_times, transfer
+from Painting_Timing import PlanRejected
+
+SCOPE = "PAINT_AND_TRANSFER_SIMULATION"
+INTERPOLATION = "QUINTIC_HERMITE_Q_V_A"
+MAX_SAMPLES = 30000
+
+
+def _plan(spline, paint=False, speed=0.):
+    return dict(spline=spline, times=spline.x, positions=spline(spline.x),
+                duration=float(spline.x[-1]), paint=paint, cruise_speed=speed)
+
+
+def reconstruct(group, model, limits, stop):
+    """Validate all imported TCP witnesses and reconstruct a C2 paint curve.
+
+    The original AT4 cubic coefficients were not exported. A distinct
+    reconstruction is not assumed to inherit their certificate.
+    """
+    ts=np.asarray(group["time_s"],float)
+    q=np.asarray(group["joints"],float)
+    xyz=np.asarray(group["poses"],float)
+    if (ts.ndim!=1 or len(ts)<2 or q.shape!=(len(ts),7)
+            or xyz.shape!=(len(ts),7) or not all(np.isfinite(a).all() for a in (ts,q,xyz))
+            or np.any(np.diff(ts)<=0)):
+        raise PlanRejected("Invalid imported painting samples")
+    local=ts-ts[0]
+    rot=Rotation.from_quat(xyz[:,3:])
+    for i,j in enumerate(q):
+        stop()
+        p,r,*_=model.fk(j)
+        # AT4 exported actual FK, not requested pose; pair mismatches are
+        # evidence of stale model or mismatched files, not a planning target.
+        if np.linalg.norm(p-xyz[i,:3])>1e-5 or (rot[i].inv()*Rotation.from_matrix(r)).magnitude()>1e-4:
+            raise PlanRejected(f"Group {group['group_id']}: imported joint/TCP witness {i+1} mismatches live model")
+    # Nearly coincident clock witnesses can be present in AT4's union of
+    # sample grids. Never silently drop them; reject an ill-conditioned fit.
+    if np.min(np.diff(local))<1e-8:
+        raise PlanRejected(f"Group {group['group_id']}: painting sample clock has near-duplicate timestamps; export a numerically distinct AT4 pair")
+    spline=BPoly.from_power_basis(CubicSpline(local,q,axis=0))
+    try:
+        check_bounds(spline,model,limits)
+    except PlanRejected as exc:
+        raise PlanRejected(f"Group {group['group_id']}: reconstructed painting violates configured analysis limits: {exc}") from exc
+    return _plan(spline,True,float(group["velocity"]))
+
+
+def dense_paint_check(plan, group, model, samples, stop):
+    """Check reconstructed TCP against the actual imported pose polyline.
+
+    AT5 cannot reconstruct ATX source-surface constraints from a painting-only
+    CSV. Keep all captured world poses and bound between-sample deviation.
+    """
+    t=plan["times"]
+    pose=np.asarray(group["poses"],float)
+    rot=Rotation.from_quat(pose[:,3:])
+    interpolation=Slerp(t,rot)
+    target=np.column_stack([np.interp(samples,t,pose[:,k]) for k in range(3)])
+    rotations=interpolation(samples)
+    for i,now in enumerate(samples):
+        stop()
+        p,r,*_=model.fk(plan["spline"](now))
+        if (np.linalg.norm(p-target[i])>.0005 or
+                (rotations[i].inv()*Rotation.from_matrix(r)).magnitude()>math.radians(.5)):
+            raise PlanRejected(f"Group {group['group_id']}: reconstructed painting leaves captured TCP corridor at {now:.6f}s")
+
+
+def connection_state(plan, end):
+    s=plan["spline"]; t=plan["duration"] if end else 0.
+    return tuple(s(t,k) for k in range(3))
+
+
+def waypoint_proposal(nodes, start, end, duration, model, limits, clock_power=1.):
+    """C2 quintics through proposed waypoints at a fixed transfer duration.
+
+    Interior velocities/accelerations are derived from a continuous cubic.
+    Original boundary q/v/a are pinned, including nonzero painting velocity.
+    """
+    q=np.asarray(nodes,float)
+    if q.ndim!=2 or q.shape[1]!=7 or len(q)<2 or not np.isfinite(q).all():
+        raise PlanRejected("Invalid transfer proposal")
+    q[0]=start[0]; q[-1]=end[0]
+    keep=[q[0]]
+    for node in q[1:-1]:
+        if np.max(np.abs(node-keep[-1]))>1e-8:keep.append(node)
+    if len(keep)>1 and np.max(np.abs(q[-1]-keep[-1]))<=1e-8:keep.pop()
+    q=np.vstack((*keep,q[-1]))
+    weights=np.maximum(np.max(np.abs(np.diff(q,axis=0))/limits[0],axis=1),1e-4)**clock_power
+    t=np.r_[0.,duration*np.cumsum(weights)/np.sum(weights)]
+    t[-1]=duration
+    baseline=CubicSpline(t,q,axis=0,bc_type=((1,start[1]),(1,end[1])))
+    derivatives=np.stack([q,baseline(t,1),baseline(t,2)],axis=1)
+    derivatives[0]=start; derivatives[-1]=end
+    spline=BPoly.from_derivatives(t,derivatives)
+    check_bounds(spline,model,limits)
+    return _plan(spline)
+
+
+def retreat_nodes(model, start, end, gap, stop):
+    """Propose axial withdrawal at each endpoint; no clearance assumption."""
+    if not hasattr(model,"solve"):
+        return
+    p0,r0,*_=model.fk(start[0]); p1,r1,*_=model.fk(end[0])
+    for distance in (.05,.10,.18,.25):
+        stop()
+        a=model.solve(p0-distance*r0[:,2],r0,start[0])
+        b=model.solve(p1-distance*r1[:,2],r1,end[0])
+        if a is not None and b is not None:
+            yield a[0],b[0]
+
+
+def _checked(plan, start, origin, conveyor, collision, stop, reserve, log, label, *, samples=None):
+    if samples is None: samples=sample_times(plan,conveyor)
+    # At least one interior sample is also needed for explicit spray-off
+    # export, even when the duration is shorter than the standard grid.
+    if len(samples)==2 and not plan["paint"]:
+        samples=np.unique(np.r_[samples,plan["duration"]/2.])
+    if len(samples)>MAX_SAMPLES: raise PlanRejected("AT5 sample budget exceeded")
+    reserve(len(samples))
+    for i,t in enumerate(samples):
+        stop()
+        x=origin+conveyor*(start+float(t))
+        if not collision(x,plan["spline"](t)):
+            raise PlanRejected(f"{label}: collision at t={start+t:.6f}s, World X={x:.6f}m")
+        if (i+1)%100==0 or i+1==len(samples):
+            log(f"[AT5] {label}: {i+1}/{len(samples)} sampled states checked")
+    return samples
+
+
+def plan_gap(previous, following, start, gap, origin, conveyor, model, limits,
+             collision, stop, reserve, log, propose):
+    a=connection_state(previous,True);b=connection_state(following,False)
+    if gap<=0:raise PlanRejected("No positive spray-off transfer interval")
+    # Necessary lower bound; never present a failed search as a proven minimum.
+    lower=float(np.max(np.abs(b[0]-a[0])/limits[0]))
+    if lower>gap+1e-9:
+        raise PlanRejected(f"Transfer {gap:.3f}s is shorter than joint velocity lower bound {lower:.3f}s")
+    errors=[]
+    def attempt(candidate, label):
+        try:
+            stop()
+            plan=candidate()
+            samples=_checked(plan,start,origin,conveyor,collision,stop,reserve,log,label)
+            log(f"[AT5] {label} passed in fixed {gap:.6f}s")
+            return plan,samples
+        except PlanRejected as exc:
+            errors.append(str(exc));log(f"[AT5] rejected {label}: {exc}")
+    accepted=attempt(lambda:transfer(model,limits,*a,*b,gap),"Direct C2 transfer")
+    if accepted:return accepted
+    # Use representative static scenes only to propose paths. Every actual
+    # retimed candidate is subsequently checked along the moving conveyor.
+    if propose is not None:
+        for f in (.5,0.,1.):
+            stop()
+            path=propose(a[0],b[0],origin+conveyor*(start+gap*f))
+            if path is None:continue
+            for power in (1.,.5):
+                accepted=attempt(lambda:waypoint_proposal(path.copy(),a,b,gap,model,limits,power),
+                                 "MoveIt detour transfer")
+                if accepted:return accepted
+    for ra,rb in retreat_nodes(model,a,b,gap,stop):
+        nodes=np.vstack((a[0],ra,rb,b[0]))
+        accepted=attempt(lambda:waypoint_proposal(nodes.copy(),a,b,gap,model,limits),
+                         "Retract / transfer / approach")
+        if accepted:return accepted
+        if propose is not None:
+            stop()
+            path=propose(ra,rb,origin+conveyor*(start+gap*.5))
+            if path is not None:
+                nodes=np.vstack((a[0],path,b[0]))
+                accepted=attempt(lambda:waypoint_proposal(nodes.copy(),a,b,gap,model,limits),
+                                 "Retract / MoveIt detour / approach")
+                if accepted:return accepted
+    raise PlanRejected(f"No certified spray-off transfer in {gap:.6f}s; painting clock unchanged. "
+                       "Choose a larger gap or revise the group order/area. "+"; ".join(dict.fromkeys(errors[-5:])))
+
+
+def build_schedule(groups, settings, model, limits, collision, *, stop=lambda:None,
+                   reserve=lambda _:None, log=lambda _:None, propose=None, paint_limits=None):
+    """All-or-nothing. No file publication and no mutation of source samples."""
+    conveyor=float(settings["conveyor"]); low=float(settings["x_min"]);high=float(settings["x_max"])
+    if not math.isfinite(conveyor) or conveyor<=0 or not low<high or len(groups)<2:
+        raise PlanRejected("AT5 requires two or more nonoverlapping painting groups and valid conveyor settings")
+    origin=float(groups[0]["world_x_m"][0]); previous_end=None; phases=[];paint=[]
+    for g in groups:
+        stop()
+        ts=np.asarray(g["time_s"],float);xs=np.asarray(g["world_x_m"],float)
+        if (len(ts)<2 or xs.shape!=ts.shape or not np.isfinite(xs).all()
+                or not np.allclose(xs,origin+conveyor*ts,atol=3e-9,rtol=0)
+                or xs[0]<low-1e-9 or xs[-1]>high+1e-9
+                or (previous_end is not None and ts[0]<=previous_end)):
+            raise PlanRejected("AT5 painting windows overlap or disagree with conveyor/workspace")
+        if previous_end is None and abs(ts[0])>1e-9:raise PlanRejected("AT5 requires common clock starting at zero")
+        plan=reconstruct(g,model,limits if paint_limits is None else paint_limits,stop)
+        plan["painting_live_limits_passed"]=True
+        try:
+            check_bounds(plan["spline"],model,limits)
+        except PlanRejected as exc:
+            plan["painting_live_limits_passed"]=False
+            log(f"[AT5 SIMULATION ONLY] Group {g['group_id']} exceeds live painting limits: {exc}")
+        paint.append((g,plan))
+        previous_end=float(ts[-1])
+    for index,(g,plan) in enumerate(paint):
+        stop()
+        start=float(g["time_s"][0])
+        if index:
+            old,prev=paint[index-1];end=float(old["time_s"][-1])
+            log(f"[AT5] Group {old['group_id']} → {g['group_id']}: {start-end:.6f}s transfer window")
+            bridge,samples=plan_gap(prev,plan,end,start-end,origin,conveyor,model,limits,collision,
+                                    stop,reserve,log,propose)
+            phases.append(dict(start=end,plan=bridge,samples=samples,group=None,
+                               before=old["group_id"],after=g["group_id"]))
+        samples=sample_times(plan,conveyor)
+        dense_paint_check(plan,g,model,samples,stop)
+        _checked(plan,start,origin,conveyor,collision,stop,reserve,log,
+                 f"Painting group {g['group_id']}",samples=samples)
+        phases.append(dict(start=start,plan=plan,samples=samples,group=g))
+    stop()
+    return phases
+
+
+def export_schedule(phases, model, settings, robot_name):
+    """Emit one strictly increasing sample clock and explicit spray semantics.
+
+    Every row is a joint witness and matching TCP. Spray state applies to the
+    interval AFTER that row; the last painting row turns off immediately.
+    Transfer boundaries are the adjoining original paint samples (no duplicate
+    times). q/v/a at all rows specify the exact certified piecewise polynomial.
+    """
+    result=[];origin=float(phases[0]["group"]["world_x_m"][0]);speed=float(settings["conveyor"])
+    transfer_count=0
+    for phase in phases:
+        s=phase["plan"]["spline"];start=phase["start"];g=phase["group"]
+        if g is not None:
+            # Keep original timestamps/poses. All spline knots are these rows.
+            absolute=list(g["time_s"]);local=np.asarray(absolute)-start
+            q=np.asarray(g["joints"],float)
+            poses=np.asarray(g["poses"],float);xs=list(g["world_x_m"])
+            gid=str(g["group_id"]);velocity=g["velocity"];status=[1]*(len(q)-1)+[0]
+            kind="PAINT"
+        else:
+            transfer_count+=1
+            # Include every polynomial knot and all certified interior samples.
+            local=np.unique(np.r_[phase["samples"],s.x]);local=local[(local>0)&(local<s.x[-1])]
+            if not len(local):
+                raise PlanRejected("Transfer interval too short to export an interior sample")
+            absolute=(start+local).tolist()
+            q=s(local);fk=[model.fk(j) for j in q]
+            poses=np.array([np.r_[p,Rotation.from_matrix(r).as_quat()] for p,r,*_ in fk])
+            xs=[origin+speed*t for t in absolute]
+            gid=f"T{transfer_count}";velocity="0";status=[0]*len(q);kind="TRANSFER"
+        entry=dict(group_id=gid,velocity=velocity,phase=kind,spray_on=status,
+                   time_s=absolute,world_x_m=xs,joints=q.tolist(),poses=poses.tolist(),
+                   joint_velocity_rad_s=s(local,1).tolist(),joint_acceleration_rad_s2=s(local,2).tolist(),
+                   start_s=start,end_s=start+s.x[-1],robot_name=robot_name,joint_names=list(model.names),
+                   validation_scope=SCOPE,execution_preflight_required=True,executable=False,
+                   interpolation=INTERPOLATION,spray_state_semantics="FOLLOWING_INTERVAL",
+                   conveyor_mm_s=speed*1000.,sampled_collision_validation_only=True,
+                   approach_and_final_stop_validated=False,multi_robot_collisions_validated=False)
+        if g is None:
+            entry.update(before_group_id=phase["before"],after_group_id=phase["after"],
+                         live_dynamics_passed=True)
+        else:
+            entry.update(live_dynamics_passed=phase["plan"]["painting_live_limits_passed"],
+                         painting_acceleration_envelope_rad_s2=settings.get("painting_acceleration_envelope_rad_s2"))
+        result.append(entry)
+    clock=[t for g in result for t in g["time_s"]]
+    if np.any(np.diff(clock)<=0):raise PlanRejected("AT5 output clock is not strictly increasing")
+    return result
