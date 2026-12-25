@@ -5,7 +5,8 @@ import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
 from core.painting_geometry import (classify_painting_geometry, recommended_methods, face_type_colors, TYPES,
-    geometry_patch_neighbors, automatic_painting_groups, effective_painting_catalogue, mixed_painting_groups)
+    geometry_patch_neighbors, automatic_painting_groups, effective_painting_catalogue, mixed_painting_groups,
+    surface_picker_colors, surface_click_patch, SURFACE_FOCUS_RGB, SURFACE_EXCLUDED_RGB)
 
 
 def cylinder(radius=40.,inward=False,complete=True):
@@ -129,6 +130,94 @@ class TestPaintingGeometry(unittest.TestCase):
         self.assertEqual(mixed_painting_groups({1:7,2:7},{1:'side_surface',2:'circular'}),[7])
         self.assertEqual(mixed_painting_groups({1:7,2:7},{1:'internal_circular',2:'internal_helical'}),[])
         self.assertEqual(mixed_painting_groups({1:7,2:8},{1:'side_surface',2:'circular'}),[])
+
+
+
+    def test_picker_highlights_only_original_surface_and_keeps_exclusions(self):
+        colors=np.array([[0,10,20],[0,10,20],[30,40,50],[60,70,80]],np.uint8)
+        labels=np.array([11,11,20,31])
+        original=colors.copy()
+        result=surface_picker_colors(colors,labels,11,{20})
+        np.testing.assert_array_equal(result[:2],np.tile(SURFACE_FOCUS_RGB,(2,1)))
+        np.testing.assert_array_equal(result[2],SURFACE_EXCLUDED_RGB)
+        np.testing.assert_array_equal(result[3],colors[3])
+        np.testing.assert_array_equal(colors,original)
+        np.testing.assert_array_equal(surface_picker_colors(colors,labels,None)[0],colors[0])
+
+    def test_cell_mapping_never_uses_overlay_or_out_of_range_indices(self):
+        labels=np.array([100,9,-1,9])
+        self.assertEqual(surface_click_patch(labels,1),9)
+        self.assertEqual(surface_click_patch(labels,3),9)
+        for cell in (-1,2,4,100):
+            self.assertIsNone(surface_click_patch(labels,cell))
+
+    def test_central_picker_reuses_framebuffer_callback_and_repeated_focus(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        path=Path(__file__).with_name("viewer_3d.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+        node=next(n for n in ast.walk(ast.parse(path.read_text()))
+                  if isinstance(n,ast.FunctionDef) and n.name=="_on_surface_picker_click")
+        ns={}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
+        picker=Mock(); actor=object();picker.Pick.return_value=True;picker.GetActor.return_value=actor
+        picker.GetCellId.return_value=1
+        widget=Mock();widget.width.return_value=400;widget.height.return_value=300
+        interactor=Mock();interactor.GetRenderWindow.return_value.GetSize.return_value=(800,600)
+        view=SimpleNamespace(display_mode="patches",patch_labels=np.array([10,20]),
+            _pose_actor=actor,_interactive_spray_active=False,_hook_pick_active=False,isVisible=lambda:True,
+            _last_surface_click=None,selected_patch_id=None,_patch_cell_picker=picker,
+            plotter=SimpleNamespace(interactor=widget,iren=SimpleNamespace(interactor=interactor),renderer=object()),
+            patch_selected=Mock(),surface_reclicked=Mock())
+        def focus(pid):
+            view.selected_patch_id=pid
+            view._last_surface_click=None
+        view.set_selected_patch=focus
+        convert=Mock(return_value=(100,499))
+        with patch.dict(sys.modules,{"ui.standard_surface_picker":SimpleNamespace(framebuffer_position=convert)}):
+            handler=ns["_on_surface_picker_click"]
+            handler(view,(50,50))
+            view.patch_selected.emit.assert_called_once_with(20)
+            view.surface_reclicked.emit.assert_not_called()
+            convert.assert_called_once_with((50,50),(400,300),(800,600))
+            handler(view,(50,50))
+            view.surface_reclicked.emit.assert_called_once_with(20)
+            picker.GetActor.return_value=object()
+            handler(view,(50,50))
+            self.assertIsNone(view._last_surface_click)
+            view.display_mode="trajectory"
+            handler(view,(50,50))
+            self.assertEqual(view.patch_selected.emit.call_count,2)
+
+    def test_reclick_never_approves_unresolved_surface(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        node=next(n for n in ast.walk(ast.parse(path.read_text()))
+                  if isinstance(n,ast.FunctionDef) and n.name=="_on_viewer_surface_reclicked")
+        ns=dict(STAGE_SURFACE_IDENTIFICATION=2,DECISION_PAINT="paint",DECISION_NO_PAINT="no_paint")
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
+        combo=Mock();combo.findData.return_value=1
+        state=dict(inspected=True,decision="paint")
+        record=dict(patch_id=20,type="side_surface",recommended_method="side_surface")
+        window=SimpleNamespace(_operation_running=False,active_stage=2,
+            patch_inspection={20:state},patch_row_widgets={20:{"decision":combo}},
+            _effective_geometry_groups=lambda:{"patches":[record]},status_bar=Mock())
+        click=ns["_on_viewer_surface_reclicked"]
+        click(window,20)
+        combo.findData.assert_called_once_with("no_paint")
+        combo.setCurrentIndex.assert_called_once_with(1)
+        combo.reset_mock()
+        record["type"]="review";record["recommended_method"]=None
+        click(window,20)
+        combo.setCurrentIndex.assert_not_called()
+        record["type"]="side_surface";record["recommended_method"]="side_surface"
+        state["inspected"]=False
+        click(window,20)
+        combo.setCurrentIndex.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

@@ -214,3 +214,31 @@ def mixed_painting_groups(assignments,methods):
     for pid,gid in assignments.items():
         by_group[int(gid)].add(METHOD_TYPES.get(methods.get(pid), 'review'))
     return sorted(gid for gid,kinds in by_group.items() if len(kinds)>1)
+
+
+# The central picker retains the geometry classification under its transient
+# selection highlight. These are display-only colors, not approval flags.
+SURFACE_FOCUS_RGB=(255,191,85)
+SURFACE_EXCLUDED_RGB=(101,108,115)
+
+
+def surface_picker_colors(base_rgb, labels, focused=None, excluded=()):
+    base=np.asarray(base_rgb,dtype=np.uint8)
+    labels=np.asarray(labels)
+    if base.shape!=(len(labels),3):
+        raise ValueError("Surface selection colors must match the original face count")
+    result=base.copy()
+    excluded=tuple(excluded)
+    if excluded:
+        result[np.isin(labels,excluded)]=SURFACE_EXCLUDED_RGB
+    if focused is not None:
+        result[labels==focused]=SURFACE_FOCUS_RGB
+    return result
+
+
+def surface_click_patch(labels,cell_id):
+    """Map a picker cell ID to its original surface, rejecting invalid IDs."""
+    if labels is None or not 0<=int(cell_id)<len(labels):
+        return None
+    patch=int(labels[int(cell_id)])
+    return patch if patch>=0 else None

@@ -1157,6 +1157,7 @@ class MainWindow(QMainWindow):
         self.viewer.patch_selected.connect(
             self._on_viewer_patch_selected
         )
+        self.viewer.surface_reclicked.connect(self._on_viewer_surface_reclicked)
         self.viewer.route_readiness_changed.connect(
             self._on_manual_route_readiness_changed
         )
@@ -1915,10 +1916,13 @@ class MainWindow(QMainWindow):
         # PAINTING SELECTION SUMMARY
         # ----------------------------------------------------
         self.patch_progress_label = QLabel(
-            "PAINTABLE PATCHES: 0 / 0 (0%)"
+            "SURFACES REVIEWED: 0 / 0 (0%)"
         )
         self.patch_progress_label.setObjectName("MetricValue")
         patch_layout.addWidget(self.patch_progress_label)
+        surface_hint=QLabel("Click a surface to highlight it in this list. Click it again to toggle Paint / No Paint on recognized, reviewed surfaces; use the dropdown for review decisions.")
+        surface_hint.setWordWrap(True)
+        patch_layout.addWidget(surface_hint)
 
         # ----------------------------------------------------
         # PAINTING SELECTION STATUS
@@ -1971,7 +1975,7 @@ class MainWindow(QMainWindow):
             "PatchViewButton"
         )
         self.show_full_product_button.setToolTip(
-            "Restore the complete product view and full surface opacity."
+            "Clear the active surface highlight without changing Paint / No Paint decisions."
         )
         self.show_full_product_button.setStyleSheet("""
             QPushButton#PatchViewButton {
@@ -2035,7 +2039,7 @@ class MainWindow(QMainWindow):
         # functions use "patch_inspection".
         # ----------------------------------------------------
         patch_section = self._make_collapsible_section(
-            "PAINTING PATCHES",
+            "PAINTING SURFACES",
             "patch_inspection",
             patch_content,
         )
@@ -2336,6 +2340,7 @@ class MainWindow(QMainWindow):
     # ========================================================
 
     def _clear_patch_rows(self):
+        self._highlighted_patch_row_id=None
         self.patch_row_widgets.clear()
 
         while self.patch_rows_layout.count():
@@ -2488,15 +2493,15 @@ class MainWindow(QMainWindow):
             outer.addLayout(row_layout)
 
             # Patch selection button
-            select_button = QPushButton(f"PATCH {patch_id}")
-            select_button.setFixedWidth(82)
+            select_button = QPushButton(f"SURFACE {patch_id}")
+            select_button.setMinimumWidth(100)
             select_button.setToolTip(
-                f"Select Patch {patch_id} in the 3D viewer"
+                f"Select Surface {patch_id} in the 3D viewer"
             )
             suggested=by_id.get(patch_id)
             if suggested:
                 label,color=TYPES.get(suggested["type"],TYPES["review"])
-                select_button.setToolTip(f"{label} — {suggested['reason']} | Patch {patch_id}")
+                select_button.setToolTip(f"{label} — {suggested['reason']} | Surface {patch_id}")
                 # Color-coded category marker independent of inspection state.
                 marker=QLabel("●")
                 marker.setStyleSheet(f"color: {color};")
@@ -2643,7 +2648,7 @@ class MainWindow(QMainWindow):
             marker=self.patch_row_widgets[patch_id]["type_marker"]
             marker.setStyleSheet(f"color: {color};")
             marker.setToolTip(label)
-            self.patch_row_widgets[patch_id]["select_button"].setToolTip(f"{label} | Patch {patch_id}")
+            self.patch_row_widgets[patch_id]["select_button"].setToolTip(f"{label} | Surface {patch_id}")
         if self.current_stage2_result is None:
             self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
 
@@ -2654,7 +2659,11 @@ class MainWindow(QMainWindow):
         if widgets is None:
             return
 
-        for current_id, row_widgets in self.patch_row_widgets.items():
+        previous=getattr(self,"_highlighted_patch_row_id",None)
+        for current_id in {previous,patch_id}:
+            row_widgets=self.patch_row_widgets.get(current_id)
+            if row_widgets is None:
+                continue
             selected = int(current_id) == patch_id
             row = row_widgets["row"]
             row.setStyleSheet(
@@ -2673,6 +2682,7 @@ class MainWindow(QMainWindow):
                 else ""
             )
 
+        self._highlighted_patch_row_id=patch_id
         if scroll:
             self._expand_patch_inspection_section()
             self.patch_inspection_panel.show()
@@ -2684,7 +2694,7 @@ class MainWindow(QMainWindow):
 
     def _show_full_product_view(self):
         """
-        Clear the active patch highlight and restore full product opacity.
+        Clear the active surface highlight; keep all surface decisions.
 
         Patch inspection decisions and Inspected checkboxes are preserved.
         The operator can select another Patch at any time to resume
@@ -2709,17 +2719,15 @@ class MainWindow(QMainWindow):
 
         self.selected_patch_id = None
 
-        # Remove the active row highlight without changing inspection data.
-        for widgets in self.patch_row_widgets.values():
-            row = widgets.get("row")
-            select_button = widgets.get("select_button")
-            if row is not None:
-                row.setStyleSheet("")
-            if select_button is not None:
-                select_button.setStyleSheet("")
+        # Remove only the previously focused row highlight.
+        widgets=self.patch_row_widgets.get(getattr(self,"_highlighted_patch_row_id",None))
+        if widgets:
+            widgets["row"].setStyleSheet("")
+            widgets["select_button"].setStyleSheet("")
+        self._highlighted_patch_row_id=None
 
         self.status_bar.showMessage(
-            "FULL PRODUCT VIEW  |  ALL PATCHES AT ORIGINAL OPACITY"
+            "FULL PRODUCT VIEW  |  ALL SURFACES VISIBLE"
         )
 
     def _on_viewer_patch_selected(self, patch_id):
@@ -2730,9 +2738,37 @@ class MainWindow(QMainWindow):
         self.selected_patch_id = int(patch_id)
         self._highlight_patch_row(self.selected_patch_id, scroll=True)
         self.status_bar.showMessage(
-            f"SELECTED PATCH {self.selected_patch_id}  |  "
+            f"SELECTED SURFACE {self.selected_patch_id}  |  "
             "3D SURFACE AND PATCH LIST SYNCHRONIZED"
         )
+
+    def _on_viewer_surface_reclicked(self,patch_id):
+        """Match the ATX picker's second-click inclusion gesture.
+
+        A focus click is never an approval. Unresolved/uninspected geometry
+        requires an explicit inspection decision, never a shortcut gesture.
+        """
+        if self._operation_running or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
+            return
+        state=self.patch_inspection.get(patch_id)
+        widgets=self.patch_row_widgets.get(patch_id)
+        if not state or not widgets:
+            return
+        record=next((r for r in self._effective_geometry_groups()["patches"]
+                     if r["patch_id"]==patch_id),None)
+        if (not state.get("inspected") or state.get("decision") not in (DECISION_PAINT,DECISION_NO_PAINT)
+                or record is None or record["type"] in ("review","invalid")
+                or record.get("recommended_method") is None):
+            self.status_bar.showMessage("Review this surface using its painting decision dropdown.")
+            return
+        decision=DECISION_NO_PAINT if state["decision"]==DECISION_PAINT else DECISION_PAINT
+        combo=widgets["decision"]
+        combo.setCurrentIndex(combo.findData(decision))
+
+    def _sync_surface_selection_colors(self):
+        excluded={pid for pid,state in self.patch_inspection.items()
+                  if state.get("inspected") and state.get("decision")==DECISION_NO_PAINT}
+        self.viewer.set_surface_exclusions(excluded)
 
     def _select_patch_in_viewer(self, patch_id):
         if patch_id not in self.patch_inspection:
@@ -2747,8 +2783,8 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(
                 self,
-                "Patch Selection",
-                "The 3D viewer could not select this Patch.\n\n"
+                "Surface Selection",
+                "The 3D viewer could not select this Surface.\n\n"
                 f"{exc}",
             )
             return
@@ -2756,7 +2792,7 @@ class MainWindow(QMainWindow):
         self._highlight_patch_row(self.selected_patch_id, scroll=True)
 
         self.status_bar.showMessage(
-            f"SELECTED PATCH {patch_id}  |  "
+            f"SELECTED SURFACE {patch_id}  |  "
             "INSPECT THE HIGHLIGHTED SURFACE"
         )
 
@@ -2822,6 +2858,7 @@ class MainWindow(QMainWindow):
 
             return
 
+        self._sync_surface_selection_colors()
         self._refresh_patch_progress()
         if self.current_stage2_result is None:
             # Selection before Stage 2 does not bypass its classification.
@@ -2840,7 +2877,7 @@ class MainWindow(QMainWindow):
         if all_inspected:
             self.status_bar.showMessage(
                 "PAINTING SELECTION COMPLETE  |  "
-                "100% OF PATCHES INCLUDED  |  "
+                "100% OF SURFACES REVIEWED  |  "
                 "SPRAY TRAJECTORY AVAILABLE"
             )
         else:
@@ -2878,7 +2915,7 @@ class MainWindow(QMainWindow):
         )
 
         self.patch_progress_label.setText(
-            f"PAINTABLE PATCHES: {selected} / {total} "
+            f"SURFACES REVIEWED: {selected} / {total} "
             f"({percentage}%)"
         )
 
@@ -4799,6 +4836,7 @@ class MainWindow(QMainWindow):
             # Present the grouped surface list immediately, before Stage 2.
             # Existing Stage 2 validation remains mandatory.
             self._initialize_patch_inspection()
+            self._sync_surface_selection_colors()
             self._expand_patch_inspection_section()
             self._show_analysis_summary(report)
             self._expand_summary_section()
@@ -4924,6 +4962,7 @@ class MainWindow(QMainWindow):
                 self.current_stage1_result["patch_labels"],
                 painting_catalogue=self._effective_geometry_groups() if self.current_stage1_result.get("report",{}).get("painting_geometry") else None,
             )
+            self._sync_surface_selection_colors()
 
             self._update_viewer_display_unit()
 
@@ -4945,7 +4984,7 @@ class MainWindow(QMainWindow):
 
             self.status_bar.showMessage(
                 f"STAGE 2 AUTOMATIC CLASSIFICATION COMPLETE  |  "
-                f"{len(self.patch_inspection)} PATCHES REQUIRE REVIEW"
+                f"{len(self.patch_inspection)} SURFACES REQUIRE REVIEW"
             )
 
         except Exception as exc:
@@ -8763,7 +8802,7 @@ class MainWindow(QMainWindow):
             counts=catalogue["counts"]
             self.analysis_summary.setStyleSheet("QLabel { color: #D8E5ED; font-size: 9pt; }")
             self.analysis_summary.setText(
-                f"<b style='color:#00E5FF'>{len(catalogue['patches']):,} SURFACE PATCHES · {catalogue.get('group_count',len(catalogue['patches'])):,} GROUPS</b><br>"+
+                f"<b style='color:#00E5FF'>{len(catalogue['patches']):,} SURFACES · {catalogue.get('group_count',len(catalogue['patches'])):,} GROUPS</b><br>"+
                 "<br>".join(f"<span style='color:{color}'>● {label.upper()}: {counts.get(kind,0):,}</span>"
                             for kind,(label,color) in TYPES.items())+
                 "<br><br>Geometry suggestions only. Confirm paintable surfaces and validate with ATX.")
@@ -8840,7 +8879,7 @@ class MainWindow(QMainWindow):
             "QLabel { color: #D8E5ED; font-size: 9pt; }"
         )
         self.analysis_summary.setText(
-            f"<b style='color:#00E5FF'>{patch_count:,} TOTAL PATCHES</b><br>"
+            f"<b style='color:#00E5FF'>{patch_count:,} TOTAL SURFACES</b><br>"
             f"<span style='color:#00E676'>● PLANAR: {counts['planar']:,} ({percentage(counts['planar'])})</span><br>"
             f"<span style='color:#00B8D9'>● CURVED: {counts['curved']:,} ({percentage(counts['curved'])})</span><br>"
             f"<span style='color:#FFD740'>● UNCERTAIN: {counts['uncertain']:,} ({percentage(counts['uncertain'])})</span><br>"
@@ -8863,7 +8902,7 @@ class MainWindow(QMainWindow):
 
                 patch_count = len(self.patch_inspection)
                 self.analysis_summary.setText(
-                    f"{patch_count:,} PATCHES TO REVIEW"
+                    f"{patch_count:,} SURFACES TO REVIEW"
                 )
             return
 
@@ -8903,7 +8942,7 @@ class MainWindow(QMainWindow):
         )
 
         self.analysis_summary.setText(
-            f"PATCH COVERAGE: {total:,} / {total:,} (100%)\n"
+            f"SURFACE COVERAGE: {total:,} / {total:,} (100%)\n"
             f"PAINT: {paint_count:,}\n"
             f"UNPAINT: {no_paint_count:,}\n"
             f"REVIEW REQUIRED: {requires_count:,}\n"

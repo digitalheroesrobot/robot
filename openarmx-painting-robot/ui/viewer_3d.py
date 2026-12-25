@@ -328,6 +328,7 @@ class ProductViewer(QWidget):
     pose_confirmed = Signal(dict)
     product_transform_changed = Signal(object)
     patch_selected = Signal(int)
+    surface_reclicked = Signal(int)
     route_readiness_changed = Signal(bool)
     spray_samples_changed = Signal()
     hole_insertion_depth_changed = Signal(float, float)
@@ -434,23 +435,19 @@ class ProductViewer(QWidget):
         # interactor style can consume it.
         self.plotter.interactor.installEventFilter(self)
 
-        # Direct single-click picking of the original mesh triangles.
-        # This avoids PyVista's area-selection interaction, which can
-        # conflict with the viewer's normal camera mouse controls.
+        # Same Qt gesture observer as the separate ATX surface selector.
+        # VTK's camera style can take interactor focus; listening to native
+        # Qt events makes clicks reliable without stealing orbit/zoom.
+        from ui.standard_surface_picker import SurfaceClickObserver
         self._patch_cell_picker = vtkCellPicker()
         self._patch_cell_picker.SetTolerance(0.0005)
-        self._patch_mouse_press_position = None
+        self._surface_selection_mesh = None
+        self._surface_selection_base_rgb = None
+        self._surface_excluded_ids = set()
+        self._last_surface_click = None
+        self._surface_click_observer = SurfaceClickObserver(
+            self.plotter.interactor, self._on_surface_picker_click)
         interactor = self.plotter.iren.interactor
-        self._patch_press_observer_id = interactor.AddObserver(
-            "LeftButtonPressEvent",
-            self._on_patch_mouse_press,
-            1.0,
-        )
-        self._patch_release_observer_id = interactor.AddObserver(
-            "LeftButtonReleaseEvent",
-            self._on_patch_mouse_release,
-            1.0,
-        )
 
         # Interactive spray-path input. Spray input owns the viewport
         # throughout the session; there is no camera/spray mode switch.
@@ -4909,8 +4906,10 @@ class ProductViewer(QWidget):
         self.trajectory_data = None
         self.face_surface_types = None
 
-        # Reset selection when a new patch dataset is loaded.
+        # Reset transient selection when a new surface dataset is loaded.
         self.selected_patch_id = None
+        self._last_surface_click = None
+        self._surface_excluded_ids = set()
 
         self.display_mode = "patches"
         self._set_trajectory_controls_visible(False)
@@ -4929,57 +4928,40 @@ class ProductViewer(QWidget):
         self._painting_patch_rgb=face_type_colors(self.patch_labels,catalogue)
         self._render_product(reset_camera=False)
 
+    def set_surface_exclusions(self,patch_ids):
+        """Tint explicitly excluded surfaces without altering classification."""
+        excluded=set(map(int,patch_ids))
+        if excluded==self._surface_excluded_ids:
+            return
+        self._surface_excluded_ids=excluded
+        self._refresh_surface_picker_colors()
+
+    def _refresh_surface_picker_colors(self):
+        mesh=self._surface_selection_mesh
+        if (self.display_mode!="patches" or mesh is None
+                or self._surface_selection_base_rgb is None):
+            return
+        from core.painting_geometry import surface_picker_colors
+        colors=surface_picker_colors(self._surface_selection_base_rgb,self.patch_labels,
+                                     self.selected_patch_id,self._surface_excluded_ids)
+        # Modify the active mapper's cell colors, not the CAD actor, scene or
+        # camera. The original triangle order remains the picking index.
+        mesh.cell_data["Surface Selection RGB"][:]=colors
+        mesh.Modified()
+        self.plotter.render()
+
     def set_selected_patch(self, patch_id):
-        """
-        Select and highlight one surface patch.
-
-        Args:
-            patch_id:
-                Integer Patch ID, or None to clear the selection.
-
-        The original patch colors are retained.
-        The current camera position is preserved.
-        """
-        if self.display_mode != "patches" or self.patch_labels is None:
-            raise RuntimeError(
-                "Surface patches have not been loaded."
-            )
-
-        if patch_id is None:
-            self.selected_patch_id = None
-
-        else:
-            try:
-                patch_id = int(patch_id)
-            except (TypeError, ValueError):
-                raise ValueError(
-                    "Patch ID must be an integer or None."
-                )
-
-            if not np.any(self.patch_labels == patch_id):
-                raise ValueError(
-                    f"Surface patch ID {patch_id} does not exist."
-                )
-
-            self.selected_patch_id = patch_id
-            mask = self.patch_labels == patch_id
-
-            print("\n========== SELECTED PATCH ==========")
-            print("Patch ID:", patch_id)
-            print("Face count:", int(np.sum(mask)))
-
-            patch_faces = self.current_mesh.faces[mask]
-
-            patch_vertices = np.unique(patch_faces)
-
-            patch_points = self.current_mesh.vertices[patch_vertices]
-
-            print("Bounding box minimum:", patch_points.min(axis=0))
-            print("Bounding box maximum:", patch_points.max(axis=0))
-            print("Center:", patch_points.mean(axis=0))
-            print("===================================\n")
-
-        self._render_product(reset_camera=False)
+        """Focus one original CAD surface, preserving camera and product pose."""
+        if self.display_mode!="patches" or self.patch_labels is None:
+            raise RuntimeError("Surfaces have not been loaded.")
+        if patch_id is not None:
+            patch_id=int(patch_id)
+            if not np.any(self.patch_labels==patch_id):
+                raise ValueError(f"Surface {patch_id} does not exist.")
+        changed=self.selected_patch_id!=patch_id
+        self.selected_patch_id=patch_id
+        self._last_surface_click=None
+        if changed:self._refresh_surface_picker_colors()
 
     def start_interactive_spray_path(
         self, standoff, cone_angle_deg, sampling_spacing=None,
@@ -12483,74 +12465,40 @@ class ProductViewer(QWidget):
         self._refresh_interactive_recorded_path_actor()
         return result
 
-    def _on_patch_mouse_press(self, interactor, event):
-        if self._interactive_spray_active:
+    def _on_surface_picker_click(self, position):
+        """Pick the same original CAD cell as the ATX picker, after camera release."""
+        if (self.display_mode!="patches" or self.patch_labels is None
+                or self._pose_actor is None or self._interactive_spray_active
+                or self._hook_pick_active or not self.isVisible()):
+            self._last_surface_click=None
             return
-        """Remember the mouse-down point; camera drags are not selections."""
-        self._patch_mouse_press_position = tuple(
-            interactor.GetEventPosition()
-        )
-
-    def _on_patch_mouse_release(self, interactor, event):
-        if self._interactive_spray_active:
-            self._patch_mouse_press_position = None
-            return
-        """
-        Select the exact original triangle under a single left click.
-
-        The picker is restricted to the patch-map actor, and its cell ID
-        maps directly to the Stage 1 patch_labels array.
-        """
-        if (
-            self.display_mode != "patches"
-            or self.patch_labels is None
-            or self._pose_actor is None
-            or self._patch_mouse_press_position is None
-        ):
-            self._patch_mouse_press_position = None
-            return
-
-        press_x, press_y = self._patch_mouse_press_position
-        self._patch_mouse_press_position = None
-        release_x, release_y = interactor.GetEventPosition()
-
-        # Ignore orbit/pan gestures; only a click (within 5 pixels) selects.
-        if max(abs(release_x - press_x), abs(release_y - press_y)) > 5:
-            return
-
+        from ui.standard_surface_picker import framebuffer_position
+        from core.painting_geometry import surface_click_patch
         try:
-            picker = self._patch_cell_picker
+            widget=self.plotter.interactor
+            render_size=self.plotter.iren.interactor.GetRenderWindow().GetSize()
+            pixel=framebuffer_position(position,(widget.width(),widget.height()),render_size)
+            picker=self._patch_cell_picker
             picker.InitializePickList()
             picker.AddPickList(self._pose_actor)
             picker.PickFromListOn()
-
-            renderer = self.plotter.renderer
-            picked = picker.Pick(
-                release_x,
-                release_y,
-                0,
-                renderer,
-            )
-            if not picked:
+            if (pixel is None or not picker.Pick(pixel[0],pixel[1],0,self.plotter.renderer)
+                    or picker.GetActor()!=self._pose_actor):
+                self._last_surface_click=None
                 return
-
-            picked_actor = picker.GetActor()
-            if picked_actor != self._pose_actor:
+            patch_id=surface_click_patch(self.patch_labels,picker.GetCellId())
+            if patch_id is None:
+                self._last_surface_click=None
                 return
-
-            cell_id = int(picker.GetCellId())
-            if cell_id < 0 or cell_id >= len(self.patch_labels):
-                return
-
-            patch_id = int(self.patch_labels[cell_id])
+            repeated=(self._last_surface_click==patch_id and self.selected_patch_id==patch_id)
             self.set_selected_patch(patch_id)
+            self._last_surface_click=patch_id
             self.patch_selected.emit(patch_id)
-
+            if repeated:
+                self.surface_reclicked.emit(patch_id)
         except Exception as exc:
-            print(
-                "[PATCH PICKING WARNING] Direct cell pick failed: "
-                f"{type(exc).__name__}: {exc}"
-            )
+            self._last_surface_click=None
+            print(f"[SURFACE PICKING WARNING] {type(exc).__name__}: {exc}")
 
     def select_surface_patch(self, patch_id):
         """
@@ -14794,6 +14742,8 @@ class ProductViewer(QWidget):
 
     
     def _render_product(self, reset_camera=False):
+        self._surface_selection_mesh=None
+        self._surface_selection_base_rgb=None
         self._interactive_hide_cursor_angle()
         if (getattr(self, "_fast_coverage_actor", None) is not None
                 or getattr(self, "_fast_coverage_job", None) is not None):
@@ -14893,132 +14843,45 @@ class ProductViewer(QWidget):
         ):
             polydata = self._to_polydata(self.current_mesh)
 
+            from core.painting_geometry import surface_picker_colors, TYPES
             type_rgb=getattr(self,"_painting_patch_rgb",None)
             if type_rgb is not None and len(type_rgb)==len(self.patch_labels):
-                polydata.cell_data["Painting Method RGB"]=type_rgb
-                patch_style=dict(scalars="Painting Method RGB",rgb=True,preference="cell",show_scalar_bar=False)
+                base=np.asarray(type_rgb,dtype=np.uint8)
             else:
-                type_rgb=None
-                polydata.cell_data["Surface Patch"]=self.patch_labels.astype(float)
-                patch_style=dict(scalars="Surface Patch",cmap=PATCH_COLORS,categories=True,show_scalar_bar=True,
-                                 scalar_bar_args={"title":"Surface Patches","color":"#D8E5ED",
-                                                  "title_font_size":11,"label_font_size":9})
-
-            # Keep every original triangle in this actor so direct picking
-            # still maps its cell ID to the original patch_labels array.
-            # Use a uniform actor opacity for the faded background: VTK's
-            # per-cell opacity mapping can be backend-dependent when combined
-            # with categorical patch scalars. The selected patch is rendered
-            # separately at full opacity immediately below.
-            background_opacity = (
-                0.16 if self.selected_patch_id is not None else 1.0
+                # Legacy reports still preserve distinct patch colors.
+                palette=np.array([[int(h[i:i+2],16) for i in (1,3,5)] for h in PATCH_COLORS],
+                                 dtype=np.uint8)
+                _,inverse=np.unique(self.patch_labels,return_inverse=True)
+                base=palette[inverse.reshape(-1)%len(palette)]
+            self._surface_selection_base_rgb=base
+            polydata.cell_data["Surface Selection RGB"]=surface_picker_colors(
+                base,self.patch_labels,self.selected_patch_id,self._surface_excluded_ids)
+            self._pose_actor=self.plotter.add_mesh(
+                polydata,scalars="Surface Selection RGB",rgb=True,
+                preference="cell",show_scalar_bar=False,opacity=1.,
+                show_edges=False,smooth_shading=False,pickable=True,
+                ambient=.35,diffuse=.65,specular=.08,
             )
-
-            self._pose_actor = self.plotter.add_mesh(
-                polydata,
-                **patch_style,
-                opacity=background_opacity,
-                show_edges=False,
-                smooth_shading=True,
-                ambient=0.28,
-                diffuse=0.72,
-                specular=0.32,
-                specular_power=32,
-            )
-            if type_rgb is not None:
-                from core.painting_geometry import TYPES
+            # Use the actual mapper dataset so color changes remain visible
+            # even on PyVista versions that wrap the source PolyData.
+            self._surface_selection_mesh=pv.wrap(self._pose_actor.GetMapper().GetInput())
+            if type_rgb is not None and len(type_rgb)==len(self.patch_labels):
                 counts=self._painting_catalogue["counts"]
-                self.plotter.add_legend([(f"{label} ({counts.get(kind,0)})",color)
-                                         for kind,(label,color) in TYPES.items()],
-                                        loc="upper right",bcolor="#101C28",size=(.27,.26))
+                legend=[(f"{label} ({counts.get(kind,0)})",color)
+                        for kind,(label,color) in TYPES.items()]
+            else:
+                legend=[]
+            legend.extend([("Highlighted surface","#FFBF55"),("Excluded surface","#656C73")])
+            self.plotter.add_legend(legend,loc="upper right",bcolor="#101C28",size=(.27,.30))
 
-            # Reapply the exact STEP CAD actor pose captured before
-            # clearing the renderer. This keeps the displayed patch map
-            # aligned with the user's confirmed Roll/Pitch/Yaw pose.
+            # Keep the exact existing product pose; selection never moves CAD.
             if previous_product_pose is not None:
                 from vtkmodules.vtkCommonTransforms import vtkTransform
-                patch_transform = vtkTransform()
-                patch_transform.SetMatrix(
-                    self._vtk_matrix_from_numpy(previous_product_pose)
-                )
-                self._pose_actor.SetOrigin(0.0, 0.0, 0.0)
-                self._pose_actor.SetOrientation(
-                    *patch_transform.GetOrientation()
-                )
-                self._pose_actor.SetPosition(
-                    *previous_product_pose[:3, 3].tolist()
-                )
-
-            # -------------------------------------------------
-            # SELECTED PATCH - HIGH-VISIBILITY GLOW HIGHLIGHT
-            # -------------------------------------------------
-            if self.selected_patch_id is not None:
-                selected_mask = (
-                    self.patch_labels == self.selected_patch_id
-                )
-
-                selected_polydata = self._to_polydata(
-                    self.current_mesh,
-                    face_mask=selected_mask,
-                )
-
-                if selected_polydata.n_cells > 0:
-                    # Read the exact color assigned to this Patch ID by
-                    # the same Turbo lookup table used for the product.
-                    if type_rgb is not None:
-                        patch_rgb=type_rgb[np.flatnonzero(selected_mask)[0]].astype(float)/255.
-                    else:
-                        patch_rgb = [0.0, 0.0, 0.0]
-                        lookup_table = self._pose_actor.GetMapper().GetLookupTable()
-                        lookup_table.GetColor(float(self.selected_patch_id),patch_rgb)
-                    patch_color = "#{:02X}{:02X}{:02X}".format(
-                        *[
-                            int(round(max(0.0, min(1.0, channel)) * 255))
-                            for channel in patch_rgb
-                        ]
-                    )
-
-                    # Draw the selected triangles directly on the original
-                    # CAD surface. No offset membrane, cylinder, beam, or
-                    # secondary inner ring is generated.
-                    selected_actor = self.plotter.add_mesh(
-                        selected_polydata,
-                        color=patch_color,
-                        opacity=1.0,
-                        show_edges=False,
-                        smooth_shading=False,
-                        lighting=False,
-                        ambient=1.0,
-                        diffuse=0.0,
-                        specular=0.0,
-                        pickable=False,
-                    )
-
-                    # The outer contour uses the patch's own color, not a
-                    # universal cyan/white highlight.
-                    edge_actor = self.plotter.add_mesh(
-                        selected_polydata,
-                        style="wireframe",
-                        color=patch_color,
-                        opacity=1.0,
-                        line_width=4.5,
-                        render_lines_as_tubes=True,
-                        lighting=False,
-                        pickable=False,
-                    )
-
-                    if previous_product_pose is not None:
-                        for selected_actor in (
-                            selected_actor,
-                            edge_actor,
-                        ):
-                            selected_actor.SetOrigin(0.0, 0.0, 0.0)
-                            selected_actor.SetOrientation(
-                                *patch_transform.GetOrientation()
-                            )
-                            selected_actor.SetPosition(
-                                *previous_product_pose[:3, 3].tolist()
-                            )
+                patch_transform=vtkTransform()
+                patch_transform.SetMatrix(self._vtk_matrix_from_numpy(previous_product_pose))
+                self._pose_actor.SetOrigin(0.,0.,0.)
+                self._pose_actor.SetOrientation(*patch_transform.GetOrientation())
+                self._pose_actor.SetPosition(*previous_product_pose[:3,3].tolist())
 
         # -------------------------------------------------
         # TRAJECTORY MODE
@@ -15808,6 +15671,10 @@ class ProductViewer(QWidget):
     # =========================================================
 
     def closeEvent(self, event):
+        try:
+            self._surface_click_observer.close()
+        except (RuntimeError,AttributeError):
+            pass
         self.clear_transfer_previews(render=False)
         self._clear_fast_coverage()
         try:
