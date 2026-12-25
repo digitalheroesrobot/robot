@@ -849,8 +849,6 @@ class OperatorHMI(QMainWindow):
         self._refresh_start_enabled()
         if message:
             self.start_button.setToolTip(message)
-            if self._operation_state in ("STOPPING", "STOP_FAILED", "STOPPED"):
-                self.stop_button.setToolTip(message)
             if self._operation_state in ("RESETTING", "RESET_FAILED"):
                 self.reset_button.setToolTip(message)
 
