@@ -73,6 +73,50 @@ class TestPaintingGeometry(unittest.TestCase):
         self.assertEqual(painting_area_counts({1,2},updated)["assigned"],2)
         self.assertEqual(painting_area_counts({1,2},updated)["unassigned"],0)
 
+    def test_partial_assignment_can_continue_without_reviewing_every_surface(self):
+        import ast
+        from types import SimpleNamespace, MethodType
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        methods={"_painting_area_ready","_painting_area_complete","_sync_painting_area_completion",
+                 "_robot_paintable_mask","_refresh_stage2_action_visibility"}
+        nodes=[n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n,ast.FunctionDef) and n.name in methods]
+        ns={"STAGE_SURFACE_IDENTIFICATION":2,"STAGE_SPRAY_TRAJECTORY":3}
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),"exec"),ns)
+        window=SimpleNamespace(_eligible_painting_areas=lambda:{1,2},
+            _all_patches_inspected=lambda:False,painting_area_assignments={1:("robot1","robot3"),3:("robot2",)},
+            stage_completed={2:False},active_stage=2,current_stage2_result={},_operation_running=False,
+            selected_robot="robot1",patch_inspection_status_label=Mock(),start_analysis_button=Mock())
+        for name in methods:setattr(window,name,MethodType(ns[name],window))
+        window._stage_available=lambda stage:window._painting_area_ready()
+        self.assertTrue(window._painting_area_ready())
+        self.assertFalse(window._painting_area_complete())
+        window._refresh_stage2_action_visibility()
+        window.start_analysis_button.setEnabled.assert_called_with(True)
+        window.start_analysis_button.setText.assert_called_with("SPRAY TRAJECTORY")
+        window.patch_inspection_status_label.show.assert_called_once()
+        window._sync_painting_area_completion()
+        self.assertFalse(window.stage_completed[2])
+        window.stage_completed[2]=True  # operator proceeds with partial assignment
+        window._sync_painting_area_completion()
+        self.assertTrue(window.stage_completed[2])
+        labels=np.array([1,2,3]); allowed=np.ones(3,dtype=bool)
+        np.testing.assert_array_equal(window._robot_paintable_mask(labels,allowed),[True,False,False])
+        window.selected_robot="robot2"
+        self.assertFalse(window._robot_paintable_mask(labels,allowed).any())
+        window.painting_area_assignments={3:("robot2",)}
+        self.assertFalse(window._painting_area_ready())
+        window._sync_painting_area_completion()
+        self.assertFalse(window.stage_completed[2])
+        window._refresh_stage2_action_visibility()
+        window.start_analysis_button.setEnabled.assert_called_with(False)
+        window.painting_area_assignments={1:("robot1",),2:("robot2",)}
+        window._all_patches_inspected=lambda:True
+        self.assertTrue(window._painting_area_complete())
+        window._sync_painting_area_completion()
+        self.assertTrue(window.stage_completed[2])
+
     def test_shift_selection_toggles_without_replacing_previous_selection(self):
         import ast
         from types import SimpleNamespace

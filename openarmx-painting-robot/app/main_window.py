@@ -3122,19 +3122,13 @@ class MainWindow(QMainWindow):
             return
 
         self._persist_patch_inspection()
-
-        all_inspected = self._painting_area_ready()
-
-        self.stage_completed[
-            STAGE_SURFACE_IDENTIFICATION
-        ] = all_inspected
+        self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=False
 
         self._refresh_workflow_ui()
 
-        if all_inspected:
+        if self._painting_area_ready():
             self.status_bar.showMessage(
-                 "PAINTING AREAS ASSIGNED  |  "
-                "SPRAY TRAJECTORY AVAILABLE"
+                "SELECTED PAINTING AREAS READY  |  SPRAY TRAJECTORY AVAILABLE"
             )
         else:
             self.status_bar.showMessage(
@@ -3165,11 +3159,28 @@ class MainWindow(QMainWindow):
     def _painting_area_ready(self):
         from core.painting_geometry import painting_area_counts
         eligible=self._eligible_painting_areas()
+        return painting_area_counts(eligible,self.painting_area_assignments)["assigned"]>0
+
+    def _painting_area_complete(self):
+        from core.painting_geometry import painting_area_counts
+        eligible=self._eligible_painting_areas()
         return bool(eligible) and self._all_patches_inspected() and painting_area_counts(eligible,self.painting_area_assignments)["unassigned"]==0
+
+    def _sync_painting_area_completion(self):
+        # Partial assignments are ready for planning, but not completed until
+        # the operator advances (or all eligible surfaces have been assigned).
+        self.stage_completed[STAGE_SURFACE_IDENTIFICATION] = (
+            self._painting_area_ready() and (
+                self.stage_completed.get(STAGE_SURFACE_IDENTIFICATION,False)
+                or self._painting_area_complete()
+            )
+        )
 
     def _robot_paintable_mask(self, labels, allowed):
         from core.painting_geometry import robot_painting_mask
-        return robot_painting_mask(labels,allowed,self.painting_area_assignments,self.selected_robot)
+        eligible=self._eligible_painting_areas()
+        owners={p:r for p,r in self.painting_area_assignments.items() if p in eligible}
+        return robot_painting_mask(labels,allowed,owners,self.selected_robot)
 
     def _toggle_selected_surface(self, patch_id):
         if self._operation_running or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
@@ -3210,6 +3221,7 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("The selected surfaces already have this assignment.",8000)
             return
         self.painting_area_assignments=updated
+        self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=False
         self._atx_handoff=None
         self._side_optimization_handoff=None
         self._manual_atx_mesh=None
@@ -3289,7 +3301,7 @@ class MainWindow(QMainWindow):
         pending=sum(not r.get("inspected") for r in self.patch_inspection.values())
         self.patch_progress_label.setText(f"PAINTING AREAS ASSIGNED: {selected} / {len(eligible)} · {pending} to review")
         self.patch_progress_bar.setValue(percentage)
-        self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=self._painting_area_ready()
+        self._sync_painting_area_completion()
         self._refresh_area_display()
         self._refresh_stage2_action_visibility()
         self._refresh_area_buttons()
@@ -4071,7 +4083,7 @@ class MainWindow(QMainWindow):
 
         if stage_index == STAGE_SPRAY_TRAJECTORY:
 
-            all_patches_inspected = self._painting_area_ready()
+            painting_area_ready = self._painting_area_ready()
 
             return (
                 self.current_mesh is not None
@@ -4080,7 +4092,7 @@ class MainWindow(QMainWindow):
                     STAGE_GEOMETRY_INSPECTION
                 ]
                 and self.current_stage1_result is not None
-                and all_patches_inspected
+                and painting_area_ready
             )
 
         if stage_index == STAGE_SPRAY_SIMULATION:
@@ -4105,6 +4117,8 @@ class MainWindow(QMainWindow):
 
         previous_stage = self.active_stage
         self.active_stage = stage_index
+        if stage_index == STAGE_SPRAY_TRAJECTORY:
+            self.stage_completed[STAGE_SURFACE_IDENTIFICATION] = True
         self._refresh_workflow_ui()
         if stage_index == STAGE_SPRAY_SIMULATION:
             recorded_path_button = self._right_section_buttons.get("recorded_spray_path")
@@ -4229,11 +4243,9 @@ class MainWindow(QMainWindow):
         # SYNCHRONIZE STAGE 2 COMPLETION
         # ----------------------------------------------------
 
-        all_patches_inspected = self._painting_area_ready()
+        painting_area_ready = self._painting_area_ready()
 
-        self.stage_completed[
-            STAGE_SURFACE_IDENTIFICATION
-        ] = all_patches_inspected
+        self._sync_painting_area_completion()
 
         # ----------------------------------------------------
         # COLLAPSE PATCH INSPECTION WHEN ENTERING STAGE 3
@@ -4298,10 +4310,9 @@ class MainWindow(QMainWindow):
                     and not self._operation_running
                 )
 
-            elif all_patches_inspected:
+            elif painting_area_ready:
 
-                # Keep the original trajectory entry button visible after
-                # every surface patch has been inspected.
+                # Partial assignments are sufficient for trajectory planning.
                 self.start_analysis_button.setText(
                     "SPRAY TRAJECTORY"
                 )
@@ -4513,11 +4524,12 @@ class MainWindow(QMainWindow):
 
         elif (
             self.active_stage == STAGE_SURFACE_IDENTIFICATION
-            and all_patches_inspected
+            and painting_area_ready
         ):
 
             self._set_workflow_status(
-                "STATUS: PAINTING AREAS ASSIGNED",
+                "STATUS: PAINTING AREAS ASSIGNED" if self._painting_area_complete()
+                else "STATUS: PARTIAL ASSIGNMENT · READY TO PLAN",
                 "#00E676",
             )
 
@@ -4573,17 +4585,7 @@ class MainWindow(QMainWindow):
 
 
     def _refresh_stage2_action_visibility(self):
-        """
-        Refresh the Stage 2 inspection message and action button.
-
-        If Stage 2 inspection is incomplete:
-            - Show PAINTING AREA ASSIGNMENT IN PROGRESS
-            - Hide the main action button
-
-        If all patches are inspected:
-            - Hide PAINTING AREA ASSIGNMENT IN PROGRESS
-            - Show SPRAY TRAJECTORY
-        """
+        """Enable trajectory planning as soon as any approved area is assigned."""
 
         if not hasattr(
             self,
@@ -4612,11 +4614,18 @@ class MainWindow(QMainWindow):
 
             return
 
-        all_inspected = self._painting_area_ready()
+        if self._painting_area_ready():
 
-        if all_inspected:
-
-            self.patch_inspection_status_label.hide()
+            if self._painting_area_complete():
+                self.patch_inspection_status_label.hide()
+            else:
+                self.patch_inspection_status_label.setText(
+                    "PARTIAL ASSIGNMENT · UNASSIGNED SURFACES CAN BE LEFT FOR LATER"
+                )
+                self.patch_inspection_status_label.setStyleSheet(
+                    "color: #FFD740; font-weight: bold;"
+                )
+                self.patch_inspection_status_label.show()
             self.start_analysis_button.setVisible(True)
             self.start_analysis_button.setText("SPRAY TRAJECTORY")
             self.start_analysis_button.setEnabled(
@@ -4760,8 +4769,8 @@ class MainWindow(QMainWindow):
 
                 QMessageBox.warning(
                     self,
-                    "Patch Inspection Incomplete",
-                    "Review all surfaces and assign every paintable surface to a robot before generating the spray trajectory.",
+                    "No Painting Area Assigned",
+                    "Assign at least one reviewed paintable surface to a robot before generating the spray trajectory.",
                 )
 
                 return
