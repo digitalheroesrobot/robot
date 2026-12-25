@@ -302,6 +302,13 @@ class AdminAddProductDialog(QDialog):
 
     def _accept_if_valid(self):
         name = self.name_edit.text().strip()
+        if not name:
+            QMessageBox.warning(
+                self, "ADD PRODUCT",
+                "Enter a product name before adding the product.",
+            )
+            self.name_edit.setFocus()
+            return
         if name.casefold() in self.existing_product_names:
             QMessageBox.warning(
                 self, "ADD PRODUCT",
