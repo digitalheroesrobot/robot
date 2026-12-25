@@ -829,6 +829,7 @@ class PaintingOrchestrator(QObject):
                     "robot": robot,
                     "phase_file": self._process_argument(raw, "--phase-file"),
                     "pause_ack_file": self._process_argument(raw, "--pause-ack-file"),
+                    "resume_file": self._process_argument(raw, "--resume-file"),
                 })
                 break
         return found
@@ -857,6 +858,8 @@ class PaintingOrchestrator(QObject):
             item["kind"] == "painting"
             and item["phase_file"]
             and item["pause_ack_file"]
+            and item["resume_file"]
+            and not Path(item["resume_file"]).exists()
             and self._read_marker(Path(item["phase_file"])) == "PAUSED"
             and self._read_marker(Path(item["pause_ack_file"])) == "PAUSED"
             for item in processes
