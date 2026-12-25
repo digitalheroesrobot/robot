@@ -240,7 +240,6 @@ class TrajectoryVisualizationManager(QObject):
         if robot not in self._robot_painting_active:
             return
         with self._speed_lock:
-            was_active = self._robot_painting_active[robot]
             self._robot_painting_active[robot] = bool(active)
             self._tcp_last_samples.pop(robot, None)
         if not active:
@@ -389,6 +388,7 @@ class TrajectoryVisualizationManager(QObject):
             return False
 
         entry_event = None
+        reset_actual_paths = False
         with self._lock:
             if self._product_marker is None:
                 return False
@@ -413,6 +413,7 @@ class TrajectoryVisualizationManager(QObject):
                     if marker is not None:
                         marker.points.clear()
                     self._actual_tcp_path_last_publish[robot] = 0.0
+                reset_actual_paths = True
 
             crossing_fraction = (
                 (MEGAPOSE_ENTRY_X - previous_x) / (x - previous_x)
@@ -443,6 +444,8 @@ class TrajectoryVisualizationManager(QObject):
                 self._conveyor_velocity_x is not None and self._conveyor_velocity_x > 0.0
             )
 
+        if reset_actual_paths:
+            self._publish_all()
         self.entry_crossed.emit(entry_event)
         self.status_changed.emit(
             f"Object {object_id} crossed entry X={MEGAPOSE_ENTRY_X:.3f} m; "
