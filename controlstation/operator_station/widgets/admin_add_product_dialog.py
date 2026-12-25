@@ -25,8 +25,17 @@ class AdminAddProductDialog(QDialog):
         self.path_value = None
         self._capture_pose_pending = False
         self._camera_host = None
-        self._camera_original_height = (
-            self.megapose_widget.height() if self.megapose_widget is not None else None
+        self._camera_original_minimum_size = (
+            self.megapose_widget.minimumSize()
+            if self.megapose_widget is not None else None
+        )
+        self._camera_original_maximum_size = (
+            self.megapose_widget.maximumSize()
+            if self.megapose_widget is not None else None
+        )
+        self._camera_original_size_policy = (
+            QSizePolicy(self.megapose_widget.sizePolicy())
+            if self.megapose_widget is not None else None
         )
 
         self.setObjectName("AdminAddProductDialog")
@@ -310,6 +319,10 @@ class AdminAddProductDialog(QDialog):
             else:
                 self.megapose_widget.setParent(self._camera_host)
             self.megapose_widget.setProperty('admin_fill_camera', False)
-            if self._camera_original_height:
-                self.megapose_widget.setFixedHeight(self._camera_original_height)
+            if self._camera_original_minimum_size is not None:
+                self.megapose_widget.setMinimumSize(self._camera_original_minimum_size)
+            if self._camera_original_maximum_size is not None:
+                self.megapose_widget.setMaximumSize(self._camera_original_maximum_size)
+            if self._camera_original_size_policy is not None:
+                self.megapose_widget.setSizePolicy(self._camera_original_size_policy)
         super().done(result)
