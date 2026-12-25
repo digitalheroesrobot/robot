@@ -615,7 +615,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         connected = False
         for check in range(1, 6):
             request_subscribers = self.fk_request_pub.get_subscription_count()
-            response_publishers = self.fk_response_sub.get_publisher_count()
+            response_publishers = self.count_publishers('/openarmx_fk_solver/robot1/response')
             self.get_logger().info(
                 f'{label}: checking KDL FK endpoints '
                 f'({check}/5): request_subscribers={request_subscribers}, '
@@ -654,7 +654,7 @@ class OpenArmXCSVTcpJsonPath(Node):
         elapsed_ms = (time.monotonic() - request_started_at) * 1000.0
         if response is None:
             request_subscribers = self.fk_request_pub.get_subscription_count()
-            response_publishers = self.fk_response_sub.get_publisher_count()
+            response_publishers = self.count_publishers('/openarmx_fk_solver/robot1/response')
             raise RuntimeError(
                 f'{label}: no KDL FK response for request_id={request_id} '
                 f'within 5.0s after one publish '
