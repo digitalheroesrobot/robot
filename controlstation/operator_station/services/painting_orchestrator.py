@@ -506,13 +506,12 @@ class PaintingOrchestrator(QObject):
         ready_file = self.IPC_DIR / f"{task_id}.ready"
         trigger_file = self.IPC_DIR / f"{task_id}.trigger"
         stop_ack_file = self.IPC_DIR / f"{task_id}.stop_ack"
-        stop_failed_file = self.IPC_DIR / f"{task_id}.stop_failed"
         stop_retry_file = self.IPC_DIR / f"{task_id}.stop_retry"
         phase_file = self.IPC_DIR / f"{task_id}.phase"
         pause_file = self.IPC_DIR / f"{task_id}.pause"
         resume_file = self.IPC_DIR / f"{task_id}.resume"
         pause_ack_file = self.IPC_DIR / f"{task_id}.pause_ack"
-        for path in (ready_file, trigger_file, stop_ack_file, stop_failed_file, stop_retry_file, phase_file, pause_file, resume_file, pause_ack_file):
+        for path in (ready_file, trigger_file, stop_ack_file, stop_retry_file, phase_file, pause_file, resume_file, pause_ack_file):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -531,7 +530,6 @@ class PaintingOrchestrator(QObject):
             f"--ready-file {shlex.quote(str(ready_file))} "
             f"--trigger-file {shlex.quote(str(trigger_file))} "
             f"--stop-ack-file {shlex.quote(str(stop_ack_file))} "
-            f"--stop-failed-file {shlex.quote(str(stop_failed_file))} "
             f"--stop-retry-file {shlex.quote(str(stop_retry_file))} "
             f"--phase-file {shlex.quote(str(phase_file))} "
             f"--pause-file {shlex.quote(str(pause_file))} "
@@ -560,7 +558,7 @@ class PaintingOrchestrator(QObject):
             "task": task, "process": process, "log": log,
             "speed_active": False,
             "ready_file": ready_file, "trigger_file": trigger_file,
-            "stop_ack_file": stop_ack_file, "stop_failed_file": stop_failed_file,
+            "stop_ack_file": stop_ack_file,
             "stop_retry_file": stop_retry_file,
             "phase_file": phase_file,
             "pause_file": pause_file, "resume_file": resume_file,
@@ -582,7 +580,7 @@ class PaintingOrchestrator(QObject):
     def _cleanup_task_files(self, current):
         for path in (
             current["ready_file"], current["trigger_file"],
-            current["stop_ack_file"], current["stop_failed_file"], current["stop_retry_file"],
+            current["stop_ack_file"], current["stop_retry_file"],
             current["phase_file"], current.get("pause_file"), current.get("resume_file"),
             current.get("pause_ack_file"),
         ):
@@ -839,7 +837,7 @@ class PaintingOrchestrator(QObject):
         if not self.IPC_DIR.is_dir():
             return
         suffixes = (
-            ".ready", ".trigger", ".stop_ack", ".stop_failed", ".stop_retry",
+            ".ready", ".trigger", ".stop_ack", ".stop_retry",
             ".phase", ".pause", ".resume", ".pause_ack",
         )
         for path in self.IPC_DIR.iterdir():
