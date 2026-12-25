@@ -5,6 +5,8 @@ import os
 import re
 import shutil
 import tempfile
+import zipfile
+import math
 from pathlib import Path
 
 
@@ -70,12 +72,52 @@ class ProductCatalog:
             raise ValueError("Use letters, numbers, spaces, '_' or '-' for the product name.")
         return value
 
+    @staticmethod
+    def validate_traj_package(package_path):
+        package_path = Path(package_path).expanduser().resolve()
+        if not package_path.is_file() or package_path.suffix.lower() != ".traj":
+            raise ValueError("Select a valid .traj package.")
+        try:
+            with zipfile.ZipFile(package_path) as archive:
+                files = [item for item in archive.infolist() if not item.is_dir()]
+                names = {item.filename.rstrip("/") for item in files}
+                if any(Path(name).is_absolute() or ".." in Path(name).parts for name in names):
+                    raise ValueError("The .traj package contains an unsafe path.")
+                metadata_names = [name for name in names if Path(name).name == "metadata.json"]
+                if len(metadata_names) != 1:
+                    raise ValueError("The .traj package must contain one root metadata.json.")
+                metadata_name = metadata_names[0]
+                if Path(metadata_name).parent != Path("."):
+                    raise ValueError("metadata.json must be at the package root.")
+                metadata = json.loads(archive.read(metadata_name).decode("utf-8"))
+                if not isinstance(metadata, dict):
+                    raise ValueError("metadata.json must contain a JSON object.")
+                for key in ("roll", "pitch", "yaw"):
+                    value = metadata.get(key)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                        raise ValueError(f"metadata.json has an invalid {key} value.")
+                entry_names = [name for name in names if Path(name).name == "entry.json"]
+                if not entry_names:
+                    raise ValueError("The .traj package must contain entry.json in each angle/speed directory.")
+                for entry_name in entry_names:
+                    entry = json.loads(archive.read(entry_name).decode("utf-8"))
+                    if not isinstance(entry, dict) or not entry:
+                        raise ValueError(f"{entry_name} must contain a non-empty JSON object.")
+                    for robot, value in entry.items():
+                        if not str(robot).isdigit() or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                            raise ValueError(f"{entry_name} contains an invalid robot entry.")
+                return metadata
+        except (OSError, zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid .traj package: {exc}") from exc
+
     def add(self, name, stl_source, path_value=None, pose=None):
         name = self._validate_name(name)
         source = Path(stl_source).expanduser().resolve()
         if not source.is_file() or source.suffix.lower() != ".stl":
             raise ValueError("Select a valid STL file.")
         data = self._read()
+        traj_source = Path(path_value).expanduser().resolve() if path_value else None
+        metadata = self.validate_traj_package(traj_source) if traj_source else None
         if any(str(item.get("name", "")).casefold() == name.casefold()
                for item in data["products"]):
             raise ValueError(f"A product named '{name}' already exists.")
@@ -87,17 +129,44 @@ class ProductCatalog:
         try:
             shutil.copy2(source, temporary)
             os.replace(temporary, destination)
+            trajectory_relative = None
+            trajectory_destination = self.products_dir / "trajectories" / name
+            if traj_source is not None:
+                trajectory_root = self.products_dir / "trajectories"
+                trajectory_root.mkdir(parents=True, exist_ok=True)
+                if trajectory_destination.exists():
+                    raise FileExistsError(f"Trajectory directory already exists: {trajectory_destination}")
+                temporary_dir = Path(tempfile.mkdtemp(prefix=f".{name}_", dir=str(trajectory_root)))
+                try:
+                    with zipfile.ZipFile(traj_source) as archive:
+                        for member in archive.infolist():
+                            target = (temporary_dir / member.filename).resolve()
+                            if temporary_dir.resolve() not in target.parents and target != temporary_dir.resolve():
+                                raise ValueError("The .traj package contains an unsafe path.")
+                            if member.is_dir():
+                                target.mkdir(parents=True, exist_ok=True)
+                            else:
+                                target.parent.mkdir(parents=True, exist_ok=True)
+                                with archive.open(member) as source_stream, target.open("wb") as target_stream:
+                                    shutil.copyfileobj(source_stream, target_stream)
+                    os.replace(temporary_dir, trajectory_destination)
+                    trajectory_relative = f"trajectories/{name}"
+                finally:
+                    if temporary_dir.exists():
+                        shutil.rmtree(temporary_dir, ignore_errors=True)
             item = {
                 "name": name,
                 "stl_file": f"meshes/{destination.name}",
-                "path": str(path_value) if path_value else None,
-                "pose": pose if isinstance(pose, dict) else None,
+                "path": trajectory_relative,
+                "pose": metadata if metadata is not None else (pose if isinstance(pose, dict) else None),
             }
             data["products"].append(item)
             try:
                 self._write(data)
             except Exception:
                 destination.unlink(missing_ok=True)
+                if trajectory_relative:
+                    shutil.rmtree(trajectory_destination, ignore_errors=True)
                 raise
         finally:
             temporary.unlink(missing_ok=True)
