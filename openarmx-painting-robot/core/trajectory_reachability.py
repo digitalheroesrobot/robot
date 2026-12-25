@@ -387,6 +387,10 @@ def analyze_interactive_trajectory(
             "--reachability-csv", str(reachability_csv),
             "--resume", "false",
             "--max-candidates", "80",
+            "--global-optimizer",
+            "--global-max-ik-candidates", "8",
+            "--global-max-seeds", "3",
+            "--max-waypoint-joint-delta-deg", "30",
             "--stop-file", str(stop_file),
         ]
         if fixed_x_filter:
