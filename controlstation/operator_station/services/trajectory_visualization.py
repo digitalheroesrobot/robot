@@ -37,9 +37,9 @@ class TrajectoryVisualizationManager(QObject):
     tcp_speed_changed = Signal(int, object)
 
     # Select which robot visualizations are active for the current test.
-    PATH_COLORS = ((0.58, 0.60, 0.63),)
-    PATH_COLOR_ALPHA = 0.38
-    ACTUAL_TCP_PATH_COLOR = (0.10, 0.95, 0.18)
+    PATH_COLORS = ((0.72, 0.73, 0.75),)
+    PATH_COLOR_ALPHA = 0.20
+    ACTUAL_TCP_PATH_COLOR = (0.00, 0.34, 0.04)
     TCP_PATH_SAMPLE_DISTANCE = 0.0001
     TCP_PATH_MAX_POINTS = 20000
     TCP_PATH_PUBLISH_PERIOD = 0.05
@@ -243,14 +243,6 @@ class TrajectoryVisualizationManager(QObject):
             was_active = self._robot_painting_active[robot]
             self._robot_painting_active[robot] = bool(active)
             self._tcp_last_samples.pop(robot, None)
-        if active and not was_active:
-            with self._lock:
-                self._actual_tcp_path_points[robot].clear()
-                marker = self._actual_tcp_path_markers.get(robot)
-                if marker is not None:
-                    marker.points.clear()
-                self._actual_tcp_path_last_publish[robot] = 0.0
-            self._publish_all()
         if not active:
             self.tcp_speed_changed.emit(robot, None)
 
@@ -414,6 +406,13 @@ class TrajectoryVisualizationManager(QObject):
             if object_id in self._seen_entry_objects:
                 return True
             self._seen_entry_objects.add(object_id)
+            if len(self._seen_entry_objects) == 2:
+                for robot in ACTIVE_ROBOTS:
+                    self._actual_tcp_path_points[robot].clear()
+                    marker = self._actual_tcp_path_markers.get(robot)
+                    if marker is not None:
+                        marker.points.clear()
+                    self._actual_tcp_path_last_publish[robot] = 0.0
 
             crossing_fraction = (
                 (MEGAPOSE_ENTRY_X - previous_x) / (x - previous_x)
