@@ -137,20 +137,67 @@ class ManualTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"recorded target differs"):
                     validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
 
-    def test_raw_pick_does_not_bypass_selected_patch_or_clearance(self):
+    def test_raw_pick_does_not_bypass_face_validity_or_clearance(self):
         rows=copy.deepcopy(self.rows)
         rows[0]["face_index"]=-1
         with self.assertRaisesRegex(ValueError,"paintable CAD"):
-            self.controls(rows)
-        rows=copy.deepcopy(self.rows)
-        rows[0]["nozzle_point_product"]=rows[-1]["nozzle_point_product"]
-        with self.assertRaisesRegex(ValueError,"outside the selected paintable patch"):
             self.controls(rows)
         rows=copy.deepcopy(self.rows)
         rows[0]["nozzle_point_product"]=[10.,20.,49.]
         rows[0]["surface_point_product"]=[999.,0.,0.]
         with self.assertRaisesRegex(ValueError,"clearance"):
             self.controls(rows)
+
+    def test_manual_cross_patch_hit_reassigned_and_finished(self):
+        from core.trajectory_x_pose import validate_manual_controls
+        rows=copy.deepcopy(self.rows)
+        # The recorded picks all refer to patch 1, but the last two
+        # unchanged nozzle poses actually point to patch 2.
+        for row in rows[2:]:
+            row["face_index"]=rows[0]["face_index"]
+            row["surface_point_product"]=rows[0]["surface_point_product"]
+        original=copy.deepcopy(rows)
+        poses=self.controls(rows)
+        self.assertEqual(rows,original)
+        self.assertEqual([p["surface_id"] for p in poses],[1,1,2,2])
+        for p,r in zip(poses,rows):
+            self.assertEqual(p["nozzle_mm"],r["nozzle_point_product"])
+            self.assertEqual(p["quat_xyzw"],r["quaternion_product_xyzw"])
+        for p in poses[2:]:
+            self.assertEqual(p["manual_pick_surface_id"],1)
+            self.assertEqual(p["manual_pick_mm"],rows[0]["surface_point_product"])
+        validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+        c=dict(self.catalogue,manual_controls=True,poses=poses)
+        route=select_sampled_groups(c)["groups"][0]
+        sig=context_signature(*self.mesh,self.profile,5.,45.)
+        records=sparse_group_records(route,1.,np.eye(4),150.,sig)
+        out=finish_sparse_groups(records,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.)
+        for p in poses:
+            self.assertTrue(any(np.allclose(r["nozzle_point_product"],p["nozzle_mm"]) for r in out))
+        # A tampered saved face or patch is not silently reassigned.
+        poses[2].update(face=rows[0]["face_index"],surface_id=1)
+        with self.assertRaisesRegex(ValueError,"outside the recorded paintable patch"):
+            validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+
+    def test_manual_nonpaintable_ray_hit_is_reachability_only(self):
+        from core.trajectory_x_pose import validate_manual_controls
+        from test_atx_group_connection import grid
+        self.mesh=grid(excluded=True)
+        rows=copy.deepcopy(self.rows)
+        rows[1]["nozzle_point_product"]=[60.,20.,50.]
+        poses=self.controls(rows)
+        p=poses[1]
+        self.assertTrue(p["manual_pose_only"])
+        self.assertEqual(p["manual_pose_only_reason"],"NONPAINTABLE_CAD_HIT")
+        self.assertEqual(p["surface_id"],1)
+        validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
+        c=dict(self.catalogue,manual_controls=True,poses=poses)
+        selected=select_sampled_groups(c)
+        self.assertFalse(selected["groups"])
+        self.assertIn("no approved paintable CAD",selected["failed_groups"][0]["reason"])
+        p["manual_pose_only_reason"]="NO_CAD_HIT"
+        with self.assertRaisesRegex(ValueError,"pose-only reason"):
+            validate_manual_controls(poses,*self.mesh,self.profile,5.,45.,lambda:None)
 
     def test_manual_long_standoff_reaches_real_cad(self):
         from core.trajectory_x_pose import validate_manual_controls

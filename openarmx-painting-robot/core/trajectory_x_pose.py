@@ -134,7 +134,12 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
                     or not np.allclose(n,h,atol=1e-6,rtol=0)):
                 raise ValueError("Invalid hole insertion-plane control.")
         return None # No exterior surface projection; ATX still checks IK and scene collision.
-    search=ConnectionSearch(vertices,faces,labels,allowed,{p["surface_id"] for p in poses},
+    # Raw manual drawings can aim at any currently paintable CAD patch,
+    # even when it differs from the mouse-picked patch. Replays remain
+    # restricted to the canonical patches recorded during the manual scan.
+    eligible=np.asarray(allowed,bool)&(np.asarray(labels)>=0)
+    patches=set(np.asarray(labels)[eligible].tolist()) if normalize else {p["surface_id"] for p in poses}
+    search=ConnectionSearch(vertices,faces,labels,allowed,patches,
         profile,spacing,tilt,stop)
     # The mouse tool offsets along the surface normal, then applies spray
     # yaw/pitch independently. The ray distance is consequently longer than
@@ -146,7 +151,7 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
         stop()
         # Raw manual picks are metadata, not a second geometric constraint.
         # Recast the unchanged TCP/axis on the full CAD; the actual first hit
-        # must pass all physical checks and belong to the selected patch.
+        # must pass all physical checks and belong to a paintable patch.
         nozzle=np.asarray(p["nozzle_mm"],float)
         quat=np.asarray(p["quat_xyzw"],float)
         target=np.asarray(p["surface_mm"],float)
@@ -165,17 +170,22 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
         # standoff cap. Only expand the connection range to a real hit.
         ray_end=float(np.max((search.v-nozzle)@axis))+1e-3
         hit=search.surface.first_hit(nozzle,nozzle+axis*ray_end) if ray_end>0 else None
-        if hit is None:
-            # A manually aimed pose with no center-ray impact can still be
-            # scanned for IK and collision. It is NOT a verified paint target.
+        hit_eligible=hit is not None and 0<=hit[1]<len(eligible) and eligible[hit[1]]
+        if not hit_eligible:
+            # A ray miss or impact on a nonpaintable face can still be
+            # scanned for IK and collision, but is not a verified paint target.
             # Recheck saved pose-only markers; never infer them on reload.
+            reason="NO_CAD_HIT" if hit is None else "NONPAINTABLE_CAD_HIT"
             if normalize or p.get("manual_pose_only") is True:
+                if not normalize and p.get("manual_pose_only_reason","NO_CAD_HIT")!=reason:
+                    raise ValueError(prefix+": saved pose-only reason does not match the actual CAD ray. Rerun manual ATX.")
                 if (search.surface.closest_point(nozzle)[2]<search.minimum-1e-6
                         or search.clearance.too_close(nozzle,p["surface_id"],search.minimum)):
                     raise ValueError(prefix+": insufficient physical clearance. Adjust this control and retry.")
                 if search.surface.collides(nozzle,axis):
                     raise ValueError(prefix+": sprayer body intersects CAD. Adjust this control and retry.")
                 p["manual_pose_only"]=True
+                p["manual_pose_only_reason"]=reason
                 continue
         elif p.get("manual_pose_only") is True:
             raise ValueError(prefix+": saved pose-only marker does not match the actual CAD ray. Rerun manual ATX.")
@@ -186,14 +196,17 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
             # real spray hit. Preserve the original pick for diagnostics,
             # but use only the checked CAD hit in subsequent planning.
             witness=search.witness(nozzle,quat)
-            if witness is not None and witness["surface_id"]==p["surface_id"]:
+            if witness is not None:
                 if (np.linalg.norm(np.asarray(witness["surface_mm"])-target)>1e-4
                         or p["face"]!=witness["face"]):
                     p["manual_pick_mm"]=target.tolist()
+                    p["manual_pick_face"]=p["face"]
+                    p["manual_pick_surface_id"]=p["surface_id"]
                 p["surface_mm"]=witness["surface_mm"]
                 p["face"]=witness["face"]
+                p["surface_id"]=witness["surface_id"]
                 continue
-        elif exact_anchor(p,search) is not None:
+        elif hit_eligible and search.labels[hit[1]]==p["surface_id"] and exact_anchor(p,search) is not None:
             # Saved catalogues and downstream replay stay strict.
             continue
         if hit is None:reason="saved control has no checked CAD impact; rerun manual ATX"
@@ -201,8 +214,8 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
             point,face=hit
             gap=float(np.linalg.norm(point-nozzle))
             error=float(np.linalg.norm(point-target))
-            if not search.ok[face] or search.labels[face]!=p["surface_id"]:
-                reason="first CAD hit is outside the selected paintable patch"
+            if not search.ok[face] or (not normalize and search.labels[face]!=p["surface_id"]):
+                reason="first CAD hit is outside the recorded paintable patch"
             elif gap<search.minimum-1e-6 or search.surface.closest_point(nozzle)[2]<search.minimum-1e-6:
                 reason=f"insufficient physical clearance (ray gap {gap:.3f} mm; minimum {search.minimum:.3f} mm)"
             elif gap>search.maximum+1e-6:
@@ -248,8 +261,12 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     preview_callback(poses)
     pose_only=[p["pose_id"] for p in poses if p.get("manual_pose_only") is True]
     if pose_only:
-        progress_callback("[ATX] Manual pose-only controls (no CAD ray impact): "+
+        progress_callback("[ATX] Manual pose-only controls (no approved paintable CAD impact): "+
             ", ".join(map(str,pose_only))+". IK and collision scan will proceed; these controls are not verified painting targets.")
+    reassigned=[p for p in poses if "manual_pick_surface_id" in p and p["manual_pick_surface_id"]!=p["surface_id"]]
+    if reassigned:
+        progress_callback("[ATX] Manual controls reassigned to actual paintable CAD patches: "+
+            ", ".join(f'{p["pose_id"]}: {p["manual_pick_surface_id"]} → {p["surface_id"]}' for p in reassigned))
     progress_callback(f"[ATX] {'Manual' if manual_records is not None else 'Standard'} waypoints prepared ({len(poses)}); automatically starting independent X analysis.")
     stop()
     directory=Path(directory)

@@ -353,7 +353,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             pose_only=[p["pose_id"] for p in selected if p.get("manual_pose_only") is True]
             if pose_only:
                 failed.append(dict(group=gid,reason="Manual ATX reachability is available, but control(s) "+
-                    ", ".join(map(str,pose_only))+" have no CAD spray-ray impact. Adjust spray aim before applying a painting route."))
+                    ", ".join(map(str,pose_only))+" have no approved paintable CAD spray-ray impact. Adjust spray aim before applying a painting route."))
                 continue
         all_poses=[poses[i] for i in sorted(rows)]
         patches=sorted(int(p) for p,g in catalogue["surface_groups"].items() if int(g)==gid)
@@ -822,7 +822,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 strokes=[dict(points=path,surface=-1,internal=False,hole_route=True)]
             else:
                 if any(p.get("manual_pose_only") is True for p in route["poses"]):
-                    raise ValueError(f"Group {gid}: manual pose-only controls require a real CAD spray hit before painting.")
+                    raise ValueError(f"Group {gid}: manual pose-only controls require an approved paintable CAD spray hit before painting.")
                 anchors=[exact_anchor(p,search) for p in route["poses"]]
                 if any(a is None for a in anchors):
                     raise ValueError(f"Group {gid}: manual CAD anchor rejected.")
