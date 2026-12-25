@@ -8,6 +8,13 @@ its matching `.csv.joints.json`. The operator must confirm that the earlier
 exports refer to the selected CAD/orientation; the legacy AT4 files do not
 include a CAD fingerprint.
 
+Robot 1 automatically verifies or prepares the dedicated offline MoveIt
+runtime after CSV selection and confirmation, using the app-owned readiness
+supervisor. The selected job waits without reopening the file dialog and
+starts only on verified trajectory readiness. Cancellation or a readiness
+failure prevents the pending job from starting. Robot 2/3 retain their
+existing isolated worker startup.
+
 AT5 sorts painting groups by product World X, aligns their local clocks at
 the configured conveyor speed, and preserves every painting joint, pose and
 within-group timestamp. It does not change painting speed, source groups,

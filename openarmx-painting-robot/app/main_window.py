@@ -505,6 +505,7 @@ class MainWindow(QMainWindow):
         self._runtime_retry_busy = False
         self._standard_pending_worker = None
         self._atx_pending_worker = None
+        self._at5_pending_worker = None
         self._trajectory_runtime_reason = "Waiting for MoveIt readiness check."
         self._workspace_runtime_reason = "Waiting for MoveIt readiness check."
         self._simulation_loading = False
@@ -5157,9 +5158,6 @@ class MainWindow(QMainWindow):
         if self.current_mesh is None:
             QMessageBox.warning(self,"AT5","Load the same product CAD and configure its pose first.")
             return
-        if self.selected_robot=="robot1" and (self._runtime_retry_busy or not self._trajectory_runtime_ready):
-            QMessageBox.warning(self,"AT5","Prepare the dedicated Robot 1 simulation with RETRY first.")
-            return
         paths,_=QFileDialog.getOpenFileNames(self,"Select AT4 compensated CSVs or one merged CSV (matching joint JSON required)",
                                             "","CSV (*.csv)")
         if not paths:return
@@ -5182,7 +5180,7 @@ class MainWindow(QMainWindow):
                 "Transfers use a 20 rad/s² simulation acceleration envelope; actual live limits are checked "
                 "and reported separately. Live position, velocity, jerk and moving-product collision checks remain. "
                 "The selected offline scene is temporarily updated and restored. "
-                "The exported CSV has explicit phase and spray_on columns; joint JSON also includes derivatives. "
+                "The exported CSV has the AT4 columns plus spray_on; joint JSON also includes derivatives. "
                 "Not controller-ready: initial approach, final stop, concurrent robots and runtime safety remain separate. "
                 "No hardware or conveyor commands. Continue?",
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
@@ -5210,14 +5208,42 @@ class MainWindow(QMainWindow):
         self._at5_save_button.hide()
         layout.addWidget(self._at5_save_button)
         dialog.show();dialog.raise_();dialog.activateWindow()
-        self._worker=OperationWorker(run_at5,paths,vertices,faces,base,settings,
+        worker=OperationWorker(run_at5,paths,vertices,faces,base,settings,
             self.project_root.parent/"reachability",robot_name=self.selected_robot,
-            stop_event=self._reachability_stop_event,progress_callback=lambda message:self._worker.progress.emit(message))
-        self._worker.progress.connect(self._append_reachability_log)
-        self._worker.succeeded.connect(self._on_at5_complete)
-        self._worker.failed.connect(self._on_at5_failed)
-        self._worker.finished.connect(self._on_worker_thread_finished)
-        self._worker.start()
+            stop_event=self._reachability_stop_event,progress_callback=lambda message:worker.progress.emit(message))
+        worker.progress.connect(self._append_reachability_log)
+        worker.succeeded.connect(self._on_at5_complete)
+        worker.failed.connect(self._on_at5_failed)
+        worker.finished.connect(self._on_worker_thread_finished)
+        if self.selected_robot=="robot1":
+            self._at5_pending_worker=worker
+            self._at5_state_label.setText("AT5 PREPARING — verifying Robot 1 MoveIt")
+            self._append_reachability_log("[MOVEIT] Preparing or verifying the dedicated Robot 1 simulation automatically.")
+            self.runtime_recovery_requested.emit("at5")
+        else:
+            self._worker=worker
+            worker.start()
+
+    def _at5_runtime_finished(self,result):
+        """Start the exact selected CSV job only after fresh Robot 1 readiness."""
+        worker=self._at5_pending_worker
+        if worker is None:
+            return
+        self._at5_pending_worker=None
+        event=self._reachability_stop_event
+        if event is None or event.is_set():
+            worker.deleteLater()
+            self._on_at5_failed("AT5 cancelled during MoveIt preparation; no export.")
+            return
+        if result.get("trajectory_ready") is not True:
+            reason=result.get("trajectory_reason","MoveIt readiness not verified.")
+            worker.deleteLater()
+            self._on_at5_failed(reason)
+            return
+        self._at5_state_label.setText("AT5 RUNNING — checking moving product")
+        self._append_reachability_log("[MOVEIT] READY: "+result.get("trajectory_reason","Robot 1 ready"))
+        self._worker=worker
+        worker.start()
 
     def _set_at5_terminal_status(self,success):
         dialog=self._at5_log_dialog
@@ -6379,6 +6405,12 @@ class MainWindow(QMainWindow):
         if stop_event is None or stop_event.is_set():
             return
         stop_event.set()
+        if self._at5_pending_worker is not None:
+            worker=self._at5_pending_worker
+            self._at5_pending_worker=None
+            worker.deleteLater()
+            self._on_at5_failed("AT5 cancelled during MoveIt preparation; no export.")
+            return
         self.stop_analyse_trajectory_button.setEnabled(False)
         self._append_reachability_log(
             "[CONTROL STATION] Stop requested. The current waypoint will finish before checkpointing."
@@ -8770,6 +8802,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._cancel_atx()
+        if self._at5_pending_worker is not None:
+            if self._reachability_stop_event is not None:
+                self._reachability_stop_event.set()
+            self._at5_pending_worker.deleteLater()
+            self._at5_pending_worker=None
         standard_event = getattr(self, "_standard_cancel_event", None)
         if standard_event is not None:
             standard_event.set()

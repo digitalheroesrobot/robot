@@ -87,7 +87,8 @@ class RuntimeReadinessMonitor(QObject):
         # before their actual workers begin. Only these can request recovery
         # while that operation is marked active.
         return ((mode=="standard_waypoints" and self.window._standard_pending_worker is not None)
-                or (mode=="pose_x" and self.window._atx_pending_worker is not None))
+                or (mode=="pose_x" and self.window._atx_pending_worker is not None)
+                or (mode=="at5" and self.window._at5_pending_worker is not None))
 
     def request_analysis(self, mode):
         """Queue one requested analysis; resume automatically only if verified."""
@@ -131,6 +132,8 @@ class RuntimeReadinessMonitor(QObject):
                 self.window._standard_runtime_finished(result)
             elif mode=="pose_x":
                 self.window._atx_runtime_finished(result,target="trajectory")
+            elif mode=="at5":
+                self.window._at5_runtime_finished(result)
             elif mode is not None:
                 target="trajectory"
                 if result[target+"_ready"] and not self.window._operation_running:
