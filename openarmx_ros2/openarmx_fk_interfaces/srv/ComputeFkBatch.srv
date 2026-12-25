@@ -1,8 +1,0 @@
-string request_id
-uint32 attempt
-float64[] joint_positions
----
-string request_id
-uint32 count
-float64[] poses
-string error
