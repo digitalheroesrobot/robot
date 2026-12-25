@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from scipy.interpolate import BPoly,CubicSpline
 
-from AT4_Side_Geometry import surface_guide_pose,geometry_guided_candidates,_targeted_clock
+from AT4_Side_Geometry import surface_guide_pose,balanced_surface_guide,geometry_guided_candidates,_targeted_clock
 from AT4_Side_Timing import clock_bounds,dynamic_demand
 from AT4_Planner import check_bounds
 from test_at2_moving_side import Model as LinearModel
@@ -28,6 +28,28 @@ class GeometryTests(unittest.TestCase):
             self.assertLessEqual((expected.inv()*r).magnitude(),np.deg2rad(.5))
         self.assertIsNone(surface_guide_pose(p0,p0,h0,h1,d0,d1,r0,r1,.5))
         self.assertIsNone(surface_guide_pose(p0,p1,h0,h1,d0,d1,r0,r1,0.))
+
+    def test_balanced_side_guide_handles_sharp_standoff_change(self):
+        # Synthetic example: exact hit and unchanged projected phase would
+        # require exceeding the allowed axis or position corridor. All three
+        # original tolerances nevertheless have a simultaneous solution.
+        p0=np.zeros(3);p1=np.array([.0045,0.,0.])
+        r0=Rotation.identity();r1=Rotation.from_euler("x",2.5,degrees=True)
+        d0,d1=.05,.16
+        h0=p0+d0*r0.as_matrix()[:,2];h1=p1+d1*r1.as_matrix()[:,2]
+        a=.35
+        self.assertIsNone(surface_guide_pose(p0,p1,h0,h1,d0,d1,r0,r1,a))
+        guide=balanced_surface_guide(p0,p1,h0,h1,d0,d1,r0,r1,a)
+        self.assertIsNotNone(guide)
+        p=guide[:3];r=Rotation.from_quat(guide[3:])
+        axis=r.as_matrix()[:,2];expected=(r0*Rotation.from_rotvec(
+            a*(r0.inv()*r1).as_rotvec())).as_matrix()[:,2]
+        self.assertAlmostEqual(float((p-p0)@(p1-p0)/((p1-p0)@(p1-p0))),a,places=10)
+        self.assertLess(np.linalg.norm(p-(p0+a*(p1-p0))),.0005)
+        self.assertLess(np.arctan2(np.linalg.norm(np.cross(expected,axis)),expected@axis),np.deg2rad(.5))
+        self.assertLess(np.linalg.norm(p+((1-a)*d0+a*d1)*axis-((1-a)*h0+a*h1)),.0001)
+        self.assertIsNone(balanced_surface_guide(p0,p0,h0,h1,d0,d1,r0,r1,a))
+        self.assertIsNone(balanced_surface_guide(p0,p1,h0,h1,d0,d1,r0,r1,0.))
 
     def test_local_clock_fit_retains_exact_conveyor_window(self):
         m=LinearModel()

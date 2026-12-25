@@ -67,6 +67,59 @@ def surface_guide_pose(p0,p1,h0,h1,d0,d1,r0,r1,alpha):
     return np.r_[pp,Rotation.from_matrix(r).as_quat()]
 
 
+def balanced_surface_guide(p0,p1,h0,h1,d0,d1,r0,r1,alpha):
+    """Side-only proposal: distribute the finite corridor/aim error budget.
+
+    At a major standoff change, insisting on *zero* aim error can require
+    more than the allowed angular or positional deviation. Minimize the
+    largest normalized residual jointly, without changing any acceptance
+    tolerance or any original source witness.
+    """
+    exact=surface_guide_pose(p0,p1,h0,h1,d0,d1,r0,r1,alpha)
+    edge=np.asarray(p1)-p0
+    length=np.linalg.norm(edge)
+    if length<1e-8 or not 0.<alpha<1.:return None
+    e=edge/length
+    p=p0+alpha*edge
+    hit=(1-alpha)*h0+alpha*h1
+    distance=(1-alpha)*d0+alpha*d1
+    if distance<=0:return None
+    base=(r0*Rotation.from_rotvec(alpha*(r0.inv()*r1).as_rotvec())).as_matrix()
+    axis0=base[:,2]
+    pos_tol=.0005;angle_tol=np.deg2rad(.5);aim_tol=.0001
+    if exact is not None:
+        angle=np.linalg.norm(np.cross(axis0,Rotation.from_quat(exact[3:]).as_matrix()[:,2]))
+        if max(np.linalg.norm(exact[:3]-p)/pos_tol,angle/np.sin(angle_tol))<.75:
+            return exact
+    # Parameterize a unit direction in the reference axis tangent plane.
+    # For any proposed axis, the best TCP displacement is the projection
+    # onto the edge-normal disk, so spatial progress stays exactly alpha.
+    def evaluate(x):
+        xy=x[:2]*np.sin(angle_tol)
+        axis=base@np.r_[xy,np.sqrt(max(0.,1.-xy@xy))]
+        difference=hit-p-distance*axis
+        perpendicular=difference-e*(difference@e)
+        dp=perpendicular*min(1.,pos_tol*x[2]/max(np.linalg.norm(perpendicular),1e-15))
+        return axis,dp,np.array([np.linalg.norm(difference-dp)/aim_tol,
+                                 np.arcsin(min(1.,np.linalg.norm(xy)))/angle_tol])
+    initial=np.r_[0.,0.,max(1.,np.linalg.norm(hit-p-distance*axis0)/aim_tol)]
+    if exact is not None:
+        aa=Rotation.from_quat(exact[3:]).as_matrix()[:,2]
+        initial=np.r_[(base.T@aa)[:2]/np.sin(angle_tol),1.]
+    initial[2]=min(initial[2],50.)
+    fit=minimize(lambda x:x[2],initial,method="SLSQP",
+        bounds=[(-1.,1.),(-1.,1.),(0.,50.)],
+        constraints=[{"type":"ineq","fun":lambda x:x[2]-evaluate(x)[2]}],
+        options={"ftol":1e-10,"maxiter":80})
+    if not np.isfinite(fit.x).all():return exact
+    axis,dp,residual=evaluate(fit.x)
+    score=max(np.linalg.norm(dp)/pos_tol,float(np.max(residual)))
+    if score>=.999:return exact
+    cross=np.cross(axis0,axis);norm=np.linalg.norm(cross)
+    rotation=Rotation.from_rotvec(cross*np.arctan2(norm,axis0@axis)/max(norm,1e-15)).as_matrix()@base
+    return np.r_[p+dp,Rotation.from_matrix(rotation).as_quat()]
+
+
 def _revised(poses, model, q):
     base=Rotation.from_quat(poses[:,3:])
     roll=np.array([axial_roll_deg(r,model.fk(j)[1]) for r,j in zip(base.as_matrix(),q)])
@@ -126,7 +179,8 @@ def _insertion_candidates(curve,t,u,poses,reference,hits,dist,velocity,offset,mo
             if (min(abs(u-phase))<.025 or min(sample-t[j-1],t[j]-sample)<.002
                     or not i<phase<i+1):
                 continue
-            pose=surface_guide_pose(xyz[i],xyz[i+1],hits[i],hits[i+1],
+            factory=balanced_surface_guide if axial_roll_free else surface_guide_pose
+            pose=factory(xyz[i],xyz[i+1],hits[i],hits[i+1],
                     dist[i],dist[i+1],reference[i],reference[i+1],phase-i)
             if pose is None:continue
             candidates.append((float(err[idx]),phase,sample,pose,q[idx]))
