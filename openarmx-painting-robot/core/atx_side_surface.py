@@ -54,6 +54,49 @@ def side_group_ids(catalogue):
     return {gid for gid,methods in groups.items() if "side_surface" in methods}
 
 
+def manual_side_group_ids(catalogue):
+    """Exterior manual groups can opt in; never reinterpret hole controls."""
+    if catalogue.get("manual_controls") is not True:
+        return set()
+    groups=defaultdict(list)
+    for p in catalogue["poses"]:
+        groups[p["group_id"]].append(p)
+    return {gid for gid,points in groups.items()
+            if not any(p.get("hole_route") for p in points)
+            and sum(not p.get("manual_pose_only") for p in points)>=2}
+
+
+def manual_side_catalogue(catalogue,motion,bounds):
+    """Create transient singleton guides from the exact manual ATX anchors.
+
+    No automatic surface generation, invented reachability, or mutation of
+    the original catalogue. The existing side optimiser connects these
+    candidates in world coordinates using the actual conveyor window.
+    """
+    import copy
+    from scipy.spatial.transform import Rotation
+    gids=manual_side_group_ids(catalogue)
+    if not gids:raise ValueError("No exterior manual groups with two paintable CAD controls.")
+    result=dict(catalogue,poses=copy.deepcopy(catalogue["poses"]),
+                surface_methods=dict(catalogue["surface_methods"]),
+                _manual_side_source=catalogue,
+                _side_schedule=schedule_config(motion,bounds))
+    strokes=[]
+    for pose in result["poses"]:
+        if pose["group_id"] not in gids:continue
+        result["surface_methods"][str(pose["surface_id"])]="side_surface"
+        if pose.get("manual_pose_only"):continue
+        q=np.asarray(pose["quat_xyzw"],float)
+        axis=Rotation.from_quat(q).as_matrix()[:,2]
+        pose.update(standard_stroke_index=len(strokes),standard_point_index=0)
+        strokes.append(dict(patch_id=pose["surface_id"],surface_group_id=pose["group_id"],
+            pattern="manual_side_anchor",control_indices=[0],points=[
+                dict(nozzle=np.asarray(pose["nozzle_mm"]),surface=np.asarray(pose["surface_mm"]),
+                     quat=q,normal=-axis,face=pose["face"],patch_id=pose["surface_id"])]))
+    result["_standard_geometry"]=dict(strokes=strokes)
+    return result
+
+
 def compensated_guide_points(points_mm, product_transform, start_x_m, conveyor_m_s, speed_mm_s):
     """World-mm samples of the unchanged product-local guide on the conveyor.
 
@@ -476,12 +519,19 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         # Recover previously unscheduled anchors across any selected CAD
         # face in this group, including anchors on different original guides.
         # Keep the old candidate unless unique anchor coverage improves.
+        def connection_search():
+            from core.atx_group_connection import ConnectionSearch
+            vertices,faces,labels,allowed,profile,spacing,tilt=connection_context
+            if catalogue.get("_manual_side_source") is not None:
+                from core.trajectory_x_pose import validate_manual_controls
+                return validate_manual_controls(source,vertices,faces,labels,allowed,profile,spacing,tilt,stop)
+            return ConnectionSearch(vertices,faces,labels,allowed,set(patches),profile,spacing,tilt,stop)
         cross_stats=None
         if connection_context is not None and len({k for p in partials for k in p["pose_ids"]})<len(reachable):
             from core.atx_group_connection import ConnectionSearch
             from core.atx_side_connections import connected_tracks,make_connected_stroke
             vertices,faces,labels,allowed,profile,spacing,tilt=connection_context
-            search=ConnectionSearch(vertices,faces,labels,allowed,set(patches),profile,spacing,tilt,stop)
+            search=connection_search()
             paths,links,cross_limited=connected_tracks(poses,reachable,passed,lo,hi,rotation,search,stop)
             limited=limited or cross_limited
             cross_stats=dict(checked_connections=len(links),candidate_chains=len(paths))
@@ -533,7 +583,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             from core.atx_side_continuous import connect_side_runs,part_points
             from core.atx_side_baseline import full_vertical_parts,baseline_first_route
             vertices,faces,labels,allowed,profile,spacing,tilt=connection_context
-            turn_search=ConnectionSearch(vertices,faces,labels,allowed,set(patches),profile,spacing,tilt,stop)
+            turn_search=connection_search()
             pose_index={p["pose_id"]:i for i,p in enumerate(poses)}
             def connect(parts):
                 return connect_side_runs(parts,geometry["strokes"],by_id,grid,passed,pose_index,

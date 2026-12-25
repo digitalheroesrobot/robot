@@ -84,6 +84,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     # Never trust a private geometry guide from external JSON.
     result.pop("_standard_geometry",None)
     result.pop("_side_schedule",None)
+    result.pop("_manual_side_source",None) # transient opt-in conversion, never trusted from JSON
     poses=result["poses"]; n=len(poses)
     _require(n>0,"ATX contains no sparse poses")
     selected=result["selected_surface_ids"]

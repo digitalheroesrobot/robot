@@ -378,6 +378,8 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
               if r.get("preview_route",{}).get("side_partials")]
     for route in [*ready,*previews]:
         if catalogue.get("manual_controls") is True:route["manual_controls"]=True
+        if catalogue.get("_manual_side_source") is not None and route["group"] in side_ids:
+            route["manual_side_optimization"]=True
         if catalogue.get("status")=="ATX_HOLE_IK_PROVISIONAL":route["collision_validation"]="DEFERRED_TO_AT2"
         if geometry is not None:
             # Private, locally checked standard guides. Do not export as IK
@@ -765,8 +767,15 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             for part in side_parts:
                 if "connected_points" in part:
                     if cross_search is None:
-                        cross_search=ConnectionSearch(vertices,faces,labels,allowed,
-                            {int(p) for p in route["surface_methods"]},profile,spacing,tilt,lambda:None)
+                        if route.get("manual_side_optimization") is True and route.get("manual_controls") is True:
+                            from core.trajectory_x_pose import validate_manual_controls
+                            cross_search=validate_manual_controls(route["source_poses"],vertices,faces,labels,
+                                allowed,profile,spacing,tilt,lambda:None)
+                            if cross_search is None:
+                                raise ValueError("Hole insertion controls cannot use manual side optimization.")
+                        else:
+                            cross_search=ConnectionSearch(vertices,faces,labels,allowed,
+                                {int(p) for p in route["surface_methods"]},profile,spacing,tilt,lambda:None)
                     points=part["connected_points"]
                     by_id={p["pose_id"]:p for p in route["source_poses"]}
                     seen=[]

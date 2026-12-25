@@ -136,6 +136,67 @@ class ManualTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"clearance"):
             self.controls(rows)
 
+    def test_opt_in_manual_side_recovers_disconnected_drawing(self):
+        import threading
+        from core.atx_group_connection import ConnectionSearch
+        from core.atx_side_surface import manual_side_catalogue,manual_side_group_ids
+        from core.atx_group_availability import group_availability
+        from core.ui_analysis_preparation import prepare_side_optimization
+        # Two separate CAD islands; a direct painting connection cannot
+        # cross the air gap, but the side optimiser can propose a checked
+        # spray-on connector and conveyor-aligned trajectory.
+        v=np.array([[0.,0.,0.],[170.,0.,0.],[170.,0.,200.],[0.,0.,200.],
+                    [180.,0.,0.],[400.,0.,0.],[400.,0.,200.],[180.,0.,200.]])
+        f=np.array([[0,1,2],[0,2,3],[4,5,6],[4,6,7]])
+        mesh=(v,f,np.ones(4,int),np.ones(4,bool))
+        context=(*mesh,self.profile,5.,45.)
+        search=ConnectionSearch(*mesh,{1},self.profile,5.,45.,lambda:None)
+        q=[-.7071067811865476,0.,0.,.7071067811865476]
+        raw=[]
+        for x,z in [(195.,20.),(195.,70.),(150.,20.),(150.,70.)]:
+            p=search.witness([x,-50.,z],q)
+            raw.append(dict(group_id=1,face_index=p["face"],nozzle_point_product=p["nozzle_mm"],
+                            surface_point_product=p["surface_mm"],quaternion_product_xyzw=q))
+        poses=manual_controls(raw,1.,*context,lambda:None)
+        grid=np.linspace(.5,.56,7).tolist()
+        stations=[dict(index=i,x_m=x,checked_ids=list(range(4)),reach_bound_count=4,
+                       solutions=[dict(pose_index=j,joints_rad=[0.]*7) for j in range(4)])
+                  for i,x in enumerate(grid)]
+        original=dict(manual_controls=True,poses=poses,world_x_m=grid,stations=stations,
+                      reach_bound_counts=[4]*7,surface_methods={"1":"auto"},surface_groups={"1":1},
+                      selected_surface_ids=[1],selected_group_ids=[1],product_world_transform=np.eye(4).tolist())
+        snapshot=copy.deepcopy(original);window={1:(0,6)};sig=context_signature(*context)
+        direct=select_sampled_groups(original,selected_windows=window)["groups"][0]
+        direct_rows=sparse_group_records(direct,1.,np.eye(4),150.,sig)
+        with self.assertRaisesRegex(ValueError,"no checked continuous connection"):
+            finish_sparse_groups(direct_rows,*context,1.,np.eye(4),.03,20.,350.)
+        self.assertEqual(manual_side_group_ids(original),{1})
+        converted=manual_side_catalogue(original,{"workspace_conveyor_speed_mm_s":30.},(20.,150.,350.))
+        with patch("core.standard_waypoints.generate_standard_geometry",side_effect=AssertionError("do not regenerate manual points")):
+            selected=prepare_side_optimization(converted,group_availability(original),window,threading.Event(),
+                progress_callback=lambda _:None,side_context=context)
+            self.assertEqual(selected["failed_groups"],[])
+            route=selected["groups"][0]
+            self.assertTrue(route["manual_side_optimization"])
+            self.assertTrue(route["manual_controls"])
+            self.assertEqual(route["covered_pose_ids"],[1,2,3,4])
+            self.assertEqual(len(route["side_partials"]),1)
+            self.assertAlmostEqual(route["spray_off_time_s"],0.)
+            part=route["side_partials"][0]
+            self.assertAlmostEqual(part["start_x_m"],.5)
+            self.assertAlmostEqual(part["end_x_m"],.56)
+            self.assertAlmostEqual(part["painting_time_s"],2.)
+            self.assertAlmostEqual(part["speed_mm_s"],part["length_mm"]/2.)
+            rows=sparse_group_records(route,1.,np.eye(4),150.,sig)
+            dense=finish_sparse_groups(rows,*context,1.,np.eye(4),.03,20.,350.)
+        self.assertEqual(original,snapshot)
+        self.assertTrue(all(r["spray_on"] for r in dense))
+        self.assertEqual(len({r["group_id"] for r in dense}),1)
+        self.assertEqual({i for r in dense for i in r.get("_atx_side_original_anchor_ids",[])},{1,2,3,4})
+        # Neither an automatic group nor a hole insertion path is eligible.
+        self.assertEqual(manual_side_group_ids(dict(original,manual_controls=False)),set())
+        self.assertEqual(manual_side_group_ids(self.hole_catalogue()),set())
+
     def test_edited_side_rechecks_and_recalculates_window(self):
         from core.atx_route_draft import recheck_edited_side,group_speed_bounds
         from core.confirmed_world_x import FIELD

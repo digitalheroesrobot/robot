@@ -3884,7 +3884,8 @@ class MainWindow(QMainWindow):
                 "Side strokes are already applied. Save remaining groups normally; remove the applied routes and run/load ATX to replace them.")
         else:
             self.optimize_side_surface_button.setToolTip(
-                "Connect checked ATX side-surface samples into vertical strokes without rerunning IK.")
+                "Optimize manual ATX controls as continuous vertical side strokes (optional)." if handoff.get("manual_side_groups")
+                else "Connect checked ATX side-surface samples into vertical strokes without rerunning IK.")
         self.merge_at4_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.merge_at4_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
             and not self._operation_running)
@@ -6484,13 +6485,14 @@ class MainWindow(QMainWindow):
         try:
             result,selection,availability,signature=result
             from ui.trajectory_x_report import ATXPoseReport
-            from core.atx_side_surface import side_group_ids
+            from core.atx_side_surface import side_group_ids,manual_side_group_ids
             if result.get("robot_name","robot1")!=self.selected_robot:
                 raise ValueError("ATX result belongs to a different robot")
-            side_groups=side_group_ids(result)
+            manual_side_groups=manual_side_group_ids(result)
+            side_groups=side_group_ids(result)|manual_side_groups
             self._atx_handoff=dict(robot=self.selected_robot,routes=selection["groups"],failures=selection["failed_groups"],
                 catalogue=result if side_groups else None, availability=availability if side_groups else None,
-                side_groups=side_groups,side_optimized=False,applied_groups=set(),selected_windows={},
+                side_groups=side_groups,manual_side_groups=manual_side_groups,side_optimized=False,applied_groups=set(),selected_windows={},
                 preview=(vertices,faces,camera) if side_groups else None,
                 mesh=mesh,product=product.copy(),world_settings=copy.deepcopy(world_settings),
                 robot_settings=copy.deepcopy(robot_settings),signature=signature)
@@ -6509,7 +6511,11 @@ class MainWindow(QMainWindow):
             self._atx_handoff["selected_windows"]=dict(dialog._selected_windows)
             self._atx_handoff["routes"]=list(dialog.routes)
             self._atx_handoff["failures"]=list(dialog.failed_groups)
-            if dialog.selected_routes:
+            if manual_side_groups and self._side_optimization_available() and self._confirm_manual_side_optimization():
+                # Let the ATX worker completion signal finish before starting
+                # a new worker from this modal report callback.
+                QTimer.singleShot(0,lambda:self._optimize_side_surface(manual_confirmed=True))
+            elif dialog.selected_routes:
                 self._commit_atx_handoff(dialog.selected_routes,confirmed=True)
             self._refresh_workflow_ui()
             return
@@ -6600,15 +6606,44 @@ class MainWindow(QMainWindow):
                 and any(handoff["availability"].get(g,{}).get("best_pass_count",0)>=2
                         for g in handoff["side_groups"]))
 
-    def _optimize_side_surface(self):
+    def _confirm_manual_side_optimization(self):
+        return QMessageBox.question(self,"Optimize manual ATX drawing?",
+            "Apply the continuous side-surface optimiser to the manually drawn ATX waypoints? "
+            "It may reorder controls and compensate nozzle positions for the conveyor, retaining original targets. "
+            "AT2 and AT4 still validate the proposed route. Choose No to keep the original manual order.",
+            QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
+
+    def _optimize_side_surface(self,*,manual_confirmed=False):
         if self._operation_running or not self._side_optimization_available():
             return
         handoff=self._atx_handoff
         try:
             self._validate_atx_handoff(handoff)
+            catalogue=handoff["catalogue"]
+            if handoff.get("manual_side_groups"):
+                if not manual_confirmed and not self._confirm_manual_side_optimization():return
+                from core.atx_side_surface import manual_side_catalogue
+                from ui.world_robot_settings import workspace_motion_settings
+                catalogue=manual_side_catalogue(catalogue,workspace_motion_settings(self.world_robot_settings),
+                    (float(self.robot_settings["at2_min_paint_speed_mm_s"]),
+                     float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])))
             # Automatic coverage-first planning: no manual baseline-width
             # prompt and no saved 20 mm constraint on the selected route.
-            handoff["catalogue"]["_side_schedule"].pop("corridor_mm",None)
+            catalogue["_side_schedule"].pop("corridor_mm",None)
+            handoff["optimization_catalogue"]=catalogue
+            windows=dict(handoff["selected_windows"])
+            if handoff.get("manual_side_groups"):
+                # Respect an explicitly confirmed area. Otherwise seed the
+                # optimiser with the positive window already ranked by ATX,
+                # rather than the entire (mostly unreachable) workspace.
+                grid=catalogue["world_x_m"]
+                for route in handoff["routes"]:
+                    gid=route["group"]
+                    if gid in handoff["manual_side_groups"] and gid not in windows and route["start_x_m"]<route["end_x_m"]:
+                        lo=next((i for i,x in enumerate(grid) if abs(x-route["start_x_m"])<=1e-9),None)
+                        hi=next((i for i,x in enumerate(grid) if abs(x-route["end_x_m"])<=1e-9),None)
+                        if lo is not None and hi is not None and lo<hi:windows[gid]=(lo,hi)
+            handoff["optimization_windows"]=windows
             from core.ui_analysis_preparation import prepare_side_optimization
             from ui.standard_waypoints_dialog import StandardProgressDialog
             self._atx_stop=threading.Event()
@@ -6625,8 +6660,8 @@ class MainWindow(QMainWindow):
             side_context=(vertices.copy(),faces.copy(),labels,allowed,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
             handoff["side_context"]=side_context
-            worker=OperationWorker(prepare_side_optimization,handoff["catalogue"],handoff["availability"],
-                dict(handoff["selected_windows"]),self._atx_stop,side_context=side_context,
+            worker=OperationWorker(prepare_side_optimization,catalogue,handoff["availability"],
+                windows,self._atx_stop,side_context=side_context,
                 progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._atx_progress.update_progress)
             worker.succeeded.connect(self._side_optimization_completed)
@@ -6653,12 +6688,12 @@ class MainWindow(QMainWindow):
             self._validate_atx_handoff(handoff)
             from ui.trajectory_x_report import ATXPoseReport
             vertices,faces,camera=handoff["preview"]
-            catalogue=handoff["catalogue"]
+            catalogue=handoff.get("optimization_catalogue",handoff["catalogue"])
             side=handoff["side_groups"]
             excluded=set(map(int,catalogue["surface_groups"].values()))-side
             dialog=ATXPoseReport(vertices,faces,handoff["product"],camera,catalogue,self,
                 prepared=selection,availability=handoff["availability"],optimize_side=True,
-                selected_windows=handoff["selected_windows"],excluded_groups=excluded,side_context=handoff.get("side_context"))
+                selected_windows=handoff.get("optimization_windows",handoff["selected_windows"]),excluded_groups=excluded,side_context=handoff.get("side_context"))
             dialog.setWindowTitle(self.selected_robot.upper()+" — Optimize side surface (provisional)")
             dialog.exec()
             if dialog._window_dirty:
@@ -6666,7 +6701,8 @@ class MainWindow(QMainWindow):
                 return
             # Preserve existing Circle, Edge and Hole routes and failures; only
             # replace the uncommitted side-surface proposal.
-            handoff["routes"]=[r for r in handoff["routes"] if r["group"] not in side]+list(dialog.routes)
+            replaced=(set(r["group"] for r in dialog.routes) if handoff.get("manual_side_groups") else side)
+            handoff["routes"]=[r for r in handoff["routes"] if r["group"] not in replaced]+list(dialog.routes)
             handoff["routes"].sort(key=lambda r:(r["start_x_m"],r["group"]))
             handoff["failures"]=[r for r in handoff["failures"] if r["group"] not in side]+list(dialog.failed_groups)
             handoff["selected_windows"]=dict(dialog._selected_windows)

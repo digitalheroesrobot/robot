@@ -499,7 +499,10 @@ class ATXPoseReport(QDialog):
         if not path: return
         try:
             if not path.lower().endswith(".json"):path+=".json"
-            payload={k:v for k,v in self.result.items() if k not in ("_standard_geometry","_side_schedule")}
+            # The opt-in manual side guides are transient, not a new ATX
+            # scan. Export the original manual catalogue for reliable reload.
+            source=self.result.get("_manual_side_source",self.result)
+            payload={k:v for k,v in source.items() if k not in ("_standard_geometry","_side_schedule")}
             payload["selected_x_windows"]={str(g):list(band) for g,band in self._selected_windows.items()}
             with open(path,"w",encoding="utf-8") as f: json.dump(payload,f,allow_nan=False,indent=2)
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
