@@ -1,0 +1,18 @@
+# Replace addresses after confirming the controller network settings.
+# These are placeholders, not verified controller IP addresses.
+robots:
+  robot1:
+    enabled: true
+    model: aubo_i5
+    controller_type: CB-M(L)
+    host: 192.168.1.100
+  robot2:
+    enabled: false
+    model: aubo_i5
+    controller_type: CB-M(L)
+    host: 192.168.1.101
+  robot3:
+    enabled: false
+    model: aubo_i5
+    controller_type: CB-M(L)
+    host: 192.168.1.102
