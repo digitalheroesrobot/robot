@@ -31,8 +31,11 @@ MIN_TRACK_INTERVAL_S = 0.005
 SAMPLE_PERIOD_S = 0.02
 SETTLE_TIME_S = 0.5
 MOTION_TIMEOUT_S = 30.0
-START_POSITION_TOLERANCE_M = 0.015
-START_ORIENTATION_TOLERANCE_RAD = 0.20
+INITIAL_APPROACH_ACCEL_M_S2 = 0.02
+INITIAL_APPROACH_SPEED_M_S = 0.02
+INITIAL_APPROACH_TIMEOUT_S = 120.0
+INITIAL_APPROACH_POSITION_TOLERANCE_M = 0.001
+INITIAL_APPROACH_ORIENTATION_TOLERANCE_RAD = 0.01
 FINAL_POSITION_TOLERANCE_M = 0.005
 FINAL_ORIENTATION_TOLERANCE_RAD = 0.05
 
@@ -90,7 +93,7 @@ def load_csv_path(path):
                 quaternion = [
                     float(row[key]) for key in ("qx", "qy", "qz", "qw")
                 ]
-                group_id = int(row["group_id"])
+                group_id = row["group_id"].strip()
                 spray_on = int(row["spray_on"])
             except (TypeError, ValueError) as exc:
                 raise ValueError(
@@ -105,6 +108,10 @@ def load_csv_path(path):
             if timestamp < 0.0:
                 raise ValueError(
                     f"Negative timestamp on CSV line {line_number}"
+                )
+            if not group_id:
+                raise ValueError(
+                    f"Empty group_id on CSV line {line_number}"
                 )
             if spray_on not in (0, 1):
                 raise ValueError(
@@ -202,7 +209,9 @@ def main():
         print("Rows:", len(points))
         print("Timestamp range: "
               f"{points[0]['t']:.6f} to {points[-1]['t']:.6f} s")
-        print("Group IDs:", sorted({point["group_id"] for point in points}))
+        print("Group IDs:", list(dict.fromkeys(
+            point["group_id"] for point in points
+        )))
         print("Spray_on values:", sorted({point["spray_on"] for point in points}))
         print("First CSV TCP [m, rad]:",
               [round(value, 7) for value in first_pose])
@@ -221,25 +230,84 @@ def main():
         print(f"delay_scale: {DELAY_SCALE}")
         print("All CSV rows are retained; group boundaries do not stop the stream.")
         print("world_x_m is not used as the TCP pose; spray_on is metadata only.")
+        print(
+            "If needed, the robot first approaches the first CSV pose using "
+            "a straight moveLine at the configured low speed."
+        )
+        print(f"Initial approach speed: {INITIAL_APPROACH_SPEED_M_S:.3f} m/s")
+        print(f"Initial approach acceleration: "
+              f"{INITIAL_APPROACH_ACCEL_M_S2:.3f} m/s^2")
 
-        if start_position_error > START_POSITION_TOLERANCE_M:
-            raise RuntimeError(
-                "Current TCP is too far from the first CSV point. "
-                "Move the robot to the CSV start pose before this test."
-            )
-        if start_orientation_error > START_ORIENTATION_TOLERANCE_RAD:
-            raise RuntimeError(
-                "Current TCP orientation differs too much from the first "
-                "CSV point. Align the robot before this test."
-            )
-
-        if input("\nARCS virtual robot will follow test.csv. "
-                 "Type MOVE to continue: ").strip() != "MOVE":
+        if input("\nARCS virtual robot will approach the CSV start and then "
+                 "follow test.csv. Type MOVE to continue: ").strip() != "MOVE":
             print("Cancelled; no tracking command was sent.")
             return 0
 
         command_started = True
-        samples = [start_state]
+
+        # Move to the first CSV pose before starting the streamed path.
+        approach_needed = (
+            start_position_error > INITIAL_APPROACH_POSITION_TOLERANCE_M
+            or start_orientation_error > INITIAL_APPROACH_ORIENTATION_TOLERANCE_RAD
+        )
+        if approach_needed:
+            print("\\nApproaching the first CSV pose with moveLine...")
+            rc = motion.moveLine(
+                first_pose,
+                INITIAL_APPROACH_ACCEL_M_S2,
+                INITIAL_APPROACH_SPEED_M_S,
+                0.0,
+                0.0,
+            )
+            if rc != 0:
+                raise RuntimeError(f"Initial moveLine was rejected: {rc}")
+
+            approach_deadline = time.monotonic() + INITIAL_APPROACH_TIMEOUT_S
+            approach_settled_since = None
+            while time.monotonic() < approach_deadline:
+                approach_sample = read_sample(robot)
+                if (approach_sample["collision"]
+                        or not approach_sample["within_limits"]):
+                    raise RuntimeError(
+                        "Safety condition detected during initial approach"
+                    )
+
+                position_error = distance3(
+                    approach_sample["tcp"], first_pose
+                )
+                orientation_error = rotation_distance(
+                    approach_sample["tcp"][3:6], first_pose[3:6]
+                )
+                queues_empty = (
+                    motion.getQueueSize() == 0
+                    and motion.getTrajectoryQueueSize() == 0
+                )
+                settled = (
+                    approach_sample["steady"]
+                    and queues_empty
+                    and position_error <= INITIAL_APPROACH_POSITION_TOLERANCE_M
+                    and orientation_error <= INITIAL_APPROACH_ORIENTATION_TOLERANCE_RAD
+                )
+                if settled:
+                    if approach_settled_since is None:
+                        approach_settled_since = approach_sample["time"]
+                    elif (approach_sample["time"] - approach_settled_since
+                          >= SETTLE_TIME_S):
+                        break
+                else:
+                    approach_settled_since = None
+                time.sleep(SAMPLE_PERIOD_S)
+            else:
+                raise RuntimeError(
+                    "Initial approach did not reach and settle at the "
+                    "first CSV pose. CSV tracking was not started."
+                )
+
+            print("Initial approach completed; starting CSV tracking.")
+        else:
+            print("TCP is already at the first CSV pose; approach skipped.")
+
+        samples = [read_sample(robot)]
         first_call_time = time.monotonic()
         scheduled_time = first_call_time
 
