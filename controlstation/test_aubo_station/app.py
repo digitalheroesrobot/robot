@@ -1,0 +1,116 @@
+"""Minimal GUI for isolated AUBO SDK and CSV trajectory experiments."""
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .services.aubo_sdk_adapter import probe_sdk
+from .services.csv_trajectory import load_trajectory
+
+
+class AuboTestWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Test AUBO Station")
+        self.resize(1180, 760)
+        self.trajectory = None
+
+        root = QWidget(self)
+        layout = QVBoxLayout(root)
+        self.setCentralWidget(root)
+
+        title = QLabel("AUBO-i5 / CB-M(L) TEST STATION")
+        title.setStyleSheet("font-size:22px;font-weight:700;padding:8px;")
+        layout.addWidget(title)
+
+        self.sdk_status = QLabel()
+        self.sdk_status.setWordWrap(True)
+        layout.addWidget(self.sdk_status)
+        self._refresh_sdk_status()
+
+        controls = QHBoxLayout()
+        self.load_button = QPushButton("LOAD TCP TRAJECTORY CSV")
+        self.load_button.clicked.connect(self._load_csv)
+        controls.addWidget(self.load_button)
+
+        self.rviz_button = QPushButton("RVIZ2: WAITING FOR AUBO URDF")
+        self.rviz_button.setEnabled(False)
+        self.rviz_button.setToolTip(
+            "Enable after the matching AUBO-i5 description package is installed."
+        )
+        controls.addWidget(self.rviz_button)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+
+        self.file_status = QLabel(
+            "No trajectory loaded. CSV loading is preview-only."
+        )
+        self.file_status.setWordWrap(True)
+        layout.addWidget(self.file_status)
+
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels([
+            "t (s)", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"
+        ])
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(
+            QTableWidget.SelectionBehavior.SelectRows
+        )
+        self.table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.table, 1)
+
+        warning = QLabel(
+            "SAFE TEST MODE: this initial build only validates and previews CSV "
+            "data. It does not connect to a controller or issue motion commands."
+        )
+        warning.setWordWrap(True)
+        warning.setStyleSheet(
+            "color:#9B4A00;background:#FFF0D5;padding:10px;font-weight:600;"
+        )
+        layout.addWidget(warning)
+
+    def _refresh_sdk_status(self):
+        probe = probe_sdk()
+        state = "DETECTED" if probe.available else "NOT INSTALLED"
+        self.sdk_status.setText(
+            f"AUBO Python SDK: {state}\n{probe.message}"
+        )
+
+    def _load_csv(self):
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select generated TCP trajectory",
+            "",
+            "CSV files (*.csv);;All files (*)",
+        )
+        if not filename:
+            return
+
+        try:
+            trajectory = load_trajectory(filename)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Invalid trajectory CSV", str(exc))
+            return
+
+        self.trajectory = trajectory
+        self.table.setRowCount(len(trajectory.points))
+        for row_index, point in enumerate(trajectory.points):
+            values = (
+                point.t, point.x, point.y, point.z,
+                point.qx, point.qy, point.qz, point.qw, point.group_id,
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(row_index, column, item)
+
+        groups = len(set(point.group_id for point in trajectory.points))
+        self.file_status.setText(
+            f"Loaded: {trajectory.path}\n"
+            f"Points: {len(trajectory.points)} | "
+            f"Time span: {trajectory.duration:.6f} s | "
+            f"Groups: {groups} | Preview only — no robot command was sent."
+        )
+        self.table.resizeColumnsToContents()
