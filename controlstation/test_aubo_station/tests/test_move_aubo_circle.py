@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measured Cartesian motion verification for the ARCS virtual AUBO i5.
+"""Measured 100 mm Cartesian circular-arc verification for the ARCS virtual AUBO i5.
 
 The script issues one native Cartesian motion, samples measured TCP/joint
 states during execution, and reports endpoint and path errors. It never
