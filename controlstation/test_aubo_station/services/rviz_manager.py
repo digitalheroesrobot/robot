@@ -1,4 +1,4 @@
-"""Launch the AUBO description viewer as a separate RViz2 process."""
+"""Start an RViz viewer whose joint states come only from the AUBO SDK bridge."""
 
 import os
 import signal
@@ -7,12 +7,17 @@ from pathlib import Path
 
 
 class RvizManager:
-    """Own the standalone AUBO-i5 RViz viewer process."""
+    """Own the standalone SDK-driven AUBO-i5 RViz process."""
 
     def __init__(self):
         self.process = None
         self.log_handle = None
         self.log_path = Path.home() / ".ros" / "test_aubo_station_rviz.log"
+        self.launch_file = (
+            Path(__file__).resolve().parents[1]
+            / "launch"
+            / "aubo_sdk_viewer.launch.py"
+        )
 
     @staticmethod
     def is_description_available():
@@ -34,19 +39,24 @@ class RvizManager:
 
     def start(self):
         if self.is_running:
-            return True, "AUBO RViz2 is already running."
+            return True, "AUBO SDK-driven RViz2 is already running."
         if not self.is_description_available():
             return False, (
                 "The ROS package 'aubo_description' is not available in the "
                 "current environment. Build/source the official AUBO description "
                 "package first."
             )
+        if not self.launch_file.is_file():
+            return False, f"SDK viewer launch file was not found: {self.launch_file}"
 
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.log_handle = self.log_path.open("ab", buffering=0)
         try:
             self.process = subprocess.Popen(
-                ["ros2", "launch", "aubo_description", "aubo_viewer.launch.py"],
+                [
+                    "ros2", "launch", str(self.launch_file),
+                    "robot_model:=aubo_i5",
+                ],
                 stdin=subprocess.DEVNULL,
                 stdout=self.log_handle,
                 stderr=subprocess.STDOUT,
@@ -56,7 +66,7 @@ class RvizManager:
             self._close_log()
             self.process = None
             return False, f"Could not start RViz2: {exc}"
-        return True, "Starting AUBO-i5 RViz2 viewer."
+        return True, "Starting SDK-driven AUBO-i5 RViz2 viewer."
 
     def stop(self):
         process = self.process
@@ -66,7 +76,7 @@ class RvizManager:
         if process.poll() is None:
             try:
                 os.killpg(process.pid, signal.SIGINT)
-                process.wait(timeout=3.0)
+                process.wait(timeout=4.0)
             except (ProcessLookupError, subprocess.TimeoutExpired):
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
