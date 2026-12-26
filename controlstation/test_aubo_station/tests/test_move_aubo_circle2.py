@@ -135,23 +135,64 @@ def main():
         if first_result != 0:
             raise RuntimeError(f"First moveCircle returned error code: {first_result}")
 
-        # Submit the second semicircle through the same SDK motion interface.
-        second_result = motion.moveCircle(
-            via_second,
-            end,
-            TCP_ACCEL_M_S2,
-            TCP_SPEED_M_S,
-            BLEND_RADIUS_M,
-            DURATION_S,
-        )
-        print("Second direct SDK moveCircle result:", second_result)
+        # Retry only AUBO_QUEUE_FULL while the first arc is moving and
+        # safely away from its endpoint, so the second arc can blend into it.
+        samples = [start_state]
+        movement_seen = False
+        second_result = None
+        retry_deadline = time.monotonic() + 20.0
+        retry_count = 0
+        endpoint_guard_m = max(0.020, BLEND_RADIUS_M * 4.0)
+
+        while time.monotonic() < retry_deadline:
+            sample = read_sample(robot, motion)
+            samples.append(sample)
+            if sample["collision"] or not sample["within_limits"]:
+                raise RuntimeError("Safety condition detected while waiting to queue the second arc")
+            remaining_to_junction = distance3(sample["tcp"], opposite)
+            if distance3(sample["tcp"], start) > 0.0002:
+                movement_seen = True
+            if movement_seen and sample["steady"] and sample["queues_empty"]:
+                raise RuntimeError(
+                    "The first semicircle finished before the second arc could be queued; "
+                    "the circle would stop at the junction."
+                )
+            if movement_seen and remaining_to_junction <= endpoint_guard_m:
+                raise RuntimeError(
+                    "The first semicircle is too close to its endpoint to guarantee a blended "
+                    "second arc; refusing a late submission."
+                )
+
+            second_result = motion.moveCircle(
+                via_second,
+                end,
+                TCP_ACCEL_M_S2,
+                TCP_SPEED_M_S,
+                BLEND_RADIUS_M,
+                DURATION_S,
+            )
+            retry_count += 1
+            if second_result == 0:
+                print("Second moveCircle accepted while first semicircle was in progress.")
+                print("Second-arc submission attempts:", retry_count)
+                break
+            if second_result != 2:
+                raise RuntimeError(f"Second moveCircle returned error code: {second_result}")
+            if retry_count == 1 or retry_count % 10 == 0:
+                print(
+                    "Second moveCircle queue full; waiting for trajectory queue space. "
+                    f"attempt={retry_count}, instruction={motion.getQueueSize()}, "
+                    f"trajectory={motion.getTrajectoryQueueSize()}, "
+                    f"distance_to_junction={remaining_to_junction * 1000.0:.1f} mm"
+                )
+            time.sleep(0.02)
+        else:
+            raise RuntimeError("Timed out waiting for trajectory queue space for the second arc")
+
         print("Queues after second call: instruction={}, trajectory={}".format(
             motion.getQueueSize(), motion.getTrajectoryQueueSize()
         ))
-        if second_result != 0:
-            raise RuntimeError(f"Second moveCircle returned error code: {second_result}")
 
-        samples = [start_state]
         deadline = time.monotonic() + COMPLETION_TIMEOUT_S
         movement_seen = False
         settled_since = None
