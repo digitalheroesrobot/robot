@@ -67,7 +67,23 @@ def quaternion_to_rotation_vector(qx, qy, qz, qw):
 
 
 def rotation_distance(a, b):
-    return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(3)))
+    """Return the true angular distance between two rotation vectors."""
+    def to_quaternion(rotation):
+        angle = math.sqrt(sum(value * value for value in rotation))
+        if angle < 1e-12:
+            return [0.0, 0.0, 0.0, 1.0]
+        scale = math.sin(angle / 2.0) / angle
+        return [
+            rotation[0] * scale,
+            rotation[1] * scale,
+            rotation[2] * scale,
+            math.cos(angle / 2.0),
+        ]
+
+    qa = to_quaternion(a)
+    qb = to_quaternion(b)
+    dot = abs(sum(qa[i] * qb[i] for i in range(4)))
+    return 2.0 * math.acos(max(-1.0, min(1.0, dot)))
 
 
 def load_csv_path(path):
@@ -181,6 +197,7 @@ def main():
         robot = rpc.getRobotInterface(ROBOT_NAME)
         motion = robot.getMotionControl()
         start_state = read_sample(robot)
+        current_eqradius = motion.getEqradius()
 
         if start_state["mode"] != pyaubo_sdk.RobotModeType.Running:
             raise RuntimeError("Robot mode is not Running")
@@ -214,6 +231,7 @@ def main():
               [round(value, 7) for value in points[-1]["pose"]])
         print("Measured TCP [m, rad]:",
               [round(value, 7) for value in start_state["tcp"]])
+        print(f"Current moveLine equivalent radius: {current_eqradius:.6f} m")
         print(f"Start position difference: {start_position_error * 1000:.2f} mm")
         print(f"Start orientation difference: {start_orientation_error:.4f} rad")
         print(f"Minimum CSV interval: {min(intervals):.6f} s")
