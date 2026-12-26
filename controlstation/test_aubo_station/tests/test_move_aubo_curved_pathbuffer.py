@@ -10,7 +10,6 @@ import getpass
 import math
 import os
 import sys
-import threading
 import time
 
 import pyaubo_sdk
@@ -56,55 +55,13 @@ def queues_empty(motion):
     return motion.getQueueSize() == 0 and motion.getTrajectoryQueueSize() == 0
 
 
-class TcpMonitor(threading.Thread):
-    def __init__(self, ip, port, robot_name, username, password, stop_event):
-        super().__init__(daemon=True)
-        self.ip = ip
-        self.port = port
-        self.robot_name = robot_name
-        self.username = username
-        self.password = password
-        self.stop_event = stop_event
-        self.samples = []
-        self.error = None
-        self.connected = False
-
-    def run(self):
-        rpc = pyaubo_sdk.RpcClient()
-        try:
-            rpc.setRequestTimeout(5000)
-            result = rpc.connect(self.ip, self.port)
-            if result != 0:
-                raise RuntimeError(f"Monitor RPC connect failed: {result}")
-            self.connected = True
-            rpc.login(self.username, self.password)
-            robot = rpc.getRobotInterface(self.robot_name)
-
-            while not self.stop_event.is_set():
-                sample_time = time.monotonic()
-                state = read_state(robot)
-                self.samples.append((sample_time, state["tcp_pose"]))
-                if state["collision"] or not state["within_limits"]:
-                    raise RuntimeError("Monitor detected collision/safety-limit condition.")
-                time.sleep(POLL_INTERVAL_S)
-        except Exception as exc:
-            self.error = f"{type(exc).__name__}: {exc}"
-        finally:
-            if self.connected:
-                try:
-                    rpc.disconnect()
-                except Exception:
-                    pass
-
-
 def main():
     rpc = pyaubo_sdk.RpcClient()
     connected = False
     buffer_allocated = False
     motion = None
     robot = None
-    monitor = None
-    monitor_stop = threading.Event()
+    samples = []
     command_sent = False
     command_completed = False
     buffer_name = f"aubo_cartesian_curve_test_{os.getpid()}"
@@ -224,25 +181,52 @@ def main():
             print("Cancelled. No motion command was sent.")
             return 0
 
-        monitor = TcpMonitor(
-            ROBOT_IP, ROBOT_PORT, ROBOT_NAME, USERNAME, password, monitor_stop
-        )
-        monitor.start()
-        time.sleep(0.2)
-        if monitor.error:
-            raise RuntimeError(f"TCP monitor could not start: {monitor.error}")
+        # Record the measured start pose, then issue the path command.
+        samples.append((time.monotonic(), before["tcp_pose"]))
 
         command_sent = True
-        print("\nCalling movePathBuffer; this call blocks until execution completes...")
+        print("\nCalling movePathBuffer...")
         result = motion.movePathBuffer(buffer_name)
         print("movePathBuffer return code:", result)
         if result != 0:
             raise RuntimeError(f"movePathBuffer returned error: {result}")
 
-        command_completed = True
-        monitor_stop.set()
-        monitor.join(timeout=3.0)
+        # The SDK call may return while the controller is still executing.
+        # Keep polling on this primary RPC connection until the robot and
+        # both motion queues remain idle for a short settling interval.
+        print("Monitoring measured TCP and motion queues until execution settles...")
+        completion_timeout_s = 60.0
+        settle_interval_s = 0.5
+        deadline = time.monotonic() + completion_timeout_s
+        settled_since = None
+        motion_observed = False
 
+        while time.monotonic() < deadline:
+            sample_time = time.monotonic()
+            current = read_state(robot)
+            samples.append((sample_time, current["tcp_pose"]))
+
+            if current["collision"] or not current["within_limits"]:
+                raise RuntimeError("Motion monitor detected a safety condition.")
+
+            empty = queues_empty(motion)
+            if not current["steady"] or not empty:
+                motion_observed = True
+                settled_since = None
+            elif settled_since is None:
+                settled_since = sample_time
+            elif sample_time - settled_since >= settle_interval_s:
+                command_completed = True
+                break
+
+            time.sleep(POLL_INTERVAL_S)
+
+        if not command_completed:
+            raise RuntimeError(
+                "Timed out waiting for the robot to become steady with empty queues."
+            )
+
+        print("Motion observed during polling:", motion_observed)
         after = read_state(robot)
         print("\nMeasured state after path execution:")
         print("  TCP pose [m, rad]:", after["tcp_pose"])
@@ -251,9 +235,6 @@ def main():
         print("  within_limits:", after["within_limits"])
         print("  queue empty:", queues_empty(motion))
 
-        if monitor.error:
-            print("TCP monitor warning:", monitor.error)
-        samples = monitor.samples if monitor else []
         print(f"TCP monitor samples: {len(samples)}")
 
         if samples:
@@ -315,10 +296,6 @@ def main():
         return 1
 
     finally:
-        monitor_stop.set()
-        if monitor is not None and monitor.is_alive():
-            monitor.join(timeout=3.0)
-
         if buffer_allocated and motion is not None:
             safe_to_free = not command_sent or command_completed
             if command_sent and not command_completed and robot is not None:
