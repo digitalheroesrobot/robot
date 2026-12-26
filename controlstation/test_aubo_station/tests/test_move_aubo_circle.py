@@ -27,8 +27,8 @@ COMPLETION_TIMEOUT_S = 30.0
 POSITION_TOLERANCE_M = 0.001
 ORIENTATION_TOLERANCE_RAD = 0.01
 
-CURVE_VIA_OFFSET_MM = (50.0, 30.0)
-CURVE_END_OFFSET_MM = (100.0, 0.0)
+CIRCLE_RADIUS_MM = 100.0
+CIRCLE_DIAMETER_MM = 2.0 * CIRCLE_RADIUS_MM
 
 
 def distance3(a, b):
@@ -77,42 +77,12 @@ def circle_geometry(start, via, end):
     return cx, cy, radius
 
 
-def path_error_mm(pose, start, via, end):
+def full_circle_error_mm(pose, start, via, end):
+    # Evaluate the complete commanded circle, not only either semicircle.
     cx, cy, radius = circle_geometry(start, via, end)
-    point_angle = math.atan2(pose[1] - cy, pose[0] - cx)
-    start_angle = math.atan2(start[1] - cy, start[0] - cx)
-    via_angle = math.atan2(via[1] - cy, via[0] - cx)
-    end_angle = math.atan2(end[1] - cy, end[0] - cx)
-
-    def ccw_delta(angle_a, angle_b):
-        return (angle_b - angle_a) % (2.0 * math.pi)
-
-    via_ccw = ccw_delta(start_angle, via_angle)
-    end_ccw = ccw_delta(start_angle, end_angle)
-    if via_ccw <= end_ccw:
-        progress = ccw_delta(start_angle, point_angle)
-        if progress <= end_ccw:
-            angular_error = 0.0
-        else:
-            angular_error = min(
-                ccw_delta(point_angle, start_angle),
-                ccw_delta(end_angle, point_angle),
-            )
-    else:
-        progress = ccw_delta(point_angle, start_angle)
-        clockwise_end = ccw_delta(end_angle, start_angle)
-        if progress <= clockwise_end:
-            angular_error = 0.0
-        else:
-            angular_error = min(
-                ccw_delta(start_angle, point_angle),
-                ccw_delta(point_angle, end_angle),
-            )
-
     radial_error = abs(math.hypot(pose[0] - cx, pose[1] - cy) - radius)
     plane_error = abs(pose[2] - start[2])
-    arc_error = 2.0 * radius * math.sin(min(math.pi, angular_error) / 2.0)
-    return math.sqrt(radial_error**2 + plane_error**2 + arc_error**2) * 1000.0
+    return math.hypot(radial_error, plane_error) * 1000.0
 
 
 def main():
@@ -152,18 +122,25 @@ def main():
 
         start = start_state["tcp"][:]
         target = start[:]
-        via = start[:]
-        via[0] += CURVE_VIA_OFFSET_MM[0] / 1000.0
-        via[1] += CURVE_VIA_OFFSET_MM[1] / 1000.0
-        target[0] += CURVE_END_OFFSET_MM[0] / 1000.0
-        target[1] += CURVE_END_OFFSET_MM[1] / 1000.0
-        circle_geometry(start, via, target)
+        center_x = start[0] + CIRCLE_RADIUS_MM / 1000.0
+        via_upper = start[:]
+        via_upper[0] = center_x
+        via_upper[1] += CIRCLE_RADIUS_MM / 1000.0
+        target[0] = start[0] + CIRCLE_DIAMETER_MM / 1000.0
+        via_lower = start[:]
+        via_lower[0] = center_x
+        via_lower[1] -= CIRCLE_RADIUS_MM / 1000.0
+        circle_geometry(start, via_upper, target)
+        circle_geometry(target, via_lower, start)
 
-        print("\n========== TCP CIRCULAR-ARC MOVE ==========")
-        print("Motion API: moveCircle")
+        print("\n========== TCP FULL-CIRCLE MOVE ==========")
+        print("Motion API: two moveCircle semicircles")
+        print(f"Circle diameter: {CIRCLE_DIAMETER_MM:.1f} mm; radius: {CIRCLE_RADIUS_MM:.1f} mm")
         print("Start TCP [m, rad]:", [round(x, 7) for x in start])
-        print("Via TCP [m, rad]:", [round(x, 7) for x in via])
-        print("Target TCP [m, rad]:", [round(x, 7) for x in target])
+        print("Upper semicircle via TCP [m, rad]:", [round(x, 7) for x in via_upper])
+        print("Opposite TCP [m, rad]:", [round(x, 7) for x in target])
+        print("Lower semicircle via TCP [m, rad]:", [round(x, 7) for x in via_lower])
+        print("Return TCP [m, rad]:", [round(x, 7) for x in start])
         print(f"TCP acceleration: {TCP_ACCEL_M_S2} m/s^2")
         print(f"TCP speed: {TCP_SPEED_M_S} m/s")
         print("Blend radius:", BLEND_RADIUS_M, "m; duration: controller-calculated")
@@ -174,41 +151,46 @@ def main():
 
         samples.append(start_state)
         command_sent = True
-        rc = motion.moveCircle(via, target, TCP_ACCEL_M_S2, TCP_SPEED_M_S,
-                               BLEND_RADIUS_M, 0.0)
-        print("moveCircle API return code:", rc)
-        if rc != 0:
-            raise RuntimeError(f"moveCircle command failed: {rc}")
+        for segment_index, (segment_start, segment_via, segment_end) in enumerate((
+            (start, via_upper, target),
+            (target, via_lower, start),
+        ), start=1):
+            print(f"\nStarting circle semicircle {segment_index}/2")
+            rc = motion.moveCircle(segment_via, segment_end, TCP_ACCEL_M_S2,
+                                   TCP_SPEED_M_S, BLEND_RADIUS_M, 0.0)
+            print(f"Semicircle {segment_index} moveCircle return code:", rc)
+            if rc != 0:
+                raise RuntimeError(f"Semicircle {segment_index} command failed: {rc}")
 
-        deadline = time.monotonic() + COMPLETION_TIMEOUT_S
-        settled_since = None
-        movement_seen = False
-        while time.monotonic() < deadline:
-            sample = read_sample(robot)
-            samples.append(sample)
-            if sample["collision"] or not sample["within_limits"]:
-                raise RuntimeError("Safety condition detected during motion")
-            if distance3(sample["tcp"], start) > 0.0002:
-                movement_seen = True
-            idle = sample["steady"] and queues_empty(motion)
-            if idle and movement_seen:
-                if settled_since is None:
-                    settled_since = sample["time"]
-                elif sample["time"] - settled_since >= SETTLE_TIME_S:
-                    completed = True
-                    break
+            deadline = time.monotonic() + COMPLETION_TIMEOUT_S
+            settled_since = None
+            movement_seen = False
+            while time.monotonic() < deadline:
+                sample = read_sample(robot)
+                samples.append(sample)
+                if sample["collision"] or not sample["within_limits"]:
+                    raise RuntimeError("Safety condition detected during motion")
+                if distance3(sample["tcp"], segment_start) > 0.0002:
+                    movement_seen = True
+                idle = sample["steady"] and queues_empty(motion)
+                if idle and movement_seen:
+                    if settled_since is None:
+                        settled_since = sample["time"]
+                    elif sample["time"] - settled_since >= SETTLE_TIME_S:
+                        break
+                else:
+                    settled_since = None
+                time.sleep(SAMPLE_PERIOD_S)
             else:
-                settled_since = None
-            time.sleep(SAMPLE_PERIOD_S)
+                raise RuntimeError(f"Timed out before semicircle {segment_index} settled")
 
-        if not completed:
-            raise RuntimeError("Timed out before motion settled with empty queues")
+        completed = True
 
         final = samples[-1]
         endpoint_mm = distance3(final["tcp"], target) * 1000.0
         orientation_error = orientation_delta(final["tcp"], target)
         orientation_norm = math.sqrt(sum(x*x for x in orientation_error))
-        path_errors = [path_error_mm(s["tcp"], start, via, target) for s in samples]
+        path_errors = [full_circle_error_mm(s["tcp"], start, via_upper, target) for s in samples]
         max_path_error = max(path_errors)
         max_joint_speed = max(
             (abs(v) for s in samples for v in s["joint_speeds"]), default=0.0
@@ -218,7 +200,7 @@ def main():
              for s in samples), default=0.0
         )
 
-        print("\n========== CIRCULAR-ARC MOVE MEASUREMENTS ==========")
+        print("\n========== FULL-CIRCLE MOVE MEASUREMENTS ==========")
         print("Samples collected:", len(samples))
         print("Sampling interval target:", SAMPLE_PERIOD_S, "s")
         print("Final measured TCP [m, rad]:", [round(x, 7) for x in final["tcp"]])
@@ -227,7 +209,7 @@ def main():
         print("Endpoint orientation component error [rad]:",
               [round(x, 7) for x in orientation_error])
         print(f"Endpoint orientation error norm: {orientation_norm:.6f} rad")
-        print(f"Maximum sampled deviation from commanded circular arc: {max_path_error:.3f} mm")
+        print(f"Maximum sampled radial/plane deviation from commanded circle: {max_path_error:.3f} mm")
         print(f"Maximum measured joint speed: {max_joint_speed:.6f} rad/s")
         print(f"Maximum measured TCP linear speed: {max_tcp_linear_speed:.6f} m/s")
         print("Final robot steady:", final["steady"])
@@ -247,14 +229,14 @@ def main():
             and queues_empty(motion)
             and len(samples) >= 5
         )
-        print("\nCIRCULAR-ARC MOVE RESULT:", "PASS" if passed else "FAIL")
+        print("\nFULL-CIRCLE MOVE RESULT:", "PASS" if passed else "FAIL")
         if not passed:
-            print("The measured circular-arc move did not satisfy all acceptance limits.")
+            print("The measured full-circle move did not satisfy all acceptance limits.")
             return 2
         return 0
 
     except Exception as exc:
-        print(f"\nCIRCULAR-ARC MOVE ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"\nFULL-CIRCLE MOVE ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
         if command_sent and not completed:
             print("Motion completion is unconfirmed. Do not rerun or issue another move; inspect ARCS state first.",
                   file=sys.stderr)
