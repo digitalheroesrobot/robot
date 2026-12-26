@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measured TCP circular-arc move test for the ARCS virtual AUBO i5.
 
-The script issues one native Cartesian motion, samples measured TCP/joint
+The script issues one moveCircle motion, samples measured TCP/joint
 states during execution, and reports endpoint and path errors. It never
 treats an RPC return code as proof that motion completed.
 """
@@ -17,7 +17,7 @@ ROBOT_NAME = "rob1"
 USERNAME = "aubo"
 REQUEST_TIMEOUT_MS = 60000
 
-# Conservative Cartesian limits for the virtual-robot verification.
+# Conservative TCP linear limits for the virtual-robot verification.
 TCP_ACCEL_M_S2 = 0.02
 TCP_SPEED_M_S = 0.02
 BLEND_RADIUS_M = 0.0
@@ -28,7 +28,6 @@ POSITION_TOLERANCE_M = 0.001
 ORIENTATION_TOLERANCE_RAD = 0.01
 
 # Select the native controller primitive used by this test.
-MOTION_KIND = "CIRCLE"
 CURVE_VIA_OFFSET_MM = (50.0, 30.0)
 CURVE_END_OFFSET_MM = (100.0, 0.0)
 
@@ -160,7 +159,7 @@ def main():
                                BLEND_RADIUS_M, 0.0)
         print("moveCircle API return code:", rc)
         if rc != 0:
-            raise RuntimeError(f"Cartesian motion command failed: {rc}")
+            raise RuntimeError(f"moveCircle command failed: {rc}")
 
         deadline = time.monotonic() + COMPLETION_TIMEOUT_S
         settled_since = None
@@ -229,7 +228,7 @@ def main():
             and queues_empty(motion)
             and len(samples) >= 5
         )
-        print("\nCIRCULAR-ARC MOVE RESULT:", "PASS" if passed else "FAIL")
+        print("\nCIRCULAR-ARC MOVE CIRCULAR-ARC MOVE RESULT:", "PASS" if passed else "FAIL")
         if not passed:
             print("The measured circular-arc move did not satisfy all verification limits.")
             return 2
