@@ -45,7 +45,7 @@ class AuboTestWindow(QMainWindow):
         self.port_input = QLineEdit("30004")
         self.robot_input = QLineEdit("rob1")
         self.username_input = QLineEdit("aubo")
-        self.password_input = QLineEdit("123456")
+        self.password_input = QLineEdit()
         self.password_input.setEchoMode(QLineEdit.EchoMode.Password)
 
         connection_group.addWidget(QLabel("Controller IP"), 0, 0)
