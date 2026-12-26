@@ -159,7 +159,6 @@ def main():
                 "loop_times": 0,
             })
 
-        command_sent = True
         try:
             first_result = motion.moveCircle2(circle2_params(via_first, opposite))
         except TypeError as exc:
@@ -168,6 +167,7 @@ def main():
                 "CircleParameters object/dict for MotionControl.moveCircle2. "
                 "No WebSocket fallback was used; no command was confirmed."
             ) from exc
+        command_sent = True
         print("First direct SDK moveCircle2 result:", first_result)
         print("Queues after first call: instruction={}, trajectory={}".format(
             motion.getQueueSize(), motion.getTrajectoryQueueSize()
