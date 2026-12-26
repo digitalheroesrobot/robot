@@ -109,17 +109,19 @@ def main():
         via = start[:]
         via[0] = center_x
         via[1] = center_y + CIRCLE_RADIUS_M
+        # Returning to the start pose is the only possible single-command
+        # full-circle request with this structure; loop_times is documented
+        # as unsupported. Controller behavior must be verified on the virtual robot.
         end = start[:]
-        end[0] = start[0] + 2.0 * CIRCLE_RADIUS_M
 
         print("\n========== SINGLE-COMMAND CIRCLE2 TEST ==========")
-        print("API: rob1.MotionControl.moveCircle2 (one JSON-RPC command)")
+        print("API: rob1.MotionControl.moveCircle2 (one JSON-RPC command; full-circle return-to-start request)")
         print(f"Circle diameter: {2.0 * CIRCLE_RADIUS_M * 1000.0:.1f} mm")
         print("Start TCP [m, rad]:", [round(x, 7) for x in start])
         print("Via TCP [m, rad]:", [round(x, 7) for x in via])
-        print("End TCP [m, rad]:", [round(x, 7) for x in end])
+        print("Return TCP [m, rad]:", [round(x, 7) for x in end])
         print(f"Acceleration: {TCP_ACCEL_M_S2} m/s^2; speed: {TCP_SPEED_M_S} m/s")
-        print("helix=0, spiral=0, direction=0, loop_times=0 (unsupported field not used)")
+        print("helix=0, spiral=0, direction=0; loop_times=0 (documented unsupported)")
 
         if input("\nARCS virtual robot will move. Type MOVE to continue: ").strip() != "MOVE":
             print("Cancelled; no motion command sent.")
@@ -128,7 +130,8 @@ def main():
         ws = websocket.create_connection(WEBSOCKET_URL, timeout=10)
         ws.settimeout(COMPLETION_TIMEOUT_S)
         # The controller's documented CircleParameters JSON representation.
-        # One via point and one end point define the circular motion.
+        # The end pose is the measured start pose to request a closed circle.
+        # The controller must confirm whether this degenerate endpoint is accepted as a full revolution.
         params = [{
             "pose_via": via,
             "pose_to": end,
