@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
-"""Explicitly confirmed curved Cartesian PathBuffer test for an ARCS AUBO i5.
+"""Measured Cartesian motion verification for the ARCS virtual AUBO i5.
 
-Builds a small seven-waypoint XY arc from the measured TCP pose, evaluates it
-with PathBuffer type 6, and executes it only after the operator types MOVE.
-The primary RPC connection samples measured TCP poses after the path command
-returns, until the controller reports steady state and empty motion queues.
+The script issues one native Cartesian motion, samples measured TCP/joint
+states during execution, and reports endpoint and path errors. It never
+treats an RPC return code as proof that motion completed.
 """
-
 import getpass
 import math
 import os
 import sys
 import time
-
 import pyaubo_sdk
-
 
 ROBOT_IP = "127.0.0.1"
 ROBOT_PORT = 30004
@@ -22,33 +18,45 @@ ROBOT_NAME = "rob1"
 USERNAME = "aubo"
 REQUEST_TIMEOUT_MS = 60000
 
-PATH_TYPE_CARTESIAN_JOINT_BSPLINE = 6
-JOINT_ACCEL_LIMIT_RAD_S2 = 0.05
-JOINT_SPEED_LIMIT_RAD_S = 0.05
-POLL_INTERVAL_S = 0.05
-POSITION_TOLERANCE_M = 0.002
-CURVE_OFFSETS_MM = (
-    (0.0, 0.0),
-    (4.0, 3.0),
-    (8.0, 6.0),
-    (12.0, 8.0),
-    (16.0, 6.0),
-    (20.0, 3.0),
-    (24.0, 0.0),
-)
+# Conservative Cartesian limits for the virtual-robot verification.
+TCP_ACCEL_M_S2 = 0.02
+TCP_SPEED_M_S = 0.02
+BLEND_RADIUS_M = 0.0
+SAMPLE_PERIOD_S = 0.05
+SETTLE_TIME_S = 0.5
+COMPLETION_TIMEOUT_S = 30.0
+POSITION_TOLERANCE_M = 0.001
+ORIENTATION_TOLERANCE_RAD = 0.01
+
+# Select the native controller primitive used by this test.
+MOTION_KIND = "CIRCLE"
+STRAIGHT_OFFSET_M = 0.010
+CURVE_VIA_OFFSET_MM = (12.0, 8.0)
+CURVE_END_OFFSET_MM = (24.0, 0.0)
 
 
-def read_state(robot):
+def distance3(a, b):
+    return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(3)))
+
+
+def orientation_delta(a, b):
+    return [a[i] - b[i] for i in range(3, 6)]
+
+
+def read_sample(robot):
     state = robot.getRobotState()
     return {
+        "time": time.monotonic(),
+        "tcp": list(state.getTcpPose()),
         "joints": list(state.getJointPositions()),
-        "tcp_pose": list(state.getTcpPose()),
-        "mode": state.getRobotModeType(),
+        "joint_speeds": list(state.getJointSpeeds()),
+        "tcp_speed": list(state.getTcpSpeed()),
+        "steady": bool(state.isSteady()),
+        "collision": bool(state.isCollisionOccurred()),
+        "within_limits": bool(state.isWithinSafetyLimits()),
         "safety": state.getSafetyModeType(),
-        "power": state.isPowerOn(),
-        "steady": state.isSteady(),
-        "collision": state.isCollisionOccurred(),
-        "within_limits": state.isWithinSafetyLimits(),
+        "mode": state.getRobotModeType(),
+        "power": bool(state.isPowerOn()),
     }
 
 
@@ -56,282 +64,202 @@ def queues_empty(motion):
     return motion.getQueueSize() == 0 and motion.getTrajectoryQueueSize() == 0
 
 
+def line_error_mm(pose, start, end):
+    d = [end[i] - start[i] for i in range(3)]
+    length2 = sum(x * x for x in d)
+    if length2 <= 1e-16:
+        return distance3(pose, start) * 1000.0
+    u = sum((pose[i] - start[i]) * d[i] for i in range(3)) / length2
+    projection = [start[i] + u * d[i] for i in range(3)]
+    return distance3(pose, projection) * 1000.0
+
+
+def circle_geometry(start, via, end):
+    # Fit the unique circle in the XY plane through the three commanded points.
+    x1, y1 = start[0], start[1]
+    x2, y2 = via[0], via[1]
+    x3, y3 = end[0], end[1]
+    det = 2.0 * (x1 * (y2-y3) + x2 * (y3-y1) + x3 * (y1-y2))
+    if abs(det) < 1e-12:
+        raise RuntimeError("The selected circular-arc points are collinear.")
+    c1 = x1*x1 + y1*y1
+    c2 = x2*x2 + y2*y2
+    c3 = x3*x3 + y3*y3
+    cx = (c1*(y2-y3) + c2*(y3-y1) + c3*(y1-y2)) / det
+    cy = (c1*(x3-x2) + c2*(x1-x3) + c3*(x2-x1)) / det
+    radius = math.hypot(x1-cx, y1-cy)
+    return cx, cy, radius
+
+
+def path_error_mm(pose, start, via, end):
+    if MOTION_KIND == "LINE":
+        return line_error_mm(pose, start, end)
+    cx, cy, radius = circle_geometry(start, via, end)
+    radial = abs(math.hypot(pose[0]-cx, pose[1]-cy) - radius)
+    plane = abs(pose[2] - start[2])
+    return math.hypot(radial, plane) * 1000.0
+
+
 def main():
     rpc = pyaubo_sdk.RpcClient()
     connected = False
-    buffer_allocated = False
+    command_sent = False
+    completed = False
     motion = None
     robot = None
     samples = []
-    command_sent = False
-    command_completed = False
-    buffer_name = f"aubo_cartesian_curve_test_{os.getpid()}"
-
     try:
-        print(f"Connecting to ARCS at {ROBOT_IP}:{ROBOT_PORT}...")
         rpc.setRequestTimeout(REQUEST_TIMEOUT_MS)
-        result = rpc.connect(ROBOT_IP, ROBOT_PORT)
-        print("Connect result:", result)
-        if result != 0:
-            raise RuntimeError(f"RPC connection failed: {result}")
+        rc = rpc.connect(ROBOT_IP, ROBOT_PORT)
+        print(f"RPC connect {ROBOT_IP}:{ROBOT_PORT}: {rc}")
+        if rc != 0:
+            raise RuntimeError(f"RPC connect failed: {rc}")
         connected = True
-
-        password = getpass.getpass("AUBO password: ")
-        rpc.login(USERNAME, password)
-        print("Login successful")
-
-        names = rpc.getRobotNames()
-        print("Robot names:", names)
-        if ROBOT_NAME not in names:
-            raise RuntimeError(f"{ROBOT_NAME} not found: {names}")
+        rpc.login(USERNAME, getpass.getpass("AUBO password: "))
+        if ROBOT_NAME not in rpc.getRobotNames():
+            raise RuntimeError(f"Robot {ROBOT_NAME} is not available")
 
         robot = rpc.getRobotInterface(ROBOT_NAME)
-        config = robot.getRobotConfig()
         motion = robot.getMotionControl()
-        before = read_state(robot)
-
-        print("\nCurrent measured state:")
-        print("  TCP pose [m, rad]:", before["tcp_pose"])
-        print("  mode:", before["mode"])
-        print("  safety:", before["safety"])
-        print("  power:", before["power"])
-        print("  steady:", before["steady"])
-        print("  collision:", before["collision"])
-        print("  within_limits:", before["within_limits"])
-
-        if before["mode"] != pyaubo_sdk.RobotModeType.Running:
-            raise RuntimeError("Robot mode is not Running.")
-        if before["safety"] != pyaubo_sdk.SafetyModeType.Normal:
-            raise RuntimeError("Safety mode is not Normal.")
-        if not before["power"] or not before["steady"]:
-            raise RuntimeError("Robot must be powered and steady.")
-        if before["collision"] or not before["within_limits"]:
-            raise RuntimeError("Collision or safety-limit condition detected.")
+        start_state = read_sample(robot)
+        if start_state["mode"] != pyaubo_sdk.RobotModeType.Running:
+            raise RuntimeError("Robot mode is not Running")
+        if start_state["safety"] != pyaubo_sdk.SafetyModeType.Normal:
+            raise RuntimeError("Safety mode is not Normal")
+        if not start_state["power"] or not start_state["steady"]:
+            raise RuntimeError("Robot must be powered and steady")
+        if start_state["collision"] or not start_state["within_limits"]:
+            raise RuntimeError("Collision or safety-limit condition is active")
         if not queues_empty(motion):
-            raise RuntimeError("Motion queue is not empty.")
-        if len(before["tcp_pose"]) != 6 or len(before["joints"]) != 6:
-            raise RuntimeError("Expected a six-axis robot and six-element TCP pose.")
+            raise RuntimeError("Motion queues are not empty")
+        if len(start_state["tcp"]) != 6 or len(start_state["joints"]) != 6:
+            raise RuntimeError("Expected six-axis TCP and joint state")
 
-        start_pose = before["tcp_pose"]
-        waypoints = []
-        for x_mm, y_mm in CURVE_OFFSETS_MM:
-            pose = start_pose.copy()
-            pose[0] += x_mm / 1000.0
-            pose[1] += y_mm / 1000.0
-            waypoints.append(pose)
+        start = start_state["tcp"][:]
+        target = start[:]
+        via = None
+        if MOTION_KIND == "LINE":
+            target[0] += STRAIGHT_OFFSET_M
+        else:
+            via = start[:]
+            via[0] += CURVE_VIA_OFFSET_MM[0] / 1000.0
+            via[1] += CURVE_VIA_OFFSET_MM[1] / 1000.0
+            target[0] += CURVE_END_OFFSET_MM[0] / 1000.0
+            target[1] += CURVE_END_OFFSET_MM[1] / 1000.0
+            circle_geometry(start, via, target)
 
-        target = waypoints[-1]
-        max_acc = list(config.getJointMaxAccelerations())
-        max_vel = list(config.getJointMaxSpeeds())
-        if len(max_acc) != 6 or len(max_vel) != 6:
-            raise RuntimeError("Could not read six joint velocity/acceleration limits.")
+        print("\n========== MEASURED CARTESIAN MOTION TEST ==========")
+        print("Primitive:", "moveLine" if MOTION_KIND == "LINE" else "moveCircle")
+        print("Start TCP [m, rad]:", [round(x, 7) for x in start])
+        if via is not None:
+            print("Via TCP [m, rad]:", [round(x, 7) for x in via])
+        print("Target TCP [m, rad]:", [round(x, 7) for x in target])
+        print(f"TCP acceleration: {TCP_ACCEL_M_S2} m/s^2")
+        print(f"TCP speed: {TCP_SPEED_M_S} m/s")
+        print("Blend radius:", BLEND_RADIUS_M, "m; duration: controller-calculated")
 
-        accel_limits = [min(JOINT_ACCEL_LIMIT_RAD_S2, value) for value in max_acc]
-        velocity_limits = [min(JOINT_SPEED_LIMIT_RAD_S, value) for value in max_vel]
-
-        if buffer_name in list(motion.pathBufferList()):
-            raise RuntimeError(f"Path buffer already exists: {buffer_name}")
-
-        print("\n========== CURVED CARTESIAN PATH TEST ==========")
-        print("Path type: 6 (Joint B-spline with Cartesian pose input)")
-        print("Waypoint count:", len(waypoints))
-        print("Offsets from current TCP (X, Y) [mm]:")
-        for index, (x_mm, y_mm) in enumerate(CURVE_OFFSETS_MM, start=1):
-            print(f"  {index}: X={x_mm:.1f}, Y={y_mm:.1f}")
-        print("Joint acceleration limits [rad/s^2]:", accel_limits)
-        print("Joint velocity limits [rad/s]:", velocity_limits)
-        print("Evaluation time: 0.0 (controller default)")
-
-        result = motion.pathBufferAlloc(
-            buffer_name,
-            PATH_TYPE_CARTESIAN_JOINT_BSPLINE,
-            len(waypoints),
-        )
-        print("pathBufferAlloc return code:", result)
-        if result != 0:
-            raise RuntimeError(f"pathBufferAlloc failed: {result}")
-        buffer_allocated = True
-
-        result = motion.pathBufferAppend(buffer_name, waypoints)
-        print("pathBufferAppend return code:", result)
-        if result != 0:
-            raise RuntimeError(f"pathBufferAppend failed: {result}")
-
-        result = motion.pathBufferEval(
-            buffer_name,
-            accel_limits,
-            velocity_limits,
-            0.0,
-        )
-        print("pathBufferEval return code:", result)
-        if result != 0:
-            raise RuntimeError(f"pathBufferEval failed: {result}")
-
-        valid = motion.pathBufferValid(buffer_name)
-        print("pathBufferValid:", valid)
-        if not valid:
-            raise RuntimeError("Evaluated curved path buffer is not valid.")
-
-        print("\nThe path covers approximately 24 mm in X and 8 mm in Y.")
-        print("The primary RPC connection will sample TCP until motion fully settles.")
-        confirmation = input(
-            "\nThis will MOVE the ARCS virtual robot along a small curved path. "
-            "Type MOVE to continue: "
-        ).strip()
-        if confirmation != "MOVE":
-            print("Cancelled. No motion command was sent.")
+        if input("\nARCS virtual robot will move. Type MOVE to continue: ").strip() != "MOVE":
+            print("Cancelled; no motion command sent.")
             return 0
 
-        # Record the measured start pose, then issue the path command.
-        samples.append((time.monotonic(), before["tcp_pose"]))
-
+        samples.append(start_state)
         command_sent = True
-        print("\nCalling movePathBuffer...")
-        result = motion.movePathBuffer(buffer_name)
-        print("movePathBuffer return code:", result)
-        if result != 0:
-            raise RuntimeError(f"movePathBuffer returned error: {result}")
+        if MOTION_KIND == "LINE":
+            rc = motion.moveLine(target, TCP_ACCEL_M_S2, TCP_SPEED_M_S,
+                                 BLEND_RADIUS_M, 0.0)
+        else:
+            rc = motion.moveCircle(via, target, TCP_ACCEL_M_S2, TCP_SPEED_M_S,
+                                   BLEND_RADIUS_M, 0.0)
+        print("Motion API return code:", rc)
+        if rc != 0:
+            raise RuntimeError(f"Cartesian motion command failed: {rc}")
 
-        # The SDK call may return while the controller is still executing.
-        # Keep polling on this primary RPC connection until the robot and
-        # both motion queues remain idle for a short settling interval.
-        print("Monitoring measured TCP and motion queues until execution settles...")
-        completion_timeout_s = 60.0
-        settle_interval_s = 0.5
-        deadline = time.monotonic() + completion_timeout_s
+        deadline = time.monotonic() + COMPLETION_TIMEOUT_S
         settled_since = None
-        motion_observed = False
-
+        movement_seen = False
         while time.monotonic() < deadline:
-            sample_time = time.monotonic()
-            current = read_state(robot)
-            samples.append((sample_time, current["tcp_pose"]))
-
-            if current["collision"] or not current["within_limits"]:
-                raise RuntimeError("Motion monitor detected a safety condition.")
-
-            empty = queues_empty(motion)
-            if not current["steady"] or not empty:
-                motion_observed = True
+            sample = read_sample(robot)
+            samples.append(sample)
+            if sample["collision"] or not sample["within_limits"]:
+                raise RuntimeError("Safety condition detected during motion")
+            if distance3(sample["tcp"], start) > 0.0002:
+                movement_seen = True
+            idle = sample["steady"] and queues_empty(motion)
+            if idle and movement_seen:
+                if settled_since is None:
+                    settled_since = sample["time"]
+                elif sample["time"] - settled_since >= SETTLE_TIME_S:
+                    completed = True
+                    break
+            else:
                 settled_since = None
-            elif settled_since is None:
-                settled_since = sample_time
-            elif sample_time - settled_since >= settle_interval_s:
-                command_completed = True
-                break
+            time.sleep(SAMPLE_PERIOD_S)
 
-            time.sleep(POLL_INTERVAL_S)
+        if not completed:
+            raise RuntimeError("Timed out before motion settled with empty queues")
 
-        if not command_completed:
-            raise RuntimeError(
-                "Timed out waiting for the robot to become steady with empty queues."
-            )
-
-        print("Motion observed during polling:", motion_observed)
-        after = read_state(robot)
-        print("\nMeasured state after path execution:")
-        print("  TCP pose [m, rad]:", after["tcp_pose"])
-        print("  steady:", after["steady"])
-        print("  collision:", after["collision"])
-        print("  within_limits:", after["within_limits"])
-        print("  queue empty:", queues_empty(motion))
-
-        print(f"TCP monitor samples: {len(samples)}")
-
-        if samples:
-            sampled_poses = [pose for _, pose in samples]
-            min_waypoint_errors = []
-            for index, waypoint in enumerate(waypoints):
-                closest = min(
-                    math.sqrt(sum((pose[axis] - waypoint[axis]) ** 2 for axis in range(3)))
-                    for pose in sampled_poses
-                )
-                min_waypoint_errors.append(closest)
-                print(
-                    f"  Waypoint {index + 1} closest sampled TCP distance: "
-                    f"{closest * 1000:.2f} mm"
-                )
-
-            max_x = max(pose[0] for pose in sampled_poses)
-            min_x = min(pose[0] for pose in sampled_poses)
-            max_y = max(pose[1] for pose in sampled_poses)
-            min_y = min(pose[1] for pose in sampled_poses)
-            print(
-                "  Sampled TCP X/Y span [mm]: "
-                f"X={(max_x - min_x) * 1000:.2f}, "
-                f"Y={(max_y - min_y) * 1000:.2f}"
-            )
-
-        actual = after["tcp_pose"]
-        endpoint_error = math.sqrt(
-            sum((target[axis] - actual[axis]) ** 2 for axis in range(3))
+        final = samples[-1]
+        endpoint_mm = distance3(final["tcp"], target) * 1000.0
+        orientation_error = orientation_delta(final["tcp"], target)
+        orientation_norm = math.sqrt(sum(x*x for x in orientation_error))
+        path_errors = [path_error_mm(s["tcp"], start, via, target) for s in samples]
+        max_path_error = max(path_errors)
+        max_joint_speed = max(
+            (abs(v) for s in samples for v in s["joint_speeds"]), default=0.0
         )
-        print(f"Endpoint position error: {endpoint_error * 1000:.3f} mm")
+        max_tcp_linear_speed = max(
+            (math.sqrt(sum(s["tcp_speed"][i]**2 for i in range(3)))
+             for s in samples), default=0.0
+        )
 
-        if after["collision"] or not after["within_limits"]:
-            raise RuntimeError("Safety condition detected after path execution.")
-        if after["safety"] != pyaubo_sdk.SafetyModeType.Normal:
-            raise RuntimeError("Safety mode is not Normal after path execution.")
-        if not after["steady"] or not queues_empty(motion):
-            raise RuntimeError("Robot or motion queues are not steady/empty.")
-        if endpoint_error > POSITION_TOLERANCE_M:
-            raise RuntimeError(
-                "TCP endpoint differs from the requested endpoint; inspect the path."
-            )
-        if len(samples) < 3:
-            raise RuntimeError(
-                "Too few TCP monitor samples to assess the executed curve."
-            )
+        print("\n========== MEASURED RESULT ==========")
+        print("Samples collected:", len(samples))
+        print("Sampling period target:", SAMPLE_PERIOD_S, "s")
+        print("Final measured TCP [m, rad]:", [round(x, 7) for x in final["tcp"]])
+        print("Requested TCP [m, rad]:", [round(x, 7) for x in target])
+        print(f"Endpoint position error: {endpoint_mm:.3f} mm")
+        print("Endpoint orientation component error [rad]:",
+              [round(x, 7) for x in orientation_error])
+        print(f"Endpoint orientation error norm: {orientation_norm:.6f} rad")
+        print(f"Maximum sampled path deviation: {max_path_error:.3f} mm")
+        print(f"Maximum measured joint speed: {max_joint_speed:.6f} rad/s")
+        print(f"Maximum measured TCP linear speed: {max_tcp_linear_speed:.6f} m/s")
+        print("Final robot steady:", final["steady"])
+        print("Final queues empty:", queues_empty(motion))
+        print("Collision:", final["collision"])
+        print("Within safety limits:", final["within_limits"])
 
-        print("\nPASS: Curved PathBuffer execution completed safely.")
-        print("Use the waypoint-distance measurements and RViz view to assess fidelity.")
+        # Explicit pass/fail is based on measured endpoint and path, not RPC status.
+        passed = (
+            endpoint_mm <= 1.0
+            and orientation_norm <= ORIENTATION_TOLERANCE_RAD
+            and max_path_error <= 1.0
+            and final["safety"] == pyaubo_sdk.SafetyModeType.Normal
+            and not final["collision"]
+            and final["within_limits"]
+            and final["steady"]
+            and queues_empty(motion)
+            and len(samples) >= 5
+        )
+        print("\nRESULT:", "PASS" if passed else "FAIL")
+        if not passed:
+            print("The measured trajectory did not satisfy all verification limits.")
+            return 2
+        return 0
 
     except Exception as exc:
-        print(f"\nTEST FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
-        if command_sent and not command_completed:
-            print(
-                "IMPORTANT: Motion was commanded but completion is unconfirmed. "
-                "Do not rerun or issue another move until ARCS state is inspected.",
-                file=sys.stderr,
-            )
+        print(f"\nTEST ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+        if command_sent and not completed:
+            print("Motion completion is unconfirmed. Do not rerun or issue another move; inspect ARCS state first.",
+                  file=sys.stderr)
         return 1
-
     finally:
-        if buffer_allocated and motion is not None:
-            safe_to_free = not command_sent or command_completed
-            if command_sent and not command_completed and robot is not None:
-                try:
-                    current = read_state(robot)
-                    safe_to_free = (
-                        current["steady"]
-                        and not current["collision"]
-                        and current["within_limits"]
-                        and queues_empty(motion)
-                    )
-                except Exception:
-                    safe_to_free = False
-
-            if safe_to_free:
-                try:
-                    result = motion.pathBufferFree(buffer_name)
-                    print("Temporary path buffer released:", result)
-                except Exception as exc:
-                    print(f"WARNING: Could not release path buffer: {exc}", file=sys.stderr)
-            else:
-                print(
-                    "WARNING: Path buffer was NOT freed because motion completion "
-                    "is uncertain. Inspect ARCS before cleanup.",
-                    file=sys.stderr,
-                )
-
         if connected:
             try:
                 rpc.disconnect()
                 print("RPC disconnected.")
             except Exception as exc:
                 print(f"RPC disconnect warning: {exc}", file=sys.stderr)
-
-    return 0
 
 
 if __name__ == "__main__":
