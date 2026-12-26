@@ -27,7 +27,6 @@ REQUEST_TIMEOUT_MS = 60000
 CSV_PATH = Path(__file__).with_name("test.csv")
 SMOOTH_SCALE = 0.5
 DELAY_SCALE = 1.0
-MIN_TRACK_INTERVAL_S = 0.005
 SAMPLE_PERIOD_S = 0.02
 SETTLE_TIME_S = 0.5
 MOTION_TIMEOUT_S = 30.0
@@ -168,10 +167,6 @@ def main():
             points[index]["t"] - points[index - 1]["t"]
             for index in range(1, len(points))
         ]
-        effective_intervals = [
-            max(interval, MIN_TRACK_INTERVAL_S) for interval in intervals
-        ]
-
         rpc.setRequestTimeout(REQUEST_TIMEOUT_MS)
         rc = rpc.connect(ROBOT_IP, ROBOT_PORT)
         print(f"ARCS RPC connection {ROBOT_IP}:{ROBOT_PORT}: {rc}")
@@ -222,10 +217,6 @@ def main():
         print(f"Start position difference: {start_position_error * 1000:.2f} mm")
         print(f"Start orientation difference: {start_orientation_error:.4f} rad")
         print(f"Minimum CSV interval: {min(intervals):.6f} s")
-        print(f"Minimum interval sent to trackCartesian: "
-              f"{MIN_TRACK_INTERVAL_S:.6f} s")
-        print(f"Intervals below minimum (stretched): "
-              f"{sum(interval < MIN_TRACK_INTERVAL_S for interval in intervals)}")
         print(f"smooth_scale: {SMOOTH_SCALE}")
         print(f"delay_scale: {DELAY_SCALE}")
         print("All CSV rows are retained; group boundaries do not stop the stream.")
@@ -312,7 +303,7 @@ def main():
         scheduled_time = first_call_time
 
         # Send the first point, then pace every following point using CSV time.
-        first_interval = effective_intervals[0]
+        first_interval = intervals[0]
         rc = motion.trackCartesian(
             first_pose, first_interval, SMOOTH_SCALE, DELAY_SCALE
         )
@@ -321,7 +312,7 @@ def main():
 
         last_call_time = time.monotonic()
         for index in range(1, len(points)):
-            interval = effective_intervals[index - 1]
+            interval = intervals[index - 1]
             scheduled_time += interval
             wait_time = scheduled_time - time.monotonic()
             if wait_time > 0.0:
