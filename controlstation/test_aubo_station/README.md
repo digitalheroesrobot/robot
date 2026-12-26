@@ -31,7 +31,7 @@ With ARCS running on the same computer, use these GUI defaults:
 - RPC port: 30004
 - Robot name: rob1
 - Username: aubo
-- Password: 123456
+- Password: enter the password configured on the controller
 
 The password is entered in the GUI and is not stored in the repository.
 Press CONNECT AUBO SDK. The station reads state at 10 Hz. Press
