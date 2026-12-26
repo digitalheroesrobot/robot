@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Short measured Cartesian tracking test for the ARCS virtual AUBO i5.
+"""Track a Cartesian TCP path from test.csv on the ARCS virtual AUBO i5.
 
-Streams a short +X TCP segment through MotionControl.trackCartesian.
-The script never starts motion until the operator types MOVE.
+CSV columns:
+t,world_x_m,x,y,z,qx,qy,qz,qw,group_id,spray_on
+
+The CSV is expected beside this script. All rows are streamed in file order.
+Motion starts only after the operator types MOVE.
 """
 
+import csv
 import getpass
 import math
+from pathlib import Path
 import sys
 import time
 
@@ -19,19 +24,112 @@ ROBOT_NAME = "rob1"
 USERNAME = "aubo"
 REQUEST_TIMEOUT_MS = 60000
 
-PATH_LENGTH_M = 0.010
-POINT_COUNT = 51
-CALL_INTERVAL_S = 0.010
+CSV_PATH = Path(__file__).with_name("test.csv")
 SMOOTH_SCALE = 0.5
 DELAY_SCALE = 1.0
+MIN_TRACK_INTERVAL_S = 0.005
 SAMPLE_PERIOD_S = 0.02
 SETTLE_TIME_S = 0.5
-MOTION_TIMEOUT_S = 10.0
-POSITION_TOLERANCE_M = 0.002
+MOTION_TIMEOUT_S = 30.0
+START_POSITION_TOLERANCE_M = 0.015
+START_ORIENTATION_TOLERANCE_RAD = 0.20
+FINAL_POSITION_TOLERANCE_M = 0.005
+FINAL_ORIENTATION_TOLERANCE_RAD = 0.05
 
 
 def distance3(a, b):
     return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(3)))
+
+
+def quaternion_to_rotation_vector(qx, qy, qz, qw):
+    """Convert a normalized quaternion to an axis-angle rotation vector."""
+    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if norm < 1e-12:
+        raise ValueError("CSV contains a zero-length quaternion")
+
+    qx, qy, qz, qw = (
+        qx / norm, qy / norm, qz / norm, qw / norm
+    )
+
+    # q and -q represent the same rotation; choose the shorter representation.
+    if qw < 0.0:
+        qx, qy, qz, qw = -qx, -qy, -qz, -qw
+
+    vector_norm = math.sqrt(qx * qx + qy * qy + qz * qz)
+    if vector_norm < 1e-12:
+        return [0.0, 0.0, 0.0]
+
+    angle = 2.0 * math.atan2(vector_norm, max(-1.0, min(1.0, qw)))
+    scale = angle / vector_norm
+    return [qx * scale, qy * scale, qz * scale]
+
+
+def rotation_distance(a, b):
+    return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(3)))
+
+
+def load_csv_path(path):
+    required = {
+        "t", "x", "y", "z", "qx", "qy", "qz", "qw",
+        "group_id", "spray_on",
+    }
+    points = []
+
+    with path.open("r", newline="", encoding="utf-8-sig") as csv_file:
+        reader = csv.DictReader(csv_file)
+        if reader.fieldnames is None:
+            raise ValueError("CSV has no header")
+        missing = required.difference(reader.fieldnames)
+        if missing:
+            raise ValueError(f"CSV is missing columns: {sorted(missing)}")
+
+        for line_number, row in enumerate(reader, start=2):
+            try:
+                timestamp = float(row["t"])
+                position = [float(row[key]) for key in ("x", "y", "z")]
+                quaternion = [
+                    float(row[key]) for key in ("qx", "qy", "qz", "qw")
+                ]
+                group_id = int(row["group_id"])
+                spray_on = int(row["spray_on"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Invalid numeric value on CSV line {line_number}: {exc}"
+                ) from exc
+
+            if not all(math.isfinite(value) for value in
+                       [timestamp, *position, *quaternion]):
+                raise ValueError(
+                    f"Non-finite numeric value on CSV line {line_number}"
+                )
+            if timestamp < 0.0:
+                raise ValueError(
+                    f"Negative timestamp on CSV line {line_number}"
+                )
+            if spray_on not in (0, 1):
+                raise ValueError(
+                    f"spray_on must be 0 or 1 on CSV line {line_number}"
+                )
+
+            rotation = quaternion_to_rotation_vector(*quaternion)
+            points.append({
+                "t": timestamp,
+                "pose": position + rotation,
+                "group_id": group_id,
+                "spray_on": spray_on,
+            })
+
+    if len(points) < 2:
+        raise ValueError("CSV must contain at least two trajectory points")
+
+    for index in range(1, len(points)):
+        if points[index]["t"] <= points[index - 1]["t"]:
+            raise ValueError(
+                f"CSV timestamps must increase strictly "
+                f"(row {index + 1})"
+            )
+
+    return points
 
 
 def read_sample(robot):
@@ -58,6 +156,15 @@ def main():
     completed = False
 
     try:
+        points = load_csv_path(CSV_PATH)
+        intervals = [
+            points[index]["t"] - points[index - 1]["t"]
+            for index in range(1, len(points))
+        ]
+        effective_intervals = [
+            max(interval, MIN_TRACK_INTERVAL_S) for interval in intervals
+        ]
+
         rpc.setRequestTimeout(REQUEST_TIMEOUT_MS)
         rc = rpc.connect(ROBOT_IP, ROBOT_PORT)
         print(f"ARCS RPC connection {ROBOT_IP}:{ROBOT_PORT}: {rc}")
@@ -84,67 +191,103 @@ def main():
         if len(start_state["tcp"]) != 6 or len(start_state["joints"]) != 6:
             raise RuntimeError("Expected six-axis TCP and joint state")
 
-        start = start_state["tcp"][:]
-        target = start[:]
-        target[0] += PATH_LENGTH_M
+        first_pose = points[0]["pose"]
+        start_position_error = distance3(start_state["tcp"], first_pose)
+        start_orientation_error = rotation_distance(
+            start_state["tcp"][3:6], first_pose[3:6]
+        )
 
-        print("\n========== TRACK CARTESIAN TEST ==========")
-        print("API: motion.trackCartesian(pose, t, smooth_scale, delay_scale)")
-        print("Start measured TCP [m, rad]:",
-              [round(value, 7) for value in start])
-        print("Target TCP [m, rad]:",
-              [round(value, 7) for value in target])
-        print(f"Path: +X {PATH_LENGTH_M * 1000:.1f} mm, fixed orientation")
-        print(f"Streaming points: {POINT_COUNT}")
-        print(f"Requested call interval t: {CALL_INTERVAL_S:.3f} s")
+        print("\n========== TRACK CARTESIAN CSV ==========")
+        print("CSV:", CSV_PATH)
+        print("Rows:", len(points))
+        print("Timestamp range: "
+              f"{points[0]['t']:.6f} to {points[-1]['t']:.6f} s")
+        print("Group IDs:", sorted({point["group_id"] for point in points}))
+        print("Spray_on values:", sorted({point["spray_on"] for point in points}))
+        print("First CSV TCP [m, rad]:",
+              [round(value, 7) for value in first_pose])
+        print("Last CSV TCP [m, rad]:",
+              [round(value, 7) for value in points[-1]["pose"]])
+        print("Measured TCP [m, rad]:",
+              [round(value, 7) for value in start_state["tcp"]])
+        print(f"Start position difference: {start_position_error * 1000:.2f} mm")
+        print(f"Start orientation difference: {start_orientation_error:.4f} rad")
+        print(f"Minimum CSV interval: {min(intervals):.6f} s")
+        print(f"Minimum interval sent to trackCartesian: "
+              f"{MIN_TRACK_INTERVAL_S:.6f} s")
+        print(f"Intervals below minimum (stretched): "
+              f"{sum(interval < MIN_TRACK_INTERVAL_S for interval in intervals)}")
         print(f"smooth_scale: {SMOOTH_SCALE}")
         print(f"delay_scale: {DELAY_SCALE}")
-        print("No servo mode change is requested by this test.")
+        print("All CSV rows are retained; group boundaries do not stop the stream.")
+        print("world_x_m is not used as the TCP pose; spray_on is metadata only.")
 
-        if input("\nARCS virtual robot will move. Type MOVE to continue: ").strip() != "MOVE":
+        if start_position_error > START_POSITION_TOLERANCE_M:
+            raise RuntimeError(
+                "Current TCP is too far from the first CSV point. "
+                "Move the robot to the CSV start pose before this test."
+            )
+        if start_orientation_error > START_ORIENTATION_TOLERANCE_RAD:
+            raise RuntimeError(
+                "Current TCP orientation differs too much from the first "
+                "CSV point. Align the robot before this test."
+            )
+
+        if input("\nARCS virtual robot will follow test.csv. "
+                 "Type MOVE to continue: ").strip() != "MOVE":
             print("Cancelled; no tracking command was sent.")
             return 0
 
-        samples = [start_state]
         command_started = True
+        samples = [start_state]
         first_call_time = time.monotonic()
-        last_call_time = first_call_time
+        scheduled_time = first_call_time
 
-        for index in range(1, POINT_COUNT + 1):
-            fraction = index / POINT_COUNT
-            pose = start[:]
-            pose[0] = start[0] + PATH_LENGTH_M * fraction
+        # Send the first point, then pace every following point using CSV time.
+        first_interval = effective_intervals[0]
+        rc = motion.trackCartesian(
+            first_pose, first_interval, SMOOTH_SCALE, DELAY_SCALE
+        )
+        if rc != 0:
+            raise RuntimeError(f"trackCartesian rejected first point: {rc}")
 
-            scheduled_time = first_call_time + index * CALL_INTERVAL_S
+        last_call_time = time.monotonic()
+        for index in range(1, len(points)):
+            interval = effective_intervals[index - 1]
+            scheduled_time += interval
             wait_time = scheduled_time - time.monotonic()
-            if wait_time > 0:
+            if wait_time > 0.0:
                 time.sleep(wait_time)
 
             call_time = time.monotonic()
             actual_interval = call_time - last_call_time
+            point = points[index]
             rc = motion.trackCartesian(
-                pose, CALL_INTERVAL_S, SMOOTH_SCALE, DELAY_SCALE
+                point["pose"], interval, SMOOTH_SCALE, DELAY_SCALE
             )
             if rc != 0:
                 raise RuntimeError(
-                    f"trackCartesian rejected point {index}/{POINT_COUNT}: {rc}"
+                    f"trackCartesian rejected CSV point {index + 1}/"
+                    f"{len(points)}: {rc}"
                 )
             last_call_time = call_time
 
-            if index == 1 or index == POINT_COUNT or index % 10 == 0:
+            if index == len(points) - 1 or (index + 1) % 50 == 0:
                 sample = read_sample(robot)
                 samples.append(sample)
                 if sample["collision"] or not sample["within_limits"]:
                     raise RuntimeError(
-                        "Safety condition detected while streaming Cartesian points"
+                        "Safety condition detected while streaming CSV points"
                     )
                 print(
-                    f"Point {index:3d}/{POINT_COUNT}: "
+                    f"Point {index + 1}/{len(points)} "
+                    f"(group={point['group_id']}, spray_on={point['spray_on']}): "
                     f"call interval={actual_interval:.4f}s, "
                     f"TCP={ [round(value, 5) for value in sample['tcp'][:3]] }"
                 )
 
-        print("All trackCartesian points were accepted; waiting for settling...")
+        final_target = points[-1]["pose"]
+        print("All CSV points were accepted; waiting for final settling...")
         deadline = time.monotonic() + MOTION_TIMEOUT_S
         settled_since = None
 
@@ -154,8 +297,13 @@ def main():
             if sample["collision"] or not sample["within_limits"]:
                 raise RuntimeError("Safety condition detected after streaming")
 
+            position_error = distance3(sample["tcp"], final_target)
+            orientation_error = rotation_distance(
+                sample["tcp"][3:6], final_target[3:6]
+            )
             close_to_target = (
-                distance3(sample["tcp"], target) <= POSITION_TOLERANCE_M
+                position_error <= FINAL_POSITION_TOLERANCE_M
+                and orientation_error <= FINAL_ORIENTATION_TOLERANCE_RAD
             )
             if sample["steady"] and close_to_target:
                 if settled_since is None:
@@ -168,13 +316,16 @@ def main():
             time.sleep(SAMPLE_PERIOD_S)
 
         final = samples[-1]
-        print("\n========== TRACK CARTESIAN MEASUREMENTS ==========")
+        final_position_error = distance3(final["tcp"], final_target)
+        final_orientation_error = rotation_distance(
+            final["tcp"][3:6], final_target[3:6]
+        )
+
+        print("\n========== TRACK CARTESIAN CSV RESULT ==========")
         print("Final measured TCP [m, rad]:",
               [round(value, 7) for value in final["tcp"]])
-        print(
-            "Final position error: "
-            f"{distance3(final['tcp'], target) * 1000:.3f} mm"
-        )
+        print(f"Final position error: {final_position_error * 1000:.3f} mm")
+        print(f"Final orientation error: {final_orientation_error:.6f} rad")
         print("Robot steady:", final["steady"])
         print("Collision detected:", final["collision"])
         print("Within safety limits:", final["within_limits"])
@@ -183,18 +334,19 @@ def main():
 
         passed = (
             completed
-            and distance3(final["tcp"], target) <= POSITION_TOLERANCE_M
+            and final_position_error <= FINAL_POSITION_TOLERANCE_M
+            and final_orientation_error <= FINAL_ORIENTATION_TOLERANCE_RAD
             and final["safety"] == pyaubo_sdk.SafetyModeType.Normal
             and not final["collision"]
             and final["within_limits"]
             and final["steady"]
         )
-        print("\nTRACK CARTESIAN RESULT:", "PASS" if passed else "FAIL")
+        print("\nTRACK CARTESIAN CSV RESULT:", "PASS" if passed else "FAIL")
         return 0 if passed else 2
 
     except Exception as exc:
         print(
-            f"\nTRACK CARTESIAN ERROR: {type(exc).__name__}: {exc}",
+            f"\nTRACK CARTESIAN CSV ERROR: {type(exc).__name__}: {exc}",
             file=sys.stderr,
         )
         if command_started and not completed:
