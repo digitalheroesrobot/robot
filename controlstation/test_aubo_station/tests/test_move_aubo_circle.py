@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Measured TCP circular-arc move test for the ARCS virtual AUBO i5.
+"""Measured single-command full-circle move test for the ARCS virtual AUBO i5.
 
-The script issues moveCircle, samples measured TCP/joint states during
-execution, and reports endpoint and circular-arc path errors. An API return
-code alone is never treated as proof that the motion completed.
+The script issues one moveSpiral command configured as a planar circle,
+samples measured TCP/joint states during execution, and reports endpoint and
+circular-path errors. An API return code alone is never treated as proof that
+the motion completed.
 """
 import getpass
 import math
@@ -23,7 +24,7 @@ TCP_SPEED_M_S = 0.02
 BLEND_RADIUS_M = 0.0
 SAMPLE_PERIOD_S = 0.05
 SETTLE_TIME_S = 0.5
-COMPLETION_TIMEOUT_S = 30.0
+COMPLETION_TIMEOUT_S = 60.0
 POSITION_TOLERANCE_M = 0.001
 ORIENTATION_TOLERANCE_RAD = 0.01
 
@@ -133,14 +134,44 @@ def main():
         circle_geometry(start, via_upper, target)
         circle_geometry(target, via_lower, start)
 
+        # SpiralParameters describes a circle when radial and vertical growth are zero.
+        # The frame is aligned with the robot base so plane 0 is the base XY plane.
+        if not hasattr(motion, "moveSpiral"):
+            raise RuntimeError(
+                "This installed pyaubo_sdk does not expose MotionControl.moveSpiral; "
+                "no motion command was sent."
+            )
+        if not hasattr(pyaubo_sdk, "SpiralParameters"):
+            raise RuntimeError(
+                "This installed pyaubo_sdk does not expose SpiralParameters; "
+                "no motion command was sent."
+            )
+        try:
+            spiral_params = pyaubo_sdk.SpiralParameters()
+            spiral_params.frame = [
+                center_x, start[1], start[2], 0.0, 0.0, 0.0
+            ]
+            spiral_params.plane = 0
+            spiral_params.angle = -2.0 * math.pi
+            spiral_params.spiral = 0.0
+            spiral_params.helix = 0.0
+        except Exception as exc:
+            raise RuntimeError(
+                "The installed SDK exposes moveSpiral but its SpiralParameters "
+                f"binding is incompatible: {type(exc).__name__}: {exc}. "
+                "No motion command was sent."
+            ) from exc
+
         print("\n========== TCP FULL-CIRCLE MOVE ==========")
-        print("Motion API: two moveCircle semicircles")
+        print("Motion API: one moveSpiral command; one clockwise revolution")
         print(f"Circle diameter: {CIRCLE_DIAMETER_MM:.1f} mm; radius: {CIRCLE_RADIUS_MM:.1f} mm")
         print("Start TCP [m, rad]:", [round(x, 7) for x in start])
         print("Upper semicircle via TCP [m, rad]:", [round(x, 7) for x in via_upper])
         print("Opposite TCP [m, rad]:", [round(x, 7) for x in target])
         print("Lower semicircle via TCP [m, rad]:", [round(x, 7) for x in via_lower])
         print("Return TCP [m, rad]:", [round(x, 7) for x in start])
+        print("Spiral frame [m, rad]:", [round(x, 7) for x in spiral_params.frame])
+        print("Spiral plane: 0 (XY); angle: -2*pi rad; radial/vertical growth: 0")
         print(f"TCP acceleration: {TCP_ACCEL_M_S2} m/s^2")
         print(f"TCP speed: {TCP_SPEED_M_S} m/s")
         print("Blend radius:", BLEND_RADIUS_M, "m; duration: controller-calculated")
@@ -151,38 +182,39 @@ def main():
 
         samples.append(start_state)
         command_sent = True
-        for segment_index, (segment_start, segment_via, segment_end) in enumerate((
-            (start, via_upper, target),
-            (target, via_lower, start),
-        ), start=1):
-            print(f"\nStarting circle semicircle {segment_index}/2")
-            rc = motion.moveCircle(segment_via, segment_end, TCP_ACCEL_M_S2,
-                                   TCP_SPEED_M_S, BLEND_RADIUS_M, 0.0)
-            print(f"Semicircle {segment_index} moveCircle return code:", rc)
-            if rc != 0:
-                raise RuntimeError(f"Semicircle {segment_index} command failed: {rc}")
+        print("\nStarting one full-circle moveSpiral command")
+        rc = motion.moveSpiral(
+            spiral_params,
+            BLEND_RADIUS_M,
+            TCP_SPEED_M_S,
+            TCP_ACCEL_M_S2,
+            0.0,
+        )
+        print("Full-circle moveSpiral return code:", rc)
+        if rc != 0:
+            raise RuntimeError(f"Full-circle moveSpiral command failed: {rc}")
 
-            deadline = time.monotonic() + COMPLETION_TIMEOUT_S
-            settled_since = None
-            movement_seen = False
-            while time.monotonic() < deadline:
-                sample = read_sample(robot)
-                samples.append(sample)
-                if sample["collision"] or not sample["within_limits"]:
-                    raise RuntimeError("Safety condition detected during motion")
-                if distance3(sample["tcp"], segment_start) > 0.0002:
-                    movement_seen = True
-                idle = sample["steady"] and queues_empty(motion)
-                if idle and movement_seen:
-                    if settled_since is None:
-                        settled_since = sample["time"]
-                    elif sample["time"] - settled_since >= SETTLE_TIME_S:
-                        break
-                else:
-                    settled_since = None
-                time.sleep(SAMPLE_PERIOD_S)
+        deadline = time.monotonic() + COMPLETION_TIMEOUT_S
+        settled_since = None
+        movement_seen = False
+        while time.monotonic() < deadline:
+            sample = read_sample(robot)
+            samples.append(sample)
+            if sample["collision"] or not sample["within_limits"]:
+                raise RuntimeError("Safety condition detected during motion")
+            if distance3(sample["tcp"], start) > 0.0002:
+                movement_seen = True
+            idle = sample["steady"] and queues_empty(motion)
+            if idle and movement_seen:
+                if settled_since is None:
+                    settled_since = sample["time"]
+                elif sample["time"] - settled_since >= SETTLE_TIME_S:
+                    break
             else:
-                raise RuntimeError(f"Timed out before semicircle {segment_index} settled")
+                settled_since = None
+            time.sleep(SAMPLE_PERIOD_S)
+        else:
+            raise RuntimeError("Timed out before the full-circle motion settled")
 
         completed = True
 
@@ -203,6 +235,7 @@ def main():
         print("\n========== FULL-CIRCLE MOVE MEASUREMENTS ==========")
         print("Samples collected:", len(samples))
         print("Sampling interval target:", SAMPLE_PERIOD_S, "s")
+        print("Motion commands issued: 1")
         print("Final measured TCP [m, rad]:", [round(x, 7) for x in final["tcp"]])
         print("Requested return TCP [m, rad]:", [round(x, 7) for x in start])
         print(f"Endpoint position error: {endpoint_mm:.3f} mm")
