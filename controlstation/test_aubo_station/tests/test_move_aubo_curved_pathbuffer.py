@@ -3,7 +3,8 @@
 
 Builds a small seven-waypoint XY arc from the measured TCP pose, evaluates it
 with PathBuffer type 6, and executes it only after the operator types MOVE.
-A second RPC connection samples measured TCP poses while movePathBuffer blocks.
+The primary RPC connection samples measured TCP poses after the path command
+returns, until the controller reports steady state and empty motion queues.
 """
 
 import getpass
@@ -172,7 +173,7 @@ def main():
             raise RuntimeError("Evaluated curved path buffer is not valid.")
 
         print("\nThe path covers approximately 24 mm in X and 8 mm in Y.")
-        print("A separate RPC connection will sample the measured TCP during motion.")
+        print("The primary RPC connection will sample TCP until motion fully settles.")
         confirmation = input(
             "\nThis will MOVE the ARCS virtual robot along a small curved path. "
             "Type MOVE to continue: "
