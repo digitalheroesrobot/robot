@@ -187,7 +187,7 @@ def main():
         completed = True
 
         final = samples[-1]
-        endpoint_mm = distance3(final["tcp"], target) * 1000.0
+        endpoint_mm = distance3(final["tcp"], start) * 1000.0
         orientation_error = orientation_delta(final["tcp"], target)
         orientation_norm = math.sqrt(sum(x*x for x in orientation_error))
         path_errors = [full_circle_error_mm(s["tcp"], start, via_upper, target) for s in samples]
@@ -204,7 +204,7 @@ def main():
         print("Samples collected:", len(samples))
         print("Sampling interval target:", SAMPLE_PERIOD_S, "s")
         print("Final measured TCP [m, rad]:", [round(x, 7) for x in final["tcp"]])
-        print("Requested TCP [m, rad]:", [round(x, 7) for x in target])
+        print("Requested return TCP [m, rad]:", [round(x, 7) for x in start])
         print(f"Endpoint position error: {endpoint_mm:.3f} mm")
         print("Endpoint orientation component error [rad]:",
               [round(x, 7) for x in orientation_error])
