@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Test a complete circle using two queued moveCircle2 half-arcs.
+"""Test a complete circle using two consecutive moveCircle half-arcs.
 
-Uses the documented CircleParameters JSON-RPC interface because pyaubo-sdk
-0.24.1 does not expose CircleParameters as a Python constructible type.
 The original test_move_aubo_circle.py is intentionally left unchanged.
 """
 import getpass
-import json
 import math
 import sys
 import time
@@ -59,29 +56,6 @@ def read_sample(robot, motion):
     }
 
 
-def make_circle_parameters(values):
-    """Build the SDK CircleParameters object when this binding exposes it."""
-    candidates = [getattr(pyaubo_sdk, "CircleParameters", None)]
-    arcs = getattr(pyaubo_sdk, "arcs", None)
-    common_interface = getattr(arcs, "common_interface", None)
-    if common_interface is not None:
-        candidates.append(getattr(common_interface, "CircleParameters", None))
-
-    for parameter_type in candidates:
-        if parameter_type is None:
-            continue
-        try:
-            params = parameter_type()
-            for name, value in values.items():
-                setattr(params, name, value)
-            return params
-        except Exception:
-            continue
-
-    # Some SDK builds may register a dict caster for this struct. If not,
-    # pybind11 raises TypeError before any robot motion is submitted.
-    return values
-
 
 def main():
     rpc = pyaubo_sdk.RpcClient()
@@ -129,8 +103,8 @@ def main():
         via_second[1] = center_y - CIRCLE_RADIUS_M
         end = start[:]
 
-        print("\n========== MOVE CIRCLE2 TWO-ARC TEST ==========")
-        print("API: two consecutive rob1.MotionControl.moveCircle2 calls")
+        print("\n========== MOVE CIRCLE TWO-ARC TEST ==========")
+        print("API: two consecutive rob1.MotionControl.moveCircle calls")
         print(f"Circle radius: {CIRCLE_RADIUS_M * 1000.0:.1f} mm")
         print("Start TCP [m, rad]:", [round(x, 7) for x in start])
         print("First via [m, rad]:", [round(x, 7) for x in via_first])
@@ -139,55 +113,43 @@ def main():
         print("Final TCP [m, rad]:", [round(x, 7) for x in end])
         print(f"Acceleration: {TCP_ACCEL_M_S2} m/s^2; speed: {TCP_SPEED_M_S} m/s")
         print(f"Blend radius at the half-circle junction: {BLEND_RADIUS_M * 1000.0:.1f} mm")
-        print("Two 180-degree arcs are queued consecutively; loop_times is not used.")
+        print("Two 180-degree arcs are submitted consecutively using moveCircle.")
 
         if input("\nARCS virtual robot will move. Type MOVE to continue: ").strip() != "MOVE":
             print("Cancelled; no motion command sent.")
             return 0
 
-        def circle2_params(via_pose, end_pose):
-            return make_circle_parameters({
-                "pose_via": via_pose,
-                "pose_to": end_pose,
-                "a": TCP_ACCEL_M_S2,
-                "v": TCP_SPEED_M_S,
-                "blend_radius": BLEND_RADIUS_M,
-                "duration": DURATION_S,
-                "helix": 0.0,
-                "spiral": 0.0,
-                "direction": 0.0,
-                "loop_times": 0,
-            })
-
-        try:
-            first_result = motion.moveCircle2(circle2_params(via_first, opposite))
-        except TypeError as exc:
-            raise RuntimeError(
-                "This pyaubo_sdk build does not expose a Python-compatible "
-                "CircleParameters object/dict for MotionControl.moveCircle2. "
-                "No WebSocket fallback was used; no command was confirmed."
-            ) from exc
+        first_result = motion.moveCircle(
+            via_first,
+            opposite,
+            TCP_ACCEL_M_S2,
+            TCP_SPEED_M_S,
+            BLEND_RADIUS_M,
+            DURATION_S,
+        )
         command_sent = True
-        print("First direct SDK moveCircle2 result:", first_result)
+        print("First direct SDK moveCircle result:", first_result)
         print("Queues after first call: instruction={}, trajectory={}".format(
             motion.getQueueSize(), motion.getTrajectoryQueueSize()
         ))
         if first_result != 0:
-            raise RuntimeError(f"First moveCircle2 returned error code: {first_result}")
+            raise RuntimeError(f"First moveCircle returned error code: {first_result}")
 
-        # Submit the second arc immediately through the same SDK object.
-        try:
-            second_result = motion.moveCircle2(circle2_params(via_second, end))
-        except TypeError as exc:
-            raise RuntimeError(
-                "Direct SDK moveCircle2 rejected CircleParameters for the second arc."
-            ) from exc
-        print("Second direct SDK moveCircle2 result:", second_result)
+        # Submit the second semicircle through the same SDK motion interface.
+        second_result = motion.moveCircle(
+            via_second,
+            end,
+            TCP_ACCEL_M_S2,
+            TCP_SPEED_M_S,
+            BLEND_RADIUS_M,
+            DURATION_S,
+        )
+        print("Second direct SDK moveCircle result:", second_result)
         print("Queues after second call: instruction={}, trajectory={}".format(
             motion.getQueueSize(), motion.getTrajectoryQueueSize()
         ))
         if second_result != 0:
-            raise RuntimeError(f"Second moveCircle2 returned error code: {second_result}")
+            raise RuntimeError(f"Second moveCircle returned error code: {second_result}")
 
         samples = [start_state]
         deadline = time.monotonic() + COMPLETION_TIMEOUT_S
@@ -279,7 +241,7 @@ def main():
         )
         print("\nFULL-CIRCLE TWO-ARC RESULT:", "PASS" if passed else "FAIL")
         if not full_revolution:
-            print("The two queued moveCircle2 arcs did not produce a full revolution.")
+            print("The two queued moveCircle arcs did not produce a full revolution.")
         if not continuous_at_junction:
             print("TCP speed dropped too low near the half-circle junction, or no junction samples were captured.")
         if not passed:
@@ -288,7 +250,7 @@ def main():
         return 0
 
     except Exception as exc:
-        print(f"\nCIRCLE2 ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"\nCIRCLE ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
         if command_sent and not completed:
             print("Motion completion is unconfirmed. Do not rerun; inspect ARCS state first.", file=sys.stderr)
         return 1
