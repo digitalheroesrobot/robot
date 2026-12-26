@@ -1,12 +1,13 @@
-"""Minimal GUI for isolated AUBO SDK and CSV trajectory experiments."""
+"""Minimal GUI for isolated AUBO SDK state monitoring and CSV preview."""
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
-from .services.aubo_sdk_adapter import probe_sdk
+from .services.aubo_sdk_adapter import AuboSdkWorker, JOINT_NAMES, probe_sdk
 from .services.csv_trajectory import load_trajectory
 from .services.rviz_manager import RvizManager
 
@@ -15,9 +16,16 @@ class AuboTestWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Test AUBO Station")
-        self.resize(1180, 760)
+        self.resize(1180, 900)
         self.trajectory = None
         self.rviz = RvizManager()
+        self.sdk_worker = None
+        self._latest_state = None
+        self._rclpy = None
+        self._ros_node = None
+        self._joint_state_publisher = None
+        self._joint_state_message_type = None
+        self._owns_ros_context = False
 
         root = QWidget(self)
         layout = QVBoxLayout(root)
@@ -32,15 +40,68 @@ class AuboTestWindow(QMainWindow):
         layout.addWidget(self.sdk_status)
         self._refresh_sdk_status()
 
+        connection_group = QGridLayout()
+        self.host_input = QLineEdit("127.0.0.1")
+        self.port_input = QLineEdit("30004")
+        self.robot_input = QLineEdit("rob1")
+        self.username_input = QLineEdit("aubo")
+        self.password_input = QLineEdit("123456")
+        self.password_input.setEchoMode(QLineEdit.EchoMode.Password)
+
+        connection_group.addWidget(QLabel("Controller IP"), 0, 0)
+        connection_group.addWidget(self.host_input, 0, 1)
+        connection_group.addWidget(QLabel("RPC Port"), 0, 2)
+        connection_group.addWidget(self.port_input, 0, 3)
+        connection_group.addWidget(QLabel("Robot name"), 1, 0)
+        connection_group.addWidget(self.robot_input, 1, 1)
+        connection_group.addWidget(QLabel("Username"), 1, 2)
+        connection_group.addWidget(self.username_input, 1, 3)
+        connection_group.addWidget(QLabel("Password"), 2, 0)
+        connection_group.addWidget(self.password_input, 2, 1)
+
+        self.sdk_connect_button = QPushButton("CONNECT AUBO SDK")
+        self.sdk_connect_button.clicked.connect(self._toggle_sdk_connection)
+        connection_group.addWidget(self.sdk_connect_button, 2, 3)
+        layout.addLayout(connection_group)
+
+        self.connection_status = QLabel("SDK disconnected.")
+        self.connection_status.setWordWrap(True)
+        layout.addWidget(self.connection_status)
+
+        self.joint_table = QTableWidget(6, 3)
+        self.joint_table.setHorizontalHeaderLabels([
+            "Joint", "Position (rad)", "Velocity (rad/s)"
+        ])
+        self.joint_table.verticalHeader().setVisible(False)
+        self.joint_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.joint_table.setMaximumHeight(220)
+        for row, joint_name in enumerate(JOINT_NAMES):
+            self.joint_table.setItem(row, 0, QTableWidgetItem(joint_name))
+            self.joint_table.setItem(row, 1, QTableWidgetItem("—"))
+            self.joint_table.setItem(row, 2, QTableWidgetItem("—"))
+        self.joint_table.resizeColumnsToContents()
+        layout.addWidget(self.joint_table)
+
+        self.robot_state_status = QLabel(
+            "Robot mode: — | Safety: — | Power: — | Steady: — | Collision: —"
+        )
+        self.robot_state_status.setWordWrap(True)
+        layout.addWidget(self.robot_state_status)
+
+        self.tcp_status = QLabel("TCP pose: —")
+        self.tcp_status.setWordWrap(True)
+        layout.addWidget(self.tcp_status)
+
         controls = QHBoxLayout()
         self.load_button = QPushButton("LOAD TCP TRAJECTORY CSV")
         self.load_button.clicked.connect(self._load_csv)
         controls.addWidget(self.load_button)
 
-        self.rviz_button = QPushButton("START AUBO-i5 RVIZ2")
+        self.rviz_button = QPushButton("START SDK-DRIVEN AUBO RVIZ2")
         self.rviz_button.setEnabled(self.rviz.is_description_available())
         self.rviz_button.setToolTip(
-            "Uses the official aubo_description viewer in a separate RViz2 window."
+            "Starts robot_state_publisher and RViz without a fake joint-state "
+            "publisher. The AUBO SDK bridge supplies /joint_states."
         )
         self.rviz_button.clicked.connect(self._toggle_rviz)
         controls.addWidget(self.rviz_button)
@@ -65,8 +126,9 @@ class AuboTestWindow(QMainWindow):
         layout.addWidget(self.table, 1)
 
         warning = QLabel(
-            "SAFE TEST MODE: CSV preview and RViz visualization only. "
-            "No controller connection or robot motion command is enabled."
+            "READ-ONLY TEST MODE: AUBO SDK state monitoring and RViz display "
+            "are enabled. No power, brake, or motion command is implemented. "
+            "CSV loading remains preview-only."
         )
         warning.setWordWrap(True)
         warning.setStyleSheet(
@@ -79,12 +141,134 @@ class AuboTestWindow(QMainWindow):
         self._rviz_timer.timeout.connect(self._refresh_rviz_button)
         self._rviz_timer.start()
 
+        self._publish_timer = QTimer(self)
+        self._publish_timer.setInterval(50)
+        self._publish_timer.timeout.connect(self._publish_joint_state)
+
     def _refresh_sdk_status(self):
         probe = probe_sdk()
         state = "DETECTED" if probe.available else "NOT INSTALLED"
-        self.sdk_status.setText(
-            f"AUBO Python SDK: {state}\n{probe.message}"
+        self.sdk_status.setText(f"AUBO Python SDK: {state}\n{probe.message}")
+
+    def _ensure_ros_publisher(self):
+        if self._joint_state_publisher is not None:
+            return
+        try:
+            import rclpy
+            from sensor_msgs.msg import JointState
+        except ImportError as exc:
+            raise RuntimeError(
+                "ROS 2 Python modules are unavailable. Launch the station "
+                "with the supplied run_test_aubo_station.sh script."
+            ) from exc
+
+        self._rclpy = rclpy
+        self._joint_state_message_type = JointState
+        if not rclpy.ok():
+            rclpy.init(args=None)
+            self._owns_ros_context = True
+        self._ros_node = rclpy.create_node("test_aubo_station_sdk_bridge")
+        self._joint_state_publisher = self._ros_node.create_publisher(
+            JointState, "/joint_states", 10
         )
+
+    def _toggle_sdk_connection(self):
+        if self.sdk_worker is not None and self.sdk_worker.isRunning():
+            self.sdk_connect_button.setEnabled(False)
+            self.connection_status.setText("Disconnecting from controller...")
+            self.sdk_worker.stop()
+            return
+
+        try:
+            port = int(self.port_input.text().strip())
+            if not 1 <= port <= 65535:
+                raise ValueError("RPC port must be between 1 and 65535.")
+            if not self.host_input.text().strip():
+                raise ValueError("Controller IP/host is required.")
+            if not self.username_input.text():
+                raise ValueError("Username is required.")
+            self._ensure_ros_publisher()
+        except Exception as exc:
+            QMessageBox.warning(self, "AUBO SDK", str(exc))
+            return
+
+        self.sdk_connect_button.setEnabled(False)
+        self.connection_status.setText("Connecting to AUBO controller...")
+        self.sdk_worker = AuboSdkWorker(
+            host=self.host_input.text().strip(),
+            port=port,
+            username=self.username_input.text(),
+            password=self.password_input.text(),
+            robot_name=self.robot_input.text(),
+            poll_interval_ms=100,
+            parent=self,
+        )
+        self.sdk_worker.connection_changed.connect(
+            self._on_sdk_connection_changed
+        )
+        self.sdk_worker.state_updated.connect(self._on_sdk_state)
+        self.sdk_worker.error_occurred.connect(self._on_sdk_error)
+        self.sdk_worker.finished.connect(self._on_sdk_worker_finished)
+        self.sdk_worker.start()
+
+    def _on_sdk_connection_changed(self, connected, message):
+        self.connection_status.setText(message)
+        if connected:
+            self.sdk_connect_button.setText("DISCONNECT AUBO SDK")
+            self.sdk_connect_button.setEnabled(True)
+            self._publish_timer.start()
+        else:
+            self._publish_timer.stop()
+            self._latest_state = None
+            self.sdk_connect_button.setEnabled(False)
+
+    def _on_sdk_worker_finished(self):
+        self.sdk_worker = None
+        self.sdk_connect_button.setText("CONNECT AUBO SDK")
+        self.sdk_connect_button.setEnabled(True)
+
+    def _on_sdk_error(self, message):
+        self.connection_status.setText(f"SDK error: {message}")
+
+    def _on_sdk_state(self, state):
+        self._latest_state = state
+        positions = state["joint_positions"]
+        speeds = state["joint_speeds"]
+        for index, position in enumerate(positions):
+            self.joint_table.item(index, 1).setText(f"{position:.6f}")
+            speed = speeds[index] if index < len(speeds) else 0.0
+            self.joint_table.item(index, 2).setText(f"{speed:.6f}")
+
+        self.robot_state_status.setText(
+            f"Robot: {state['robot_name']} | "
+            f"Mode: {state['robot_mode']} | "
+            f"Safety: {state['safety_mode']} | "
+            f"Power: {state['power_on']} | "
+            f"Steady: {state['steady']} | "
+            f"Collision: {state['collision']} | "
+            f"Within safety limits: {state['within_safety_limits']}"
+        )
+        tcp = state["tcp_pose"]
+        self.tcp_status.setText(
+            "TCP pose [x, y, z, rx, ry, rz]: "
+            + ", ".join(f"{value:.5f}" for value in tcp)
+        )
+
+    def _publish_joint_state(self):
+        if (
+            self._latest_state is None
+            or self._joint_state_publisher is None
+            or self._rclpy is None
+            or not self._rclpy.ok()
+        ):
+            return
+
+        message = self._joint_state_message_type()
+        message.header.stamp = self._ros_node.get_clock().now().to_msg()
+        message.name = list(JOINT_NAMES)
+        message.position = list(self._latest_state["joint_positions"])
+        message.velocity = list(self._latest_state["joint_speeds"])
+        self._joint_state_publisher.publish(message)
 
     def _toggle_rviz(self):
         if self.rviz.is_running:
@@ -103,7 +287,7 @@ class AuboTestWindow(QMainWindow):
         else:
             available = self.rviz.is_description_available()
             self.rviz_button.setText(
-                "START AUBO-i5 RVIZ2" if available
+                "START SDK-DRIVEN AUBO RVIZ2" if available
                 else "AUBO URDF PACKAGE NOT FOUND"
             )
             self.rviz_button.setEnabled(available)
@@ -147,5 +331,20 @@ class AuboTestWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._rviz_timer.stop()
+        self._publish_timer.stop()
+        worker = self.sdk_worker
+        if worker is not None and worker.isRunning():
+            worker.stop()
+            worker.wait(4000)
         self.rviz.stop()
+
+        if self._ros_node is not None:
+            self._ros_node.destroy_node()
+            self._ros_node = None
+        if (
+            self._owns_ros_context
+            and self._rclpy is not None
+            and self._rclpy.ok()
+        ):
+            self._rclpy.shutdown()
         super().closeEvent(event)
