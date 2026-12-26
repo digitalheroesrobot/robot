@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Measured TCP circular-arc move test for the ARCS virtual AUBO i5.
 
-The script issues one moveCircle motion, samples measured TCP/joint
-states during execution, and reports endpoint and path errors. It never
-treats an RPC return code as proof that motion completed.
+The script issues moveCircle, samples measured TCP/joint states during
+execution, and reports endpoint and circular-arc path errors. An API return
+code alone is never treated as proof that the motion completed.
 """
 import getpass
 import math
@@ -27,7 +27,6 @@ COMPLETION_TIMEOUT_S = 30.0
 POSITION_TOLERANCE_M = 0.001
 ORIENTATION_TOLERANCE_RAD = 0.01
 
-# Select the native controller primitive used by this test.
 CURVE_VIA_OFFSET_MM = (50.0, 30.0)
 CURVE_END_OFFSET_MM = (100.0, 0.0)
 
@@ -61,16 +60,6 @@ def queues_empty(motion):
     return motion.getQueueSize() == 0 and motion.getTrajectoryQueueSize() == 0
 
 
-def line_error_mm(pose, start, end):
-    d = [end[i] - start[i] for i in range(3)]
-    length2 = sum(x * x for x in d)
-    if length2 <= 1e-16:
-        return distance3(pose, start) * 1000.0
-    u = sum((pose[i] - start[i]) * d[i] for i in range(3)) / length2
-    projection = [start[i] + u * d[i] for i in range(3)]
-    return distance3(pose, projection) * 1000.0
-
-
 def circle_geometry(start, via, end):
     # Fit the unique circle in the XY plane through the three commanded points.
     x1, y1 = start[0], start[1]
@@ -90,9 +79,40 @@ def circle_geometry(start, via, end):
 
 def path_error_mm(pose, start, via, end):
     cx, cy, radius = circle_geometry(start, via, end)
-    radial = abs(math.hypot(pose[0]-cx, pose[1]-cy) - radius)
-    plane = abs(pose[2] - start[2])
-    return math.hypot(radial, plane) * 1000.0
+    point_angle = math.atan2(pose[1] - cy, pose[0] - cx)
+    start_angle = math.atan2(start[1] - cy, start[0] - cx)
+    via_angle = math.atan2(via[1] - cy, via[0] - cx)
+    end_angle = math.atan2(end[1] - cy, end[0] - cx)
+
+    def ccw_delta(angle_a, angle_b):
+        return (angle_b - angle_a) % (2.0 * math.pi)
+
+    via_ccw = ccw_delta(start_angle, via_angle)
+    end_ccw = ccw_delta(start_angle, end_angle)
+    if via_ccw <= end_ccw:
+        progress = ccw_delta(start_angle, point_angle)
+        if progress <= end_ccw:
+            angular_error = 0.0
+        else:
+            angular_error = min(
+                ccw_delta(point_angle, start_angle),
+                ccw_delta(end_angle, point_angle),
+            )
+    else:
+        progress = ccw_delta(point_angle, start_angle)
+        clockwise_end = ccw_delta(end_angle, start_angle)
+        if progress <= clockwise_end:
+            angular_error = 0.0
+        else:
+            angular_error = min(
+                ccw_delta(start_angle, point_angle),
+                ccw_delta(point_angle, end_angle),
+            )
+
+    radial_error = abs(math.hypot(pose[0] - cx, pose[1] - cy) - radius)
+    plane_error = abs(pose[2] - start[2])
+    arc_error = 2.0 * radius * math.sin(min(math.pi, angular_error) / 2.0)
+    return math.sqrt(radial_error**2 + plane_error**2 + arc_error**2) * 1000.0
 
 
 def main():
@@ -132,7 +152,6 @@ def main():
 
         start = start_state["tcp"][:]
         target = start[:]
-        via = None
         via = start[:]
         via[0] += CURVE_VIA_OFFSET_MM[0] / 1000.0
         via[1] += CURVE_VIA_OFFSET_MM[1] / 1000.0
@@ -208,7 +227,7 @@ def main():
         print("Endpoint orientation component error [rad]:",
               [round(x, 7) for x in orientation_error])
         print(f"Endpoint orientation error norm: {orientation_norm:.6f} rad")
-        print(f"Maximum sampled deviation from commanded circle: {max_path_error:.3f} mm")
+        print(f"Maximum sampled deviation from commanded circular arc: {max_path_error:.3f} mm")
         print(f"Maximum measured joint speed: {max_joint_speed:.6f} rad/s")
         print(f"Maximum measured TCP linear speed: {max_tcp_linear_speed:.6f} m/s")
         print("Final robot steady:", final["steady"])
@@ -228,9 +247,9 @@ def main():
             and queues_empty(motion)
             and len(samples) >= 5
         )
-        print("\nCIRCULAR-ARC MOVE CIRCULAR-ARC MOVE RESULT:", "PASS" if passed else "FAIL")
+        print("\nCIRCULAR-ARC MOVE RESULT:", "PASS" if passed else "FAIL")
         if not passed:
-            print("The measured circular-arc move did not satisfy all verification limits.")
+            print("The measured circular-arc move did not satisfy all acceptance limits.")
             return 2
         return 0
 
