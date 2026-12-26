@@ -12,11 +12,9 @@ import sys
 import time
 
 import pyaubo_sdk
-import websocket
 
 ROBOT_IP = "127.0.0.1"
 ROBOT_PORT = 30004
-WEBSOCKET_URL = f"ws://{ROBOT_IP}:9012"
 ROBOT_NAME = "rob1"
 USERNAME = "aubo"
 REQUEST_TIMEOUT_MS = 60000
@@ -61,25 +59,33 @@ def read_sample(robot, motion):
     }
 
 
-def rpc_request(ws, method, params, request_id):
-    ws.send(json.dumps({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-        "id": request_id,
-    }))
-    response = json.loads(ws.recv())
-    if response.get("id") != request_id:
-        raise RuntimeError(f"Unexpected JSON-RPC response: {response}")
-    if "error" in response:
-        raise RuntimeError(f"JSON-RPC error: {response['error']}")
-    return response.get("result")
+def make_circle_parameters(values):
+    """Build the SDK CircleParameters object when this binding exposes it."""
+    candidates = [getattr(pyaubo_sdk, "CircleParameters", None)]
+    arcs = getattr(pyaubo_sdk, "arcs", None)
+    common_interface = getattr(arcs, "common_interface", None)
+    if common_interface is not None:
+        candidates.append(getattr(common_interface, "CircleParameters", None))
+
+    for parameter_type in candidates:
+        if parameter_type is None:
+            continue
+        try:
+            params = parameter_type()
+            for name, value in values.items():
+                setattr(params, name, value)
+            return params
+        except Exception:
+            continue
+
+    # Some SDK builds may register a dict caster for this struct. If not,
+    # pybind11 raises TypeError before any robot motion is submitted.
+    return values
 
 
 def main():
     rpc = pyaubo_sdk.RpcClient()
     connected = False
-    ws = None
     command_sent = False
     completed = False
     try:
@@ -139,10 +145,8 @@ def main():
             print("Cancelled; no motion command sent.")
             return 0
 
-        ws = websocket.create_connection(WEBSOCKET_URL, timeout=10)
-        ws.settimeout(COMPLETION_TIMEOUT_S)
         def circle2_params(via_pose, end_pose):
-            return [{
+            return make_circle_parameters({
                 "pose_via": via_pose,
                 "pose_to": end_pose,
                 "a": TCP_ACCEL_M_S2,
@@ -153,24 +157,35 @@ def main():
                 "spiral": 0.0,
                 "direction": 0.0,
                 "loop_times": 0,
-            }]
+            })
 
         command_sent = True
-        first_result = rpc_request(
-            ws, f"{ROBOT_NAME}.MotionControl.moveCircle2",
-            circle2_params(via_first, opposite), 1,
-        )
-        print("First moveCircle2 result:", first_result)
+        try:
+            first_result = motion.moveCircle2(circle2_params(via_first, opposite))
+        except TypeError as exc:
+            raise RuntimeError(
+                "This pyaubo_sdk build does not expose a Python-compatible "
+                "CircleParameters object/dict for MotionControl.moveCircle2. "
+                "No WebSocket fallback was used; no command was confirmed."
+            ) from exc
+        print("First direct SDK moveCircle2 result:", first_result)
+        print("Queues after first call: instruction={}, trajectory={}".format(
+            motion.getQueueSize(), motion.getTrajectoryQueueSize()
+        ))
         if first_result != 0:
             raise RuntimeError(f"First moveCircle2 returned error code: {first_result}")
 
-        # Enqueue the second arc immediately, using the first arc's endpoint
-        # as its implicit start point. Do not wait for the first arc to finish.
-        second_result = rpc_request(
-            ws, f"{ROBOT_NAME}.MotionControl.moveCircle2",
-            circle2_params(via_second, end), 2,
-        )
-        print("Second moveCircle2 result:", second_result)
+        # Submit the second arc immediately through the same SDK object.
+        try:
+            second_result = motion.moveCircle2(circle2_params(via_second, end))
+        except TypeError as exc:
+            raise RuntimeError(
+                "Direct SDK moveCircle2 rejected CircleParameters for the second arc."
+            ) from exc
+        print("Second direct SDK moveCircle2 result:", second_result)
+        print("Queues after second call: instruction={}, trajectory={}".format(
+            motion.getQueueSize(), motion.getTrajectoryQueueSize()
+        ))
         if second_result != 0:
             raise RuntimeError(f"Second moveCircle2 returned error code: {second_result}")
 
@@ -278,11 +293,6 @@ def main():
             print("Motion completion is unconfirmed. Do not rerun; inspect ARCS state first.", file=sys.stderr)
         return 1
     finally:
-        if ws is not None:
-            try:
-                ws.close()
-            except Exception:
-                pass
         if connected:
             try:
                 rpc.disconnect()
