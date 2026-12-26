@@ -262,7 +262,7 @@ def main():
             and final["queues_empty"]
             and len(samples) >= 5
         )
-        print("\nFULL-CIRCLE LOOP RESULT:", "PASS" if passed else "FAIL")
+        print("\nFULL-CIRCLE TWO-ARC RESULT:", "PASS" if passed else "FAIL")
         if not full_revolution:
             print("The two queued moveCircle2 arcs did not produce a full revolution.")
         if not continuous_at_junction:
