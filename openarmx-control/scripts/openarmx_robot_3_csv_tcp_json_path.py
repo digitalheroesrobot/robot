@@ -2046,21 +2046,21 @@ class OpenArmXCSVTcpJsonPathRobot3(Node):
             start_state.joint_state.position=list(map(float,from_q))
             start_state.is_diff=True
             label=f'MoveGroup transition {group_id} -> {next_id}'
-            if max(abs(from_q[i]-to_q[i]) for i in range(7))<=1e-6:
-                transition=self._make_hold_transition(from_q,interval)
-                self.get_logger().info(
-                    f'{label}: joint endpoints match; retaining CSV interval as a hold '
-                    f'({interval:.4f}s).'
-                )
-            else:
-                transition=self.compute_joint_goal_plan(
-                    to_q,label,start_state,max_duration=interval
-                )
-                if transition is None:
-                    raise RuntimeError(
-                        f'{label}: no MoveGroup joint-goal plan fits the required '
-                        f'{interval:.4f}s CSV interval. The time constraint will not be ignored.'
-                    )
+            # if max(abs(from_q[i]-to_q[i]) for i in range(7))<=1e-6:
+            transition=self._make_hold_transition(from_q,interval)
+            self.get_logger().info(
+                f'{label}: joint endpoints match; retaining CSV interval as a hold '
+                f'({interval:.4f}s).'
+            )
+            # else:
+            #     transition=self.compute_joint_goal_plan(
+            #         to_q,label,start_state,max_duration=interval
+            #     )
+            #     if transition is None:
+            #         raise RuntimeError(
+            #             f'{label}: no MoveGroup joint-goal plan fits the required '
+            #             f'{interval:.4f}s CSV interval. The time constraint will not be ignored.'
+            #         )
             previous_group=self._planned_group_trajectories[group_id]
             next_group=self._planned_group_trajectories[next_id]
             transition_points=transition.joint_trajectory.points

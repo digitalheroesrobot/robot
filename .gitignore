@@ -7,3 +7,4 @@ install/
 live_data/
 roi_tracking/*
 controlstation/operator_station/products/
+controlstation/operator_station/logs/
