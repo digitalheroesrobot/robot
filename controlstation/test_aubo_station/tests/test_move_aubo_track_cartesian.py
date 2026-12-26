@@ -30,8 +30,10 @@ DELAY_SCALE = 1.0
 SAMPLE_PERIOD_S = 0.02
 SETTLE_TIME_S = 0.5
 MOTION_TIMEOUT_S = 30.0
-INITIAL_APPROACH_ACCEL_M_S2 = 0.02
-INITIAL_APPROACH_SPEED_M_S = 0.02
+INITIAL_APPROACH_JOINT_ACCEL_RAD_S2 = 0.2
+INITIAL_APPROACH_JOINT_SPEED_RAD_S = 0.2
+IK_POSITION_TOLERANCE_M = 0.0005
+IK_ORIENTATION_TOLERANCE_RAD = 0.005
 INITIAL_APPROACH_TIMEOUT_S = 120.0
 INITIAL_APPROACH_POSITION_TOLERANCE_M = 0.001
 INITIAL_APPROACH_ORIENTATION_TOLERANCE_RAD = 0.01
@@ -196,8 +198,8 @@ def main():
 
         robot = rpc.getRobotInterface(ROBOT_NAME)
         motion = robot.getMotionControl()
+        algorithm = robot.getRobotAlgorithm()
         start_state = read_sample(robot)
-        current_eqradius = motion.getEqradius()
 
         if start_state["mode"] != pyaubo_sdk.RobotModeType.Running:
             raise RuntimeError("Robot mode is not Running")
@@ -216,6 +218,34 @@ def main():
             start_state["tcp"][3:6], first_pose[3:6]
         )
 
+        # Solve and verify the exact first TCP target before any motion command.
+        target_joints, ik_error = algorithm.inverseKinematics(
+            start_state["joints"], first_pose
+        )
+        if ik_error != 0:
+            raise RuntimeError(
+                f"Initial target IK failed with error code {ik_error}; "
+                "no motion command was sent."
+            )
+        target_joints = list(target_joints)
+        fk_pose, fk_error = algorithm.forwardKinematics(target_joints)
+        if fk_error != 0:
+            raise RuntimeError(
+                f"IK solution FK verification failed with error code "
+                f"{fk_error}; no motion command was sent."
+            )
+        fk_pose = list(fk_pose)
+        ik_position_error = distance3(fk_pose, first_pose)
+        ik_orientation_error = rotation_distance(fk_pose[3:6], first_pose[3:6])
+        if (ik_position_error > IK_POSITION_TOLERANCE_M
+                or ik_orientation_error > IK_ORIENTATION_TOLERANCE_RAD):
+            raise RuntimeError(
+                "IK solution does not reproduce the requested TCP pose: "
+                f"position={ik_position_error * 1000:.3f} mm, "
+                f"orientation={ik_orientation_error:.6f} rad; "
+                "no motion command was sent."
+            )
+
         print("\n========== TRACK CARTESIAN CSV ==========")
         print("CSV:", CSV_PATH)
         print("Rows:", len(points))
@@ -231,7 +261,12 @@ def main():
               [round(value, 7) for value in points[-1]["pose"]])
         print("Measured TCP [m, rad]:",
               [round(value, 7) for value in start_state["tcp"]])
-        print(f"Current moveLine equivalent radius: {current_eqradius:.6f} m")
+        print("IK target joints [rad]:",
+              [round(value, 6) for value in target_joints])
+        print("IK/FK verified TCP [m, rad]:",
+              [round(value, 7) for value in fk_pose])
+        print(f"IK/FK position error: {ik_position_error * 1000:.4f} mm")
+        print(f"IK/FK orientation error: {ik_orientation_error:.7f} rad")
         print(f"Start position difference: {start_position_error * 1000:.2f} mm")
         print(f"Start orientation difference: {start_orientation_error:.4f} rad")
         print(f"Minimum CSV interval: {min(intervals):.6f} s")
@@ -241,11 +276,11 @@ def main():
         print("world_x_m is not used as the TCP pose; spray_on is metadata only.")
         print(
             "If needed, the robot first approaches the first CSV pose using "
-            "a straight moveLine at the configured low speed."
+            "a joint-space move to the IK-verified target."
         )
-        print(f"Initial approach speed: {INITIAL_APPROACH_SPEED_M_S:.3f} m/s")
-        print(f"Initial approach acceleration: "
-              f"{INITIAL_APPROACH_ACCEL_M_S2:.3f} m/s^2")
+        print(f"Initial joint speed: {INITIAL_APPROACH_JOINT_SPEED_RAD_S:.3f} rad/s")
+        print(f"Initial joint acceleration: "
+              f"{INITIAL_APPROACH_JOINT_ACCEL_RAD_S2:.3f} rad/s^2")
 
         if input("\nARCS virtual robot will approach the CSV start and then "
                  "follow test.csv. Type MOVE to continue: ").strip() != "MOVE":
@@ -260,16 +295,16 @@ def main():
             or start_orientation_error > INITIAL_APPROACH_ORIENTATION_TOLERANCE_RAD
         )
         if approach_needed:
-            print("\nApproaching the first CSV pose with moveLine...")
-            rc = motion.moveLine(
-                first_pose,
-                INITIAL_APPROACH_ACCEL_M_S2,
-                INITIAL_APPROACH_SPEED_M_S,
+            print("\nApproaching the first CSV pose with IK + moveJoint...")
+            rc = motion.moveJoint(
+                target_joints,
+                INITIAL_APPROACH_JOINT_ACCEL_RAD_S2,
+                INITIAL_APPROACH_JOINT_SPEED_RAD_S,
                 0.0,
                 0.0,
             )
             if rc != 0:
-                raise RuntimeError(f"Initial moveLine was rejected: {rc}")
+                raise RuntimeError(f"Initial moveJoint was rejected: {rc}")
 
             approach_deadline = time.monotonic() + INITIAL_APPROACH_TIMEOUT_S
             approach_settled_since = None
