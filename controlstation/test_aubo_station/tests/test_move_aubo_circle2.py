@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test moveCircle2 loop_times behavior on the ARCS virtual AUBO i5.
+"""Test a complete circle using two queued moveCircle2 half-arcs.
 
 Uses the documented CircleParameters JSON-RPC interface because pyaubo-sdk
 0.24.1 does not expose CircleParameters as a Python constructible type.
@@ -24,7 +24,7 @@ REQUEST_TIMEOUT_MS = 60000
 # Conservative virtual-robot test settings.
 TCP_ACCEL_M_S2 = 0.02
 TCP_SPEED_M_S = 0.02
-BLEND_RADIUS_M = 0.0
+BLEND_RADIUS_M = 0.005
 DURATION_S = 0.0
 SAMPLE_PERIOD_S = 0.05
 SETTLE_TIME_S = 0.5
@@ -32,7 +32,7 @@ COMPLETION_TIMEOUT_S = 60.0
 POSITION_TOLERANCE_M = 0.001
 ORIENTATION_TOLERANCE_RAD = 0.01
 CIRCLE_RADIUS_M = 0.100
-LOOP_TIMES = 1
+SEAM_ANGLE_TOLERANCE_RAD = math.radians(12.0)
 
 
 def distance3(a, b):
@@ -108,27 +108,32 @@ def main():
             raise RuntimeError("Motion queues are not empty")
 
         start = start_state["tcp"][:]
-        # Define a 180-degree arc with distinct start, via, and end poses.
-        # loop_times=1 is the behavior under test: does ARCS extend this to
-        # one complete revolution, or does it execute only the defined arc?
+        # Two 180-degree arcs share the opposite point and form one circle.
+        # The first arc passes through +Y; the second passes through -Y.
         center_x = start[0] + CIRCLE_RADIUS_M
         center_y = start[1]
-        via = start[:]
-        via[0] = center_x
-        via[1] = center_y + CIRCLE_RADIUS_M
+        via_first = start[:]
+        via_first[0] = center_x
+        via_first[1] = center_y + CIRCLE_RADIUS_M
+        opposite = start[:]
+        opposite[0] = center_x + CIRCLE_RADIUS_M
+        opposite[1] = center_y
+        via_second = start[:]
+        via_second[0] = center_x
+        via_second[1] = center_y - CIRCLE_RADIUS_M
         end = start[:]
-        end[0] = center_x + CIRCLE_RADIUS_M
-        end[1] = center_y
 
-        print("\n========== MOVE CIRCLE2 LOOP TEST ==========")
-        print("API: rob1.MotionControl.moveCircle2")
+        print("\n========== MOVE CIRCLE2 TWO-ARC TEST ==========")
+        print("API: two consecutive rob1.MotionControl.moveCircle2 calls")
         print(f"Circle radius: {CIRCLE_RADIUS_M * 1000.0:.1f} mm")
         print("Start TCP [m, rad]:", [round(x, 7) for x in start])
-        print("Via TCP [m, rad]:", [round(x, 7) for x in via])
-        print("End TCP [m, rad]:", [round(x, 7) for x in end])
+        print("First via [m, rad]:", [round(x, 7) for x in via_first])
+        print("Shared opposite point [m, rad]:", [round(x, 7) for x in opposite])
+        print("Second via [m, rad]:", [round(x, 7) for x in via_second])
+        print("Final TCP [m, rad]:", [round(x, 7) for x in end])
         print(f"Acceleration: {TCP_ACCEL_M_S2} m/s^2; speed: {TCP_SPEED_M_S} m/s")
-        print(f"helix=0, spiral=0, direction=0; loop_times={LOOP_TIMES}")
-        print("The measured TCP path will determine whether a full revolution occurs.")
+        print(f"Blend radius at the half-circle junction: {BLEND_RADIUS_M * 1000.0:.1f} mm")
+        print("Two 180-degree arcs are queued consecutively; loop_times is not used.")
 
         if input("\nARCS virtual robot will move. Type MOVE to continue: ").strip() != "MOVE":
             print("Cancelled; no motion command sent.")
@@ -136,23 +141,38 @@ def main():
 
         ws = websocket.create_connection(WEBSOCKET_URL, timeout=10)
         ws.settimeout(COMPLETION_TIMEOUT_S)
-        params = [{
-            "pose_via": via,
-            "pose_to": end,
-            "a": TCP_ACCEL_M_S2,
-            "v": TCP_SPEED_M_S,
-            "blend_radius": BLEND_RADIUS_M,
-            "duration": DURATION_S,
-            "helix": 0.0,
-            "spiral": 0.0,
-            "direction": 0.0,
-            "loop_times": LOOP_TIMES,
-        }]
+        def circle2_params(via_pose, end_pose):
+            return [{
+                "pose_via": via_pose,
+                "pose_to": end_pose,
+                "a": TCP_ACCEL_M_S2,
+                "v": TCP_SPEED_M_S,
+                "blend_radius": BLEND_RADIUS_M,
+                "duration": DURATION_S,
+                "helix": 0.0,
+                "spiral": 0.0,
+                "direction": 0.0,
+                "loop_times": 0,
+            }]
+
         command_sent = True
-        result = rpc_request(ws, f"{ROBOT_NAME}.MotionControl.moveCircle2", params, 1)
-        print("moveCircle2 JSON-RPC result:", result)
-        if result != 0:
-            raise RuntimeError(f"moveCircle2 returned error code: {result}")
+        first_result = rpc_request(
+            ws, f"{ROBOT_NAME}.MotionControl.moveCircle2",
+            circle2_params(via_first, opposite), 1,
+        )
+        print("First moveCircle2 result:", first_result)
+        if first_result != 0:
+            raise RuntimeError(f"First moveCircle2 returned error code: {first_result}")
+
+        # Enqueue the second arc immediately, using the first arc's endpoint
+        # as its implicit start point. Do not wait for the first arc to finish.
+        second_result = rpc_request(
+            ws, f"{ROBOT_NAME}.MotionControl.moveCircle2",
+            circle2_params(via_second, end), 2,
+        )
+        print("Second moveCircle2 result:", second_result)
+        if second_result != 0:
+            raise RuntimeError(f"Second moveCircle2 returned error code: {second_result}")
 
         samples = [start_state]
         deadline = time.monotonic() + COMPLETION_TIMEOUT_S
@@ -202,10 +222,16 @@ def main():
             (abs(v) for s in samples for v in s["joint_speeds"]),
             default=0.0,
         )
-        max_tcp_speed = max(
-            (math.sqrt(sum(s["tcp_speed"][i] ** 2 for i in range(3))) for s in samples),
-            default=0.0,
-        )
+        tcp_linear_speeds = [
+            math.sqrt(sum(s["tcp_speed"][i] ** 2 for i in range(3)))
+            for s in samples
+        ]
+        max_tcp_speed = max(tcp_linear_speeds, default=0.0)
+        seam_speeds = [
+            speed for sample, speed, angle in zip(samples, tcp_linear_speeds, angles)
+            if abs(wrap_angle(angle)) <= SEAM_ANGLE_TOLERANCE_RAD
+        ]
+        min_seam_speed = min(seam_speeds, default=0.0)
 
         print("\n========== MEASUREMENTS ==========")
         print("Samples:", len(samples))
@@ -216,15 +242,19 @@ def main():
         print(f"Maximum sampled radial/plane deviation: {max_circle_error_mm:.3f} mm")
         print(f"Maximum measured joint speed: {max_joint_speed:.6f} rad/s")
         print(f"Maximum measured TCP linear speed: {max_tcp_speed:.6f} m/s")
+        print(f"Minimum TCP speed near the half-circle junction (+/-12 deg): {min_seam_speed:.6f} m/s")
+        print(f"Samples near junction: {len(seam_speeds)}")
         print("Final steady:", final["steady"], "queues empty:", final["queues_empty"])
         print("Collision:", final["collision"], "within limits:", final["within_limits"])
 
         full_revolution = angular_travel_rad >= 2.0 * math.pi * 0.90
+        continuous_at_junction = bool(seam_speeds) and min_seam_speed > 0.005
         passed = (
             full_revolution
             and endpoint_error_mm <= POSITION_TOLERANCE_M * 1000.0
             and orientation_error <= ORIENTATION_TOLERANCE_RAD
             and max_circle_error_mm <= 1.0
+            and continuous_at_junction
             and final["safety"] == pyaubo_sdk.SafetyModeType.Normal
             and not final["collision"]
             and final["within_limits"]
@@ -234,7 +264,9 @@ def main():
         )
         print("\nFULL-CIRCLE LOOP RESULT:", "PASS" if passed else "FAIL")
         if not full_revolution:
-            print("loop_times=1 did not produce a measured full revolution.")
+            print("The two queued moveCircle2 arcs did not produce a full revolution.")
+        if not continuous_at_junction:
+            print("TCP speed dropped too low near the half-circle junction, or no junction samples were captured.")
         if not passed:
             print("Measured motion did not satisfy all acceptance limits.")
             return 2
