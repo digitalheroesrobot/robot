@@ -251,7 +251,7 @@ def main():
             or start_orientation_error > INITIAL_APPROACH_ORIENTATION_TOLERANCE_RAD
         )
         if approach_needed:
-            print("\\nApproaching the first CSV pose with moveLine...")
+            print("\nApproaching the first CSV pose with moveLine...")
             rc = motion.moveLine(
                 first_pose,
                 INITIAL_APPROACH_ACCEL_M_S2,
