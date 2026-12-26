@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Small, explicitly confirmed TCP linear-motion test for an ARCS virtual AUBO i5.
+"""Measured TCP straight-line move test for the ARCS virtual AUBO i5.
 
-Moves the measured TCP 10 mm in the base-frame +X direction while keeping
-the measured orientation unchanged. Intended for the ARCS virtual robot only.
+Moves the TCP 100 mm along the robot-base +X axis with fixed orientation.
+The measured TCP path and final state are checked; an API return code alone
+is never treated as proof that the motion completed.
 """
 
 import getpass
@@ -17,168 +18,220 @@ ROBOT_IP = "127.0.0.1"
 ROBOT_PORT = 30004
 ROBOT_NAME = "rob1"
 USERNAME = "aubo"
-REQUEST_TIMEOUT_MS = 3000
+REQUEST_TIMEOUT_MS = 60000
 
-TCP_STEP_M = 0.010
-TCP_ACCEL_M_S2 = 0.020
-TCP_SPEED_M_S = 0.020
-POLL_INTERVAL_S = 0.1
+TCP_OFFSET_M = 0.100
+TCP_ACCEL_M_S2 = 0.02
+TCP_SPEED_M_S = 0.02
+BLEND_RADIUS_M = 0.0
+SAMPLE_PERIOD_S = 0.05
+SETTLE_TIME_S = 0.5
 MOTION_TIMEOUT_S = 30.0
 POSITION_TOLERANCE_M = 0.001
+ORIENTATION_TOLERANCE_RAD = 0.01
 
 
-def read_state(robot):
+def distance3(a, b):
+    return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(3)))
+
+
+def line_deviation_mm(point, start, end):
+    direction = [end[i] - start[i] for i in range(3)]
+    length_squared = sum(value * value for value in direction)
+    if length_squared <= 1e-16:
+        return distance3(point, start) * 1000.0
+    ratio = sum(
+        (point[i] - start[i]) * direction[i] for i in range(3)
+    ) / length_squared
+    projection = [start[i] + ratio * direction[i] for i in range(3)]
+    return distance3(point, projection) * 1000.0
+
+
+def read_sample(robot):
     state = robot.getRobotState()
     return {
+        "time": time.monotonic(),
+        "tcp": list(state.getTcpPose()),
         "joints": list(state.getJointPositions()),
-        "tcp_pose": list(state.getTcpPose()),
-        "mode": state.getRobotModeType(),
+        "joint_speeds": list(state.getJointSpeeds()),
+        "tcp_speed": list(state.getTcpSpeed()),
+        "steady": bool(state.isSteady()),
+        "collision": bool(state.isCollisionOccurred()),
+        "within_limits": bool(state.isWithinSafetyLimits()),
         "safety": state.getSafetyModeType(),
-        "power": state.isPowerOn(),
-        "steady": state.isSteady(),
-        "collision": state.isCollisionOccurred(),
-        "within_limits": state.isWithinSafetyLimits(),
+        "mode": state.getRobotModeType(),
+        "power": bool(state.isPowerOn()),
     }
+
+
+def queues_empty(motion):
+    return motion.getQueueSize() == 0 and motion.getTrajectoryQueueSize() == 0
 
 
 def main():
     rpc = pyaubo_sdk.RpcClient()
     connected = False
-
+    command_sent = False
+    completed = False
     try:
-        print(f"Connecting to ARCS at {ROBOT_IP}:{ROBOT_PORT}...")
         rpc.setRequestTimeout(REQUEST_TIMEOUT_MS)
-        result = rpc.connect(ROBOT_IP, ROBOT_PORT)
-        print(f"Connect result: {result}")
-        if result != 0:
-            raise RuntimeError(f"RPC connection failed: {result}")
+        rc = rpc.connect(ROBOT_IP, ROBOT_PORT)
+        print(f"ARCS RPC connection {ROBOT_IP}:{ROBOT_PORT}: {rc}")
+        if rc != 0:
+            raise RuntimeError(f"RPC connection failed: {rc}")
         connected = True
-
-        password = getpass.getpass("AUBO password: ")
-        rpc.login(USERNAME, password)
-        print("Login successful")
-
-        names = rpc.getRobotNames()
-        print("Robot names:", names)
-        if ROBOT_NAME not in names:
-            raise RuntimeError(f"{ROBOT_NAME} not found: {names}")
+        rpc.login(USERNAME, getpass.getpass("AUBO password: "))
+        if ROBOT_NAME not in rpc.getRobotNames():
+            raise RuntimeError(f"Robot {ROBOT_NAME} is not available")
 
         robot = rpc.getRobotInterface(ROBOT_NAME)
-        config = robot.getRobotConfig()
         motion = robot.getMotionControl()
+        start_state = read_sample(robot)
 
-        before = read_state(robot)
-        print("\nCurrent measured state:")
-        print("  TCP pose [m, rad]:", before["tcp_pose"])
-        print("  mode:", before["mode"])
-        print("  safety:", before["safety"])
-        print("  power:", before["power"])
-        print("  steady:", before["steady"])
-        print("  collision:", before["collision"])
-        print("  within_limits:", before["within_limits"])
+        if start_state["mode"] != pyaubo_sdk.RobotModeType.Running:
+            raise RuntimeError("Robot mode is not Running")
+        if start_state["safety"] != pyaubo_sdk.SafetyModeType.Normal:
+            raise RuntimeError("Safety mode is not Normal")
+        if not start_state["power"] or not start_state["steady"]:
+            raise RuntimeError("Robot must be powered and steady")
+        if start_state["collision"] or not start_state["within_limits"]:
+            raise RuntimeError("Collision or safety-limit condition is active")
+        if not queues_empty(motion):
+            raise RuntimeError("Motion queues are not empty")
+        if len(start_state["tcp"]) != 6 or len(start_state["joints"]) != 6:
+            raise RuntimeError("Expected six-axis TCP and joint state")
 
-        if before["mode"] != pyaubo_sdk.RobotModeType.Running:
-            raise RuntimeError(f"Robot mode is not Running: {before['mode']}")
-        if before["safety"] != pyaubo_sdk.SafetyModeType.Normal:
-            raise RuntimeError(f"Safety mode is not Normal: {before['safety']}")
-        if not before["power"] or not before["steady"]:
-            raise RuntimeError("Robot must be powered and steady before this test.")
-        if before["collision"] or not before["within_limits"]:
-            raise RuntimeError("Collision or safety-limit condition detected.")
-        if motion.getQueueSize() != 0 or motion.getTrajectoryQueueSize() != 0:
-            raise RuntimeError("Motion queue is not empty; refusing to add a move.")
+        start = start_state["tcp"][:]
+        target = start[:]
+        target[0] += TCP_OFFSET_M
 
-        tcp_pose = before["tcp_pose"]
-        if len(tcp_pose) != 6:
-            raise RuntimeError(f"Expected a 6-element TCP pose, got {tcp_pose}")
+        print("\n========== TCP STRAIGHT-LINE MOVE ==========")
+        print("Motion API: moveLine")
+        print("Reference frame: robot base")
+        print("Start measured TCP [m, rad]:", [round(x, 7) for x in start])
+        print("Target TCP [m, rad]:", [round(x, 7) for x in target])
+        print(f"Linear displacement: +X {TCP_OFFSET_M * 1000:.1f} mm")
+        print("TCP orientation: held at the starting orientation")
+        print(f"Linear acceleration: {TCP_ACCEL_M_S2:.3f} m/s^2")
+        print(f"Linear speed: {TCP_SPEED_M_S:.3f} m/s")
+        print(f"Blend radius: {BLEND_RADIUS_M:.3f} m")
+        print("Motion duration: calculated by the controller")
 
-        tcp_max_speeds = list(config.getTcpMaxSpeeds())
-        tcp_max_accelerations = list(config.getTcpMaxAccelerations())
-        if TCP_SPEED_M_S > tcp_max_speeds[0]:
-            raise RuntimeError("Configured test speed exceeds the TCP linear speed limit.")
-        if TCP_ACCEL_M_S2 > tcp_max_accelerations[0]:
-            raise RuntimeError("Configured test acceleration exceeds the TCP linear acceleration limit.")
-
-        target = tcp_pose.copy()
-        target[0] += TCP_STEP_M
-
-        print("\nPlanned linear motion:")
-        print("  Coordinate frame: robot base")
-        print("  Start TCP [m, rad]:", [round(v, 6) for v in tcp_pose])
-        print("  Target TCP [m, rad]:", [round(v, 6) for v in target])
-        print(f"  Translation: +X {TCP_STEP_M * 1000:.1f} mm")
-        print("  Orientation: unchanged")
-        print(f"  Linear acceleration: {TCP_ACCEL_M_S2:.3f} m/s^2")
-        print(f"  Linear speed: {TCP_SPEED_M_S:.3f} m/s")
-        print("  Blend radius: 0.0 m (stop at target)")
-        print("  Duration: automatic")
-
-        confirmation = input(
-            "\nThis will MOVE the ARCS virtual robot. Type MOVE to continue: "
-        ).strip()
-        if confirmation != "MOVE":
-            print("Cancelled. No motion command was sent.")
+        if input("\nARCS virtual robot will move. Type MOVE to continue: ").strip() != "MOVE":
+            print("Cancelled; no motion command was sent.")
             return 0
 
-        result = motion.moveLine(
-            target,
-            TCP_ACCEL_M_S2,
-            TCP_SPEED_M_S,
-            0.0,
-            0.0,
+        samples = [start_state]
+        command_sent = True
+        rc = motion.moveLine(
+            target, TCP_ACCEL_M_S2, TCP_SPEED_M_S, BLEND_RADIUS_M, 0.0
         )
-        print(f"moveLine return code: {result}")
-        if result != 0:
-            raise RuntimeError(f"moveLine rejected the command: {result}")
+        print("moveLine API return code:", rc)
+        if rc != 0:
+            raise RuntimeError(f"moveLine rejected the command: {rc}")
 
-        print("Command accepted; monitoring measured TCP pose...")
+        print("Command accepted; measuring TCP and joint states...")
         deadline = time.monotonic() + MOTION_TIMEOUT_S
-        reached = False
+        settled_since = None
+        movement_seen = False
 
         while time.monotonic() < deadline:
-            state = read_state(robot)
-            actual = state["tcp_pose"]
-            position_error = math.sqrt(
-                sum((target[i] - actual[i]) ** 2 for i in range(3))
+            sample = read_sample(robot)
+            samples.append(sample)
+            if sample["collision"] or not sample["within_limits"]:
+                raise RuntimeError("Safety condition detected during the move")
+            if distance3(sample["tcp"], start) > 0.0002:
+                movement_seen = True
+
+            idle = sample["steady"] and queues_empty(motion)
+            if idle and movement_seen:
+                if settled_since is None:
+                    settled_since = sample["time"]
+                elif sample["time"] - settled_since >= SETTLE_TIME_S:
+                    completed = True
+                    break
+            else:
+                settled_since = None
+            time.sleep(SAMPLE_PERIOD_S)
+
+        if not completed:
+            raise RuntimeError(
+                "Timed out before the robot settled with empty motion queues"
             )
-            print(
-                f"TCP=({actual[0]:.6f}, {actual[1]:.6f}, {actual[2]:.6f}) m, "
-                f"position_error={position_error * 1000:.2f} mm, "
-                f"steady={state['steady']}"
-            )
 
-            if state["collision"] or not state["within_limits"]:
-                raise RuntimeError("Safety condition changed during motion.")
+        final = samples[-1]
+        endpoint_error_mm = distance3(final["tcp"], target) * 1000.0
+        orientation_error = [
+            final["tcp"][i] - target[i] for i in range(3, 6)
+        ]
+        orientation_error_norm = math.sqrt(
+            sum(value * value for value in orientation_error)
+        )
+        max_line_deviation_mm = max(
+            line_deviation_mm(sample["tcp"], start, target)
+            for sample in samples
+        )
+        max_joint_speed = max(
+            (abs(value) for sample in samples
+             for value in sample["joint_speeds"]),
+            default=0.0,
+        )
+        max_tcp_linear_speed = max(
+            (
+                math.sqrt(sum(sample["tcp_speed"][i] ** 2 for i in range(3)))
+                for sample in samples
+            ),
+            default=0.0,
+        )
 
-            if position_error <= POSITION_TOLERANCE_M and state["steady"]:
-                reached = True
-                break
+        print("\n========== STRAIGHT-LINE MOVE MEASUREMENTS ==========")
+        print("Measured samples:", len(samples))
+        print(f"Sampling interval target: {SAMPLE_PERIOD_S:.3f} s")
+        print("Final measured TCP [m, rad]:",
+              [round(x, 7) for x in final["tcp"]])
+        print(f"Final TCP position error: {endpoint_error_mm:.3f} mm")
+        print("Final TCP orientation error [rad]:",
+              [round(x, 7) for x in orientation_error])
+        print(f"Final TCP orientation error norm: {orientation_error_norm:.6f} rad")
+        print(f"Maximum sampled deviation from straight line: {max_line_deviation_mm:.3f} mm")
+        print(f"Maximum measured joint speed: {max_joint_speed:.6f} rad/s")
+        print(f"Maximum measured TCP linear speed: {max_tcp_linear_speed:.6f} m/s")
+        print("Robot steady:", final["steady"])
+        print("Motion queues empty:", queues_empty(motion))
+        print("Collision detected:", final["collision"])
+        print("Within safety limits:", final["within_limits"])
 
-            time.sleep(POLL_INTERVAL_S)
-
-        if reached:
-            print("\nPASS: TCP target reached and robot is steady.")
-        else:
-            print(
-                "\nTIMEOUT: target was not confirmed. "
-                "No additional motion command was sent. "
-                "Inspect the ARCS state before proceeding."
-            )
-            return 2
+        passed = (
+            endpoint_error_mm <= POSITION_TOLERANCE_M * 1000.0
+            and orientation_error_norm <= ORIENTATION_TOLERANCE_RAD
+            and max_line_deviation_mm <= 1.0
+            and final["safety"] == pyaubo_sdk.SafetyModeType.Normal
+            and not final["collision"]
+            and final["within_limits"]
+            and final["steady"]
+            and queues_empty(motion)
+            and len(samples) >= 5
+        )
+        print("\nSTRAIGHT-LINE MOVE RESULT:", "PASS" if passed else "FAIL")
+        return 0 if passed else 2
 
     except Exception as exc:
-        print(f"\nTEST FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"\nSTRAIGHT-LINE MOVE ERROR: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        if command_sent and not completed:
+            print(
+                "Motion completion is unconfirmed. Do not rerun or issue "
+                "another move; inspect the ARCS robot state first.",
+                file=sys.stderr,
+            )
         return 1
-
     finally:
         if connected:
             try:
                 rpc.disconnect()
-                print("RPC disconnected.")
+                print("ARCS RPC disconnected.")
             except Exception as exc:
                 print(f"RPC disconnect warning: {exc}", file=sys.stderr)
-
-    return 0
 
 
 if __name__ == "__main__":
