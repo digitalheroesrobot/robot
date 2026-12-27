@@ -218,8 +218,8 @@ def calculate_joint_limited_intervals(points, algorithm, robot_config, first_joi
     if any(not math.isfinite(dt) or dt <= 0.0 for dt in csv_intervals):
         raise RuntimeError("CSV timestamps must be strictly increasing")
 
+    original_intervals = list(csv_intervals)
     intervals = [max(dt, cycle_time, MIN_TRACK_INTERVAL_S) for dt in csv_intervals]
-    original_intervals = list(intervals)
 
     def segment_velocities():
         return [
