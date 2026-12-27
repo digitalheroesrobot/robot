@@ -18,8 +18,8 @@ USERNAME = "aubo"
 REQUEST_TIMEOUT_MS = 60000
 
 # Conservative TCP linear limits for the virtual-robot verification.
-TCP_ACCEL_M_S2 = 0.02
-TCP_SPEED_M_S = 0.02
+TCP_ACCEL_M_S2 = 0.25
+TCP_SPEED_M_S = 0.25
 BLEND_RADIUS_M = 0.0
 SAMPLE_PERIOD_S = 0.05
 SETTLE_TIME_S = 0.5
