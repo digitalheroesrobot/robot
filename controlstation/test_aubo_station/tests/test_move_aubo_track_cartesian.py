@@ -32,6 +32,9 @@ SETTLE_TIME_S = 0.5
 MOTION_TIMEOUT_S = 30.0
 INITIAL_APPROACH_JOINT_ACCEL_RAD_S2 = 0.2
 INITIAL_APPROACH_JOINT_SPEED_RAD_S = 0.2
+JOINT_SPEED_FRACTION = 0.20
+JOINT_ACCELERATION_FRACTION = 0.20
+MIN_TRACK_INTERVAL_S = 0.02
 IK_POSITION_TOLERANCE_M = 0.0005
 IK_ORIENTATION_TOLERANCE_RAD = 0.005
 INITIAL_APPROACH_TIMEOUT_S = 120.0
@@ -151,14 +154,77 @@ def load_csv_path(path):
     if len(points) < 2:
         raise ValueError("CSV must contain at least two trajectory points")
 
-    for index in range(1, len(points)):
-        if points[index]["t"] <= points[index - 1]["t"]:
-            raise ValueError(
-                f"CSV timestamps must increase strictly "
-                f"(row {index + 1})"
+    return points
+
+
+def calculate_joint_limited_intervals(points, algorithm, robot_config, first_joints):
+    """Precompute IK and conservative segment times from active joint limits."""
+    max_speeds = list(robot_config.getLimitJointMaxSpeeds())
+    max_accelerations = list(robot_config.getLimitJointMaxAccelerations())
+    cycle_time = float(robot_config.getCycletime())
+
+    if (len(max_speeds) != 6 or len(max_accelerations) != 6
+            or any(not math.isfinite(v) or v <= 0.0 for v in max_speeds)
+            or any(not math.isfinite(a) or a <= 0.0 for a in max_accelerations)):
+        raise RuntimeError("Invalid active AUBO joint speed/acceleration limits")
+    if not math.isfinite(cycle_time) or cycle_time <= 0.0:
+        raise RuntimeError(f"Invalid AUBO servo cycle time: {cycle_time}")
+
+    speed_limits = [value * JOINT_SPEED_FRACTION for value in max_speeds]
+    acceleration_limits = [
+        value * JOINT_ACCELERATION_FRACTION for value in max_accelerations
+    ]
+
+    joint_path = [list(first_joints)]
+    seed = list(first_joints)
+    for index, point in enumerate(points[1:], start=2):
+        target_joints, ik_error = algorithm.inverseKinematics(seed, point["pose"])
+        if ik_error != 0:
+            raise RuntimeError(
+                f"CSV point {index}/{len(points)} IK failed: {ik_error}; "
+                "no motion command has been sent."
+            )
+        target_joints = list(target_joints)
+        if len(target_joints) != 6 or not all(
+                math.isfinite(value) for value in target_joints):
+            raise RuntimeError(f"CSV point {index} returned invalid joint values")
+
+        fk_pose, fk_error = algorithm.forwardKinematics(target_joints)
+        if fk_error != 0:
+            raise RuntimeError(
+                f"CSV point {index} FK verification failed: {fk_error}; "
+                "no motion command has been sent."
+            )
+        position_error = distance3(fk_pose, point["pose"])
+        orientation_error = rotation_distance(fk_pose[3:6], point["pose"][3:6])
+        if (position_error > IK_POSITION_TOLERANCE_M
+                or orientation_error > IK_ORIENTATION_TOLERANCE_RAD):
+            raise RuntimeError(
+                f"CSV point {index} IK/FK mismatch: "
+                f"position={position_error * 1000:.3f} mm, "
+                f"orientation={orientation_error:.6f} rad; "
+                "no motion command has been sent."
             )
 
-    return points
+        joint_path.append(target_joints)
+        seed = target_joints
+
+    intervals = []
+    for index in range(1, len(joint_path)):
+        delta = [
+            abs(joint_path[index][axis] - joint_path[index - 1][axis])
+            for axis in range(6)
+        ]
+        required_times = [cycle_time, MIN_TRACK_INTERVAL_S]
+        for axis in range(6):
+            # Conservative rest-to-rest quintic bounds for each joint segment.
+            required_times.append(1.875 * delta[axis] / speed_limits[axis])
+            required_times.append(
+                math.sqrt(5.7735026919 * delta[axis] / acceleration_limits[axis])
+            )
+        intervals.append(max(required_times))
+
+    return joint_path, intervals, max_speeds, max_accelerations, cycle_time
 
 
 def read_sample(robot):
@@ -186,10 +252,6 @@ def main():
 
     try:
         points = load_csv_path(CSV_PATH)
-        intervals = [
-            points[index]["t"] - points[index - 1]["t"]
-            for index in range(1, len(points))
-        ]
         rpc.setRequestTimeout(REQUEST_TIMEOUT_MS)
         rc = rpc.connect(ROBOT_IP, ROBOT_PORT)
         print(f"ARCS RPC connection {ROBOT_IP}:{ROBOT_PORT}: {rc}")
@@ -204,6 +266,7 @@ def main():
         robot = rpc.getRobotInterface(ROBOT_NAME)
         motion = robot.getMotionControl()
         algorithm = robot.getRobotAlgorithm()
+        robot_config = robot.getRobotConfig()
         start_state = read_sample(robot)
 
         if start_state["mode"] != pyaubo_sdk.RobotModeType.Running:
@@ -274,10 +337,26 @@ def main():
         print(f"IK/FK orientation error: {ik_orientation_error:.7f} rad")
         print(f"Start position difference: {start_position_error * 1000:.2f} mm")
         print(f"Start orientation difference: {start_orientation_error:.4f} rad")
-        print(f"Minimum CSV interval: {min(intervals):.6f} s")
+        joint_path, track_intervals, joint_max_speeds, joint_max_accelerations, servo_cycle = (
+            calculate_joint_limited_intervals(
+                points, algorithm, robot_config, target_joints
+            )
+        )
+        print(f"CSV timestamp span (metadata only): "
+              f"{points[-1]['t'] - points[0]['t']:.6f} s")
+        print("Active joint max speeds [rad/s]:",
+              [round(value, 4) for value in joint_max_speeds])
+        print("Active joint max accelerations [rad/s^2]:",
+              [round(value, 4) for value in joint_max_accelerations])
+        print(f"Applied joint speed fraction: {JOINT_SPEED_FRACTION:.2f}")
+        print(f"Applied joint acceleration fraction: {JOINT_ACCELERATION_FRACTION:.2f}")
+        print(f"Calculated track interval range: "
+              f"{min(track_intervals):.4f} to {max(track_intervals):.4f} s")
+        print(f"AUBO servo cycle: {servo_cycle:.6f} s")
         print(f"smooth_scale: {SMOOTH_SCALE}")
         print(f"delay_scale: {DELAY_SCALE}")
         print("All CSV rows are retained; group boundaries do not stop the stream.")
+        print("CSV t is metadata only; track timing is calculated from joint limits.")
         print("world_x_m is not used as the TCP pose; spray_on is metadata only.")
         print(
             "If needed, the robot first approaches the first CSV pose using "
@@ -360,8 +439,8 @@ def main():
         first_call_time = time.monotonic()
         scheduled_time = first_call_time
 
-        # Send the first point, then pace every following point using CSV time.
-        first_interval = intervals[0]
+        # Send the first point, then pace following points using joint limits.
+        first_interval = track_intervals[0]
         rc = motion.trackCartesian(
             first_pose, first_interval, SMOOTH_SCALE, DELAY_SCALE
         )
@@ -370,7 +449,7 @@ def main():
 
         last_call_time = time.monotonic()
         for index in range(1, len(points)):
-            interval = intervals[index - 1]
+            interval = track_intervals[index - 1]
             scheduled_time += interval
             wait_time = scheduled_time - time.monotonic()
             if wait_time > 0.0:
