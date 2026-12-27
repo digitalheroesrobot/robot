@@ -42,7 +42,7 @@ JOINT_VELOCITY_LIMITS_RAD_S = [0.2] * 6
 PATH_BUFFER_EVAL_TIME_S = 0.0
 
 # Keep this diagnostic run read-only; set False only when intentionally testing motion.
-READ_LIMITS_ONLY = True
+READ_LIMITS_ONLY = False
 
 INITIAL_APPROACH_TIMEOUT_S = 180.0
 PATH_EXECUTION_TIMEOUT_S = 900.0
