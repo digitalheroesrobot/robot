@@ -45,8 +45,8 @@ def distance3(a, b):
     return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(3)))
 
 
-def quaternion_to_rotation_vector(qx, qy, qz, qw):
-    """Convert a normalized quaternion to an axis-angle rotation vector."""
+def quaternion_to_zyx_euler(qx, qy, qz, qw):
+    """Convert a normalized quaternion to roll, pitch, yaw (ZYX sequence)."""
     norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
     if norm < 1e-12:
         raise ValueError("CSV contains a zero-length quaternion")
@@ -55,35 +55,40 @@ def quaternion_to_rotation_vector(qx, qy, qz, qw):
         qx / norm, qy / norm, qz / norm, qw / norm
     )
 
-    # q and -q represent the same rotation; choose the shorter representation.
-    if qw < 0.0:
-        qx, qy, qz, qw = -qx, -qy, -qz, -qw
+    sin_roll_cos_pitch = 2.0 * (qw * qx + qy * qz)
+    cos_roll_cos_pitch = 1.0 - 2.0 * (qx * qx + qy * qy)
+    roll = math.atan2(sin_roll_cos_pitch, cos_roll_cos_pitch)
 
-    vector_norm = math.sqrt(qx * qx + qy * qy + qz * qz)
-    if vector_norm < 1e-12:
-        return [0.0, 0.0, 0.0]
+    sin_pitch = 2.0 * (qw * qy - qz * qx)
+    pitch = math.asin(max(-1.0, min(1.0, sin_pitch)))
 
-    angle = 2.0 * math.atan2(vector_norm, max(-1.0, min(1.0, qw)))
-    scale = angle / vector_norm
-    return [qx * scale, qy * scale, qz * scale]
+    sin_yaw_cos_pitch = 2.0 * (qw * qz + qx * qy)
+    cos_yaw_cos_pitch = 1.0 - 2.0 * (qy * qy + qz * qz)
+    yaw = math.atan2(sin_yaw_cos_pitch, cos_yaw_cos_pitch)
+
+    return [roll, pitch, yaw]
+
+
+def euler_zyx_to_quaternion(roll, pitch, yaw):
+    """Convert roll, pitch, yaw (ZYX sequence) to quaternion [x, y, z, w]."""
+    cr = math.cos(roll / 2.0)
+    sr = math.sin(roll / 2.0)
+    cp = math.cos(pitch / 2.0)
+    sp = math.sin(pitch / 2.0)
+    cy = math.cos(yaw / 2.0)
+    sy = math.sin(yaw / 2.0)
+    return [
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    ]
 
 
 def rotation_distance(a, b):
-    """Return the true angular distance between two rotation vectors."""
-    def to_quaternion(rotation):
-        angle = math.sqrt(sum(value * value for value in rotation))
-        if angle < 1e-12:
-            return [0.0, 0.0, 0.0, 1.0]
-        scale = math.sin(angle / 2.0) / angle
-        return [
-            rotation[0] * scale,
-            rotation[1] * scale,
-            rotation[2] * scale,
-            math.cos(angle / 2.0),
-        ]
-
-    qa = to_quaternion(a)
-    qb = to_quaternion(b)
+    """Return the angular distance between two ZYX Euler orientations."""
+    qa = euler_zyx_to_quaternion(*a)
+    qb = euler_zyx_to_quaternion(*b)
     dot = abs(sum(qa[i] * qb[i] for i in range(4)))
     return 2.0 * math.acos(max(-1.0, min(1.0, dot)))
 
@@ -135,7 +140,7 @@ def load_csv_path(path):
                     f"spray_on must be 0 or 1 on CSV line {line_number}"
                 )
 
-            rotation = quaternion_to_rotation_vector(*quaternion)
+            rotation = quaternion_to_zyx_euler(*quaternion)
             points.append({
                 "t": timestamp,
                 "pose": position + rotation,
@@ -255,15 +260,15 @@ def main():
             point["group_id"] for point in points
         )))
         print("Spray_on values:", sorted({point["spray_on"] for point in points}))
-        print("First CSV TCP [m, rad]:",
+        print("First CSV TCP [m, ZYX Euler rad]:",
               [round(value, 7) for value in first_pose])
-        print("Last CSV TCP [m, rad]:",
+        print("Last CSV TCP [m, ZYX Euler rad]:",
               [round(value, 7) for value in points[-1]["pose"]])
-        print("Measured TCP [m, rad]:",
+        print("Measured TCP [m, ZYX Euler rad]:",
               [round(value, 7) for value in start_state["tcp"]])
         print("IK target joints [rad]:",
               [round(value, 6) for value in target_joints])
-        print("IK/FK verified TCP [m, rad]:",
+        print("IK/FK verified TCP [m, ZYX Euler rad]:",
               [round(value, 7) for value in fk_pose])
         print(f"IK/FK position error: {ik_position_error * 1000:.4f} mm")
         print(f"IK/FK orientation error: {ik_orientation_error:.7f} rad")
