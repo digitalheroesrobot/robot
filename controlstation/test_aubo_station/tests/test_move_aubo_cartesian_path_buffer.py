@@ -41,6 +41,9 @@ JOINT_VELOCITY_LIMITS_RAD_S = [0.2] * 6
 # Type-6 timing semantics are not explicitly documented by the SDK.
 PATH_BUFFER_EVAL_TIME_S = 0.0
 
+# Keep this diagnostic run read-only; set False only when intentionally testing motion.
+READ_LIMITS_ONLY = True
+
 INITIAL_APPROACH_TIMEOUT_S = 180.0
 PATH_EXECUTION_TIMEOUT_S = 900.0
 POSITION_TOLERANCE_M = 0.001
@@ -345,6 +348,9 @@ def main():
 
         # Read-only diagnostic: report physical and active ARCS limits.
         print_joint_limits(config)
+        if READ_LIMITS_ONLY:
+            print("READ-ONLY LIMIT DIAGNOSTIC COMPLETE; no motion command was sent.")
+            return 0
 
         start = read_sample(robot)
         check_ready(start)
