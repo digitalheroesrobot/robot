@@ -268,7 +268,7 @@ def print_joint_limits(config):
          config.getLimitJointMaxAccelerations()),
     )
 
-    print("\\n========== ARCS JOINT LIMIT CONFIGURATION ==========")
+    print("\n========== ARCS JOINT LIMIT CONFIGURATION ==========")
     for label, values in limit_groups:
         values = list(values)
         if len(values) != 6:
@@ -281,7 +281,7 @@ def print_joint_limits(config):
             degrees = [math.degrees(value) for value in values]
             print("  [deg]: " + ", ".join(f"{value:.4f}" for value in degrees))
 
-    print("\\n========== PATH BUFFER EVAL LIMITS ==========")
+    print("\n========== PATH BUFFER EVAL LIMITS ==========")
     print("Requested joint velocity limits [rad/s]:",
           JOINT_VELOCITY_LIMITS_RAD_S)
     print("ARCS active joint velocity limits [rad/s]:",
@@ -290,7 +290,7 @@ def print_joint_limits(config):
           JOINT_ACCEL_LIMITS_RAD_S2)
     print("ARCS active joint acceleration limits [rad/s^2]:",
           list(config.getLimitJointMaxAccelerations()))
-    print("==================================================\\n")
+    print("==================================================\n")
 
 
 def main():
