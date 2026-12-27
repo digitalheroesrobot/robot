@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Build and validate a Cartesian path buffer from test.csv without moving the robot.
+"""Move to the first CSV TCP pose, then execute the Cartesian path buffer.
 
-This is a planning-only test. It deliberately never calls movePathBuffer().
+The initial approach uses moveJoint() after read-only state and IK/FK checks.
+The complete CSV path is then evaluated as PathBuffer_JointBSplineC (type 6).
+Execution requires a second explicit confirmation.
 """
 
 import csv
@@ -9,6 +11,7 @@ import getpass
 import math
 from pathlib import Path
 import sys
+import time
 
 import pyaubo_sdk
 
@@ -23,17 +26,29 @@ CSV_PATH = Path(__file__).with_name("test.csv")
 PATH_BUFFER_NAME = "csv_cartesian_bspline_test"
 
 # AUBO SDK PathBufferType.PathBuffer_JointBSplineC.
-# This buffer type accepts Cartesian poses and requires at least 3 points.
 PATH_BUFFER_JOINT_BSPLINE_CARTESIAN = 6
 
-# Planning constraints only; no motion command is issued by this script.
+# Conservative initial joint-space approach limits.
+INITIAL_MOVE_ACCEL_RAD_S2 = 0.2
+INITIAL_MOVE_VELOCITY_RAD_S = 0.2
+INITIAL_MOVE_BLEND_RADIUS_M = 0.0
+INITIAL_MOVE_DURATION_S = 0.0
+
+# Conservative joint constraints for Cartesian B-spline evaluation.
 JOINT_ACCEL_LIMITS_RAD_S2 = [0.2] * 6
 JOINT_VELOCITY_LIMITS_RAD_S = [0.2] * 6
 
-# The SDK documents t=0 as its internal default for path-buffer types 1-3.
-# Type 6 timing semantics are not explicitly documented; retain this as a
-# visible setting for the first planning-only compatibility test.
+# Type-6 timing semantics are not explicitly documented by the SDK.
 PATH_BUFFER_EVAL_TIME_S = 0.0
+
+INITIAL_APPROACH_TIMEOUT_S = 180.0
+PATH_EXECUTION_TIMEOUT_S = 900.0
+POSITION_TOLERANCE_M = 0.001
+ORIENTATION_TOLERANCE_RAD = 0.01
+IK_POSITION_TOLERANCE_M = 0.0005
+IK_ORIENTATION_TOLERANCE_RAD = 0.005
+SETTLE_TIME_S = 0.5
+SAMPLE_PERIOD_S = 0.02
 
 
 def quaternion_to_zyx_euler(qx, qy, qz, qw):
@@ -59,6 +74,30 @@ def quaternion_to_zyx_euler(qx, qy, qz, qw):
         1.0 - 2.0 * (qy * qy + qz * qz),
     )
     return [roll, pitch, yaw]
+
+
+def euler_zyx_to_quaternion(roll, pitch, yaw):
+    """Convert roll, pitch, yaw to quaternion [x, y, z, w]."""
+    cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
+    cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
+    cy, sy = math.cos(yaw / 2.0), math.sin(yaw / 2.0)
+    return [
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    ]
+
+
+def distance3(a, b):
+    return math.sqrt(sum((a[i] - b[i]) ** 2 for i in range(3)))
+
+
+def rotation_distance(a, b):
+    qa = euler_zyx_to_quaternion(*a)
+    qb = euler_zyx_to_quaternion(*b)
+    dot = abs(sum(qa[i] * qb[i] for i in range(4)))
+    return 2.0 * math.acos(max(-1.0, min(1.0, dot)))
 
 
 def unwrap_angle_near(angle, reference):
@@ -108,7 +147,6 @@ def load_cartesian_waypoints(path):
                     for i in range(3)
                 ]
 
-            # AUBO Cartesian pose: [x, y, z, rx, ry, rz], metres and radians.
             waypoints.append(position + euler)
 
     if len(waypoints) < 3:
@@ -120,6 +158,84 @@ def load_cartesian_waypoints(path):
     return waypoints
 
 
+def read_sample(robot):
+    state = robot.getRobotState()
+    return {
+        "time": time.monotonic(),
+        "tcp": list(state.getTcpPose()),
+        "joints": list(state.getJointPositions()),
+        "steady": bool(state.isSteady()),
+        "collision": bool(state.isCollisionOccurred()),
+        "within_limits": bool(state.isWithinSafetyLimits()),
+        "safety": state.getSafetyModeType(),
+        "mode": state.getRobotModeType(),
+        "power": bool(state.isPowerOn()),
+    }
+
+
+def check_ready(sample):
+    if sample["mode"] != pyaubo_sdk.RobotModeType.Running:
+        raise RuntimeError("Robot mode is not Running")
+    if sample["safety"] != pyaubo_sdk.SafetyModeType.Normal:
+        raise RuntimeError("Safety mode is not Normal")
+    if not sample["power"] or not sample["steady"]:
+        raise RuntimeError("Robot must be powered and steady")
+    if sample["collision"] or not sample["within_limits"]:
+        raise RuntimeError("Collision or safety-limit condition is active")
+    if len(sample["tcp"]) != 6 or len(sample["joints"]) != 6:
+        raise RuntimeError("Expected six-axis TCP and joint state")
+
+
+def wait_for_pose(robot, motion, target_pose, timeout_s, phase_name):
+    deadline = time.monotonic() + timeout_s
+    settled_since = None
+    last_sample = None
+
+    while time.monotonic() < deadline:
+        sample = read_sample(robot)
+        last_sample = sample
+
+        if sample["collision"] or not sample["within_limits"]:
+            raise RuntimeError(f"Safety condition detected during {phase_name}")
+
+        position_error = distance3(sample["tcp"], target_pose)
+        orientation_error = rotation_distance(
+            sample["tcp"][3:6], target_pose[3:6]
+        )
+        queues_empty = (
+            motion.getQueueSize() == 0
+            and motion.getTrajectoryQueueSize() == 0
+        )
+        settled = (
+            sample["steady"]
+            and queues_empty
+            and position_error <= POSITION_TOLERANCE_M
+            and orientation_error <= ORIENTATION_TOLERANCE_RAD
+        )
+
+        if settled:
+            if settled_since is None:
+                settled_since = sample["time"]
+            elif sample["time"] - settled_since >= SETTLE_TIME_S:
+                return sample
+        else:
+            settled_since = None
+
+        time.sleep(SAMPLE_PERIOD_S)
+
+    if last_sample is None:
+        raise RuntimeError(f"No robot state samples during {phase_name}")
+
+    raise TimeoutError(
+        f"{phase_name} did not settle at target; "
+        f"position error={distance3(last_sample['tcp'], target_pose) * 1000:.2f} mm, "
+        f"orientation error={rotation_distance(last_sample['tcp'][3:6], target_pose[3:6]):.5f} rad, "
+        f"steady={last_sample['steady']}, "
+        f"motion_queue={motion.getQueueSize()}, "
+        f"trajectory_queue={motion.getTrajectoryQueueSize()}"
+    )
+
+
 def require_path_buffer_api(motion):
     required_methods = (
         "pathBufferFree",
@@ -127,11 +243,9 @@ def require_path_buffer_api(motion):
         "pathBufferAppend",
         "pathBufferEval",
         "pathBufferValid",
+        "movePathBuffer",
     )
-    missing = [
-        name for name in required_methods
-        if not hasattr(motion, name)
-    ]
+    missing = [name for name in required_methods if not hasattr(motion, name)]
     if missing:
         raise RuntimeError(
             "Installed pyaubo_sdk does not expose required path-buffer "
@@ -142,21 +256,35 @@ def require_path_buffer_api(motion):
 def main():
     rpc = pyaubo_sdk.RpcClient()
     connected = False
+    motion = None
     buffer_allocated = False
-    keep_buffer = False
+    motion_command_sent = False
+    path_completed = False
 
     try:
         if not CSV_PATH.is_file():
             raise FileNotFoundError(f"CSV file not found: {CSV_PATH}")
 
         waypoints = load_cartesian_waypoints(CSV_PATH)
-        print("========== CARTESIAN PATH BUFFER BUILD TEST ==========")
+        first_pose = waypoints[0]
+        final_pose = waypoints[-1]
+
+        print("========== CARTESIAN PATH BUFFER MOTION TEST ==========")
         print("CSV:", CSV_PATH)
         print("Waypoint count:", len(waypoints))
         print("Path buffer:", PATH_BUFFER_NAME)
         print("Buffer type: PathBuffer_JointBSplineC (6)")
-        print("Minimum waypoint requirement: 3")
-        print("No robot motion will be commanded.")
+        print("Initial approach: moveJoint()")
+        print("Path execution: movePathBuffer()")
+        print("CSV column 't' is not used by this test.")
+        print("Initial move limits [rad/s, rad/s^2]:",
+              INITIAL_MOVE_VELOCITY_RAD_S,
+              INITIAL_MOVE_ACCEL_RAD_S2)
+        print("Path joint velocity limits [rad/s]:",
+              JOINT_VELOCITY_LIMITS_RAD_S)
+        print("Path joint acceleration limits [rad/s^2]:",
+              JOINT_ACCEL_LIMITS_RAD_S2)
+        print("Type-6 pathBufferEval t:", PATH_BUFFER_EVAL_TIME_S)
 
         rpc.setRequestTimeout(REQUEST_TIMEOUT_MS)
         rc = rpc.connect(ROBOT_IP, ROBOT_PORT)
@@ -171,16 +299,85 @@ def main():
 
         robot = rpc.getRobotInterface(ROBOT_NAME)
         motion = robot.getMotionControl()
+        algorithm = robot.getRobotAlgorithm()
         require_path_buffer_api(motion)
 
-        print("SDK path-buffer methods: available")
-        print("Joint acceleration limits [rad/s^2]:",
-              JOINT_ACCEL_LIMITS_RAD_S2)
-        print("Joint velocity limits [rad/s]:",
-              JOINT_VELOCITY_LIMITS_RAD_S)
-        print("pathBufferEval t [s]:", PATH_BUFFER_EVAL_TIME_S)
+        start = read_sample(robot)
+        check_ready(start)
 
-        # Replace a stale test buffer with a fresh one.
+        target_joints, ik_error = algorithm.inverseKinematics(
+            start["joints"], first_pose
+        )
+        if ik_error != 0:
+            raise RuntimeError(
+                f"First waypoint IK failed: {ik_error}; no motion command sent"
+            )
+        target_joints = list(target_joints)
+
+        fk_pose, fk_error = algorithm.forwardKinematics(target_joints)
+        if fk_error != 0:
+            raise RuntimeError(
+                f"IK/FK verification failed: {fk_error}; no motion command sent"
+            )
+        fk_pose = list(fk_pose)
+
+        ik_position_error = distance3(fk_pose, first_pose)
+        ik_orientation_error = rotation_distance(
+            fk_pose[3:6], first_pose[3:6]
+        )
+        if (ik_position_error > IK_POSITION_TOLERANCE_M
+                or ik_orientation_error > IK_ORIENTATION_TOLERANCE_RAD):
+            raise RuntimeError(
+                "IK solution does not reproduce the first CSV TCP pose: "
+                f"position={ik_position_error * 1000:.3f} mm, "
+                f"orientation={ik_orientation_error:.6f} rad; "
+                "no motion command sent"
+            )
+
+        initial_position_error = distance3(start["tcp"], first_pose)
+        initial_orientation_error = rotation_distance(
+            start["tcp"][3:6], first_pose[3:6]
+        )
+        print("\n========== READ-ONLY START-POINT CHECK ==========")
+        print("Measured TCP [m, ZYX Euler rad]:",
+              [round(value, 7) for value in start["tcp"]])
+        print("CSV first TCP [m, ZYX Euler rad]:",
+              [round(value, 7) for value in first_pose])
+        print("IK target joints [rad]:",
+              [round(value, 6) for value in target_joints])
+        print(f"IK/FK position error: {ik_position_error * 1000:.3f} mm")
+        print(f"IK/FK orientation error: {ik_orientation_error:.6f} rad")
+        print(f"Current-to-start position difference: {initial_position_error * 1000:.2f} mm")
+        print(f"Current-to-start orientation difference: {initial_orientation_error:.6f} rad")
+
+        if input(
+            "\nARCS virtual robot will approach the first CSV pose with "
+            "moveJoint(). Type MOVE to continue: "
+        ).strip() != "MOVE":
+            print("Cancelled; no motion command was sent.")
+            return 0
+
+        motion_command_sent = True
+        rc = motion.moveJoint(
+            target_joints,
+            INITIAL_MOVE_ACCEL_RAD_S2,
+            INITIAL_MOVE_VELOCITY_RAD_S,
+            INITIAL_MOVE_BLEND_RADIUS_M,
+            INITIAL_MOVE_DURATION_S,
+        )
+        print("moveJoint result:", rc)
+        if rc != 0:
+            raise RuntimeError(f"Initial moveJoint was rejected: {rc}")
+
+        first_reached = wait_for_pose(
+            robot, motion, first_pose,
+            INITIAL_APPROACH_TIMEOUT_S, "initial moveJoint approach"
+        )
+        motion_command_sent = False
+        print("Initial approach reached and settled at the first CSV pose.")
+        print("Measured TCP:", [round(value, 7) for value in first_reached["tcp"]])
+
+        # Build the buffer only after the robot has reached its first waypoint.
         try:
             motion.pathBufferFree(PATH_BUFFER_NAME)
         except Exception:
@@ -214,32 +411,70 @@ def main():
         valid = bool(motion.pathBufferValid(PATH_BUFFER_NAME))
         print("pathBufferValid:", valid)
         if not valid:
-            raise RuntimeError(
-                "ARCS did not mark the Cartesian path buffer as valid"
-            )
+            raise RuntimeError("ARCS did not mark the path buffer as valid")
 
-        keep_buffer = True
-        print("\nCARTESIAN PATH BUFFER BUILD RESULT: PASS")
-        print(f"All {len(waypoints)} CSV waypoints were submitted.")
-        print("The evaluated buffer is left allocated in ARCS for inspection.")
-        print("No movePathBuffer() call was made; the robot was not moved.")
+        print("\n========== PATH BUFFER READY ==========")
+        print(f"All {len(waypoints)} Cartesian waypoints were submitted.")
+        print("The first buffer waypoint matches the moveJoint approach target.")
+        print("The path buffer has been evaluated and validated.")
+        print("No CSV timestamp values are applied by this script.")
+
+        if input(
+            "\nARCS virtual robot will execute the complete Cartesian path "
+            "buffer. Type EXECUTE to continue: "
+        ).strip() != "EXECUTE":
+            print("Cancelled; path buffer was built but not executed.")
+            return 0
+
+        motion_command_sent = True
+        rc = motion.movePathBuffer(PATH_BUFFER_NAME)
+        print("movePathBuffer result:", rc)
+        if rc != 0:
+            raise RuntimeError(f"movePathBuffer was rejected: {rc}")
+
+        final_sample = wait_for_pose(
+            robot, motion, final_pose,
+            PATH_EXECUTION_TIMEOUT_S, "Cartesian path-buffer execution"
+        )
+        path_completed = True
+        motion_command_sent = False
+
+        print("\n========== CARTESIAN PATH BUFFER RESULT ==========")
+        print("Final measured TCP:", [round(value, 7) for value in final_sample["tcp"]])
+        print(f"Final position error: {distance3(final_sample['tcp'], final_pose) * 1000:.3f} mm")
+        print(f"Final orientation error: {rotation_distance(final_sample['tcp'][3:6], final_pose[3:6]):.6f} rad")
+        print("Robot steady:", final_sample["steady"])
+        print("Collision detected:", final_sample["collision"])
+        print("Within safety limits:", final_sample["within_limits"])
+        print("CARTESIAN PATH BUFFER EXECUTION: PASS")
         return 0
 
     except Exception as exc:
         print(
-            f"\nCARTESIAN PATH BUFFER BUILD ERROR: "
-            f"{type(exc).__name__}: {exc}",
+            f"\nCARTESIAN PATH BUFFER ERROR: {type(exc).__name__}: {exc}",
             file=sys.stderr,
         )
+        if motion_command_sent and not path_completed:
+            print(
+                "Motion completion is unconfirmed. Do not rerun or send "
+                "another motion command; inspect the ARCS state first.",
+                file=sys.stderr,
+            )
         return 1
 
     finally:
-        if buffer_allocated and not keep_buffer:
+        if buffer_allocated and path_completed:
             try:
                 motion.pathBufferFree(PATH_BUFFER_NAME)
-                print("Failed test buffer released.")
+                print("Completed path buffer released.")
             except Exception as exc:
                 print(f"Buffer cleanup warning: {exc}", file=sys.stderr)
+        elif buffer_allocated:
+            print(
+                "Path buffer retained in ARCS because execution did not "
+                "complete with confirmed endpoint.",
+                file=sys.stderr,
+            )
 
         if connected:
             try:
