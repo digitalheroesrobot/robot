@@ -253,6 +253,46 @@ def require_path_buffer_api(motion):
         )
 
 
+def print_joint_limits(config):
+    """Print physical and currently active ARCS joint limits without changing them."""
+    limit_groups = (
+        ("Physical position minimum [rad]", config.getJointMinPositions()),
+        ("Physical position maximum [rad]", config.getJointMaxPositions()),
+        ("ARCS active position minimum [rad]", config.getLimitJointMinPositions()),
+        ("ARCS active position maximum [rad]", config.getLimitJointMaxPositions()),
+        ("Physical maximum speed [rad/s]", config.getJointMaxSpeeds()),
+        ("ARCS active maximum speed [rad/s]", config.getLimitJointMaxSpeeds()),
+        ("Physical maximum acceleration [rad/s^2]",
+         config.getJointMaxAccelerations()),
+        ("ARCS active maximum acceleration [rad/s^2]",
+         config.getLimitJointMaxAccelerations()),
+    )
+
+    print("\\n========== ARCS JOINT LIMIT CONFIGURATION ==========")
+    for label, values in limit_groups:
+        values = list(values)
+        if len(values) != 6:
+            raise RuntimeError(
+                f"{label} returned {len(values)} values; expected 6"
+            )
+        print(f"{label}:")
+        print("  " + ", ".join(f"{value:.9f}" for value in values))
+        if "position" in label.lower():
+            degrees = [math.degrees(value) for value in values]
+            print("  [deg]: " + ", ".join(f"{value:.4f}" for value in degrees))
+
+    print("\\n========== PATH BUFFER EVAL LIMITS ==========")
+    print("Requested joint velocity limits [rad/s]:",
+          JOINT_VELOCITY_LIMITS_RAD_S)
+    print("ARCS active joint velocity limits [rad/s]:",
+          list(config.getLimitJointMaxSpeeds()))
+    print("Requested joint acceleration limits [rad/s^2]:",
+          JOINT_ACCEL_LIMITS_RAD_S2)
+    print("ARCS active joint acceleration limits [rad/s^2]:",
+          list(config.getLimitJointMaxAccelerations()))
+    print("==================================================\\n")
+
+
 def main():
     rpc = pyaubo_sdk.RpcClient()
     connected = False
@@ -300,7 +340,11 @@ def main():
         robot = rpc.getRobotInterface(ROBOT_NAME)
         motion = robot.getMotionControl()
         algorithm = robot.getRobotAlgorithm()
+        config = robot.getRobotConfig()
         require_path_buffer_api(motion)
+
+        # Read-only diagnostic: report physical and active ARCS limits.
+        print_joint_limits(config)
 
         start = read_sample(robot)
         check_ready(start)
