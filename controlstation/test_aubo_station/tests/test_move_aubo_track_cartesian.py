@@ -33,8 +33,10 @@ MOTION_TIMEOUT_S = 30.0
 INITIAL_APPROACH_JOINT_ACCEL_RAD_S2 = 0.2
 INITIAL_APPROACH_JOINT_SPEED_RAD_S = 0.2
 JOINT_SPEED_FRACTION = 0.50
-JOINT_ACCELERATION_FRACTION = 0.20
-MIN_TRACK_INTERVAL_S = 0.02
+JOINT_ACCELERATION_FRACTION = 0.50
+MIN_TRACK_INTERVAL_S = 0.0
+TIMING_CONVERGENCE_TOLERANCE = 1.0001
+TIMING_MAX_ITERATIONS = 200
 IK_POSITION_TOLERANCE_M = 0.0005
 IK_ORIENTATION_TOLERANCE_RAD = 0.005
 INITIAL_APPROACH_TIMEOUT_S = 120.0
@@ -158,7 +160,7 @@ def load_csv_path(path):
 
 
 def calculate_joint_limited_intervals(points, algorithm, robot_config, first_joints):
-    """Precompute IK and conservative segment times from active joint limits."""
+    """Keep CSV timing unless 50% joint speed/acceleration limits require stretching."""
     max_speeds = list(robot_config.getLimitJointMaxSpeeds())
     max_accelerations = list(robot_config.getLimitJointMaxAccelerations())
     cycle_time = float(robot_config.getCycletime())
@@ -209,22 +211,118 @@ def calculate_joint_limited_intervals(points, algorithm, robot_config, first_joi
         joint_path.append(target_joints)
         seed = target_joints
 
-    intervals = []
-    for index in range(1, len(joint_path)):
-        delta = [
-            abs(joint_path[index][axis] - joint_path[index - 1][axis])
-            for axis in range(6)
-        ]
-        required_times = [cycle_time, MIN_TRACK_INTERVAL_S]
-        for axis in range(6):
-            # Conservative rest-to-rest quintic bounds for each joint segment.
-            required_times.append(1.875 * delta[axis] / speed_limits[axis])
-            required_times.append(
-                math.sqrt(5.7735026919 * delta[axis] / acceleration_limits[axis])
-            )
-        intervals.append(max(required_times))
+    csv_intervals = [
+        points[index + 1]["t"] - points[index]["t"]
+        for index in range(len(points) - 1)
+    ]
+    if any(not math.isfinite(dt) or dt <= 0.0 for dt in csv_intervals):
+        raise RuntimeError("CSV timestamps must be strictly increasing")
 
-    return joint_path, intervals, max_speeds, max_accelerations, cycle_time
+    intervals = [max(dt, cycle_time, MIN_TRACK_INTERVAL_S) for dt in csv_intervals]
+    original_intervals = list(intervals)
+
+    def segment_velocities():
+        return [
+            [
+                (joint_path[i + 1][axis] - joint_path[i][axis]) / intervals[i]
+                for axis in range(6)
+            ]
+            for i in range(len(intervals))
+        ]
+
+    converged = False
+    for _ in range(TIMING_MAX_ITERATIONS):
+        changed = False
+        velocities = segment_velocities()
+
+        for i, velocity in enumerate(velocities):
+            ratio = max(
+                abs(velocity[axis]) / speed_limits[axis]
+                for axis in range(6)
+            )
+            if ratio > TIMING_CONVERGENCE_TOLERANCE:
+                intervals[i] *= ratio * 1.001
+                changed = True
+
+        velocities = segment_velocities()
+        for i in range(1, len(velocities)):
+            dt_mid = 0.5 * (intervals[i - 1] + intervals[i])
+            ratio = max(
+                abs(velocities[i][axis] - velocities[i - 1][axis])
+                / dt_mid / acceleration_limits[axis]
+                for axis in range(6)
+            )
+            if ratio > TIMING_CONVERGENCE_TOLERANCE:
+                scale = math.sqrt(ratio) * 1.001
+                intervals[i - 1] *= scale
+                intervals[i] *= scale
+                changed = True
+
+        velocities = segment_velocities()
+        start_ratio = max(
+            2.0 * abs(velocities[0][axis]) / intervals[0]
+            / acceleration_limits[axis]
+            for axis in range(6)
+        )
+        if start_ratio > TIMING_CONVERGENCE_TOLERANCE:
+            intervals[0] *= math.sqrt(start_ratio) * 1.001
+            changed = True
+
+        velocities = segment_velocities()
+        end_ratio = max(
+            2.0 * abs(velocities[-1][axis]) / intervals[-1]
+            / acceleration_limits[axis]
+            for axis in range(6)
+        )
+        if end_ratio > TIMING_CONVERGENCE_TOLERANCE:
+            intervals[-1] *= math.sqrt(end_ratio) * 1.001
+            changed = True
+
+        if not changed:
+            converged = True
+            break
+
+    if not converged:
+        raise RuntimeError(
+            "CSV timing could not satisfy 50% joint speed/acceleration limits "
+            f"within {TIMING_MAX_ITERATIONS} iterations; no motion command sent."
+        )
+
+    velocities = segment_velocities()
+    max_speed_ratio = max(
+        abs(velocities[i][axis]) / speed_limits[axis]
+        for i in range(len(velocities)) for axis in range(6)
+    )
+    max_acceleration_ratio = max(
+        max(
+            2.0 * abs(velocities[0][axis]) / intervals[0]
+            / acceleration_limits[axis]
+            for axis in range(6)
+        ),
+        max(
+            2.0 * abs(velocities[-1][axis]) / intervals[-1]
+            / acceleration_limits[axis]
+            for axis in range(6)
+        ),
+        max(
+            abs(velocities[i][axis] - velocities[i - 1][axis])
+            / (0.5 * (intervals[i - 1] + intervals[i]))
+            / acceleration_limits[axis]
+            for i in range(1, len(velocities)) for axis in range(6)
+        ) if len(velocities) > 1 else 0.0,
+    )
+    if max_speed_ratio > 1.0005 or max_acceleration_ratio > 1.0005:
+        raise RuntimeError(
+            "Final timing validation failed: "
+            f"speed ratio={max_speed_ratio:.4f}, "
+            f"acceleration ratio={max_acceleration_ratio:.4f}; "
+            "no motion command sent."
+        )
+
+    return (
+        joint_path, intervals, max_speeds, max_accelerations, cycle_time,
+        original_intervals, max_speed_ratio, max_acceleration_ratio,
+    )
 
 
 def read_sample(robot):
@@ -337,13 +435,25 @@ def main():
         print(f"IK/FK orientation error: {ik_orientation_error:.7f} rad")
         print(f"Start position difference: {start_position_error * 1000:.2f} mm")
         print(f"Start orientation difference: {start_orientation_error:.4f} rad")
-        joint_path, track_intervals, joint_max_speeds, joint_max_accelerations, servo_cycle = (
-            calculate_joint_limited_intervals(
-                points, algorithm, robot_config, target_joints
-            )
+        (
+            joint_path, track_intervals, joint_max_speeds,
+            joint_max_accelerations, servo_cycle, csv_intervals,
+            max_speed_ratio, max_acceleration_ratio,
+        ) = calculate_joint_limited_intervals(
+            points, algorithm, robot_config, target_joints
         )
-        print(f"CSV timestamp span (metadata only): "
+        print(f"CSV timestamp span: "
               f"{points[-1]['t'] - points[0]['t']:.6f} s")
+        print(f"Original CSV interval range: "
+              f"{min(csv_intervals):.6f} to {max(csv_intervals):.6f} s")
+        print(f"Adjusted interval range: "
+              f"{min(track_intervals):.6f} to {max(track_intervals):.6f} s")
+        print(f"CSV duration: {sum(csv_intervals):.6f} s; "
+              f"adjusted duration: {sum(track_intervals):.6f} s")
+        print(f"Peak joint speed usage: {max_speed_ratio * 100:.2f}% "
+              "of the configured 50% limits")
+        print(f"Peak joint acceleration usage: "
+              f"{max_acceleration_ratio * 100:.2f}% of the configured 50% limits")
         print("Active joint max speeds [rad/s]:",
               [round(value, 4) for value in joint_max_speeds])
         print("Active joint max accelerations [rad/s^2]:",
@@ -356,7 +466,7 @@ def main():
         print(f"smooth_scale: {SMOOTH_SCALE}")
         print(f"delay_scale: {DELAY_SCALE}")
         print("All CSV rows are retained; group boundaries do not stop the stream.")
-        print("CSV t is metadata only; track timing is calculated from joint limits.")
+        print("CSV t is the base timing; only intervals violating 50% joint limits are stretched.")
         print("world_x_m is not used as the TCP pose; spray_on is metadata only.")
         print(
             "If needed, the robot first approaches the first CSV pose using "
@@ -449,7 +559,7 @@ def main():
 
         last_call_time = time.monotonic()
         for index in range(1, len(points)):
-            interval = track_intervals[index - 1]
+            interval = track_intervals[min(index, len(track_intervals) - 1)]
             scheduled_time += interval
             wait_time = scheduled_time - time.monotonic()
             if wait_time > 0.0:
