@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Approach the first TCP waypoint in test.csv on an ARCS AUBO i5.
 
-This file only tests CSV TCP conversion, first-point IK, and the initial
-joint-space approach. It does not stream or execute the remaining CSV path.
+This file tests CSV TCP conversion, first-point IK/FK validation, and a
+single trackCartesian command to approach the first CSV TCP waypoint. It does
+not stream or execute the remaining CSV path.
 """
 
 import csv
@@ -23,8 +24,9 @@ REQUEST_TIMEOUT_MS = 60000
 
 CSV_PATH = Path(__file__).with_name("test.csv")
 
-INITIAL_APPROACH_JOINT_ACCEL_RAD_S2 = 0.2
-INITIAL_APPROACH_JOINT_SPEED_RAD_S = 0.2
+TRACK_CARTESIAN_INTERVAL_S = 0.01
+TRACK_CARTESIAN_SMOOTH_SCALE = 0.5
+TRACK_CARTESIAN_DELAY_SCALE = 1.0
 INITIAL_APPROACH_TIMEOUT_S = 120.0
 INITIAL_APPROACH_POSITION_TOLERANCE_M = 0.001
 INITIAL_APPROACH_ORIENTATION_TOLERANCE_RAD = 0.01
@@ -215,8 +217,9 @@ def main():
         print(f"IK/FK orientation error: {ik_orientation_error:.7f} rad")
         print(f"Initial position difference: {position_error * 1000:.2f} mm")
         print(f"Initial orientation difference: {orientation_error:.6f} rad")
-        print(f"Joint speed: {INITIAL_APPROACH_JOINT_SPEED_RAD_S:.3f} rad/s")
-        print(f"Joint acceleration: {INITIAL_APPROACH_JOINT_ACCEL_RAD_S2:.3f} rad/s^2")
+        print(f"trackCartesian interval: {TRACK_CARTESIAN_INTERVAL_S:.3f} s")
+        print(f"trackCartesian smooth_scale: {TRACK_CARTESIAN_SMOOTH_SCALE:.3f}")
+        print(f"trackCartesian delay_scale: {TRACK_CARTESIAN_DELAY_SCALE:.3f}")
 
         if not approach_needed:
             print("Already at the first CSV TCP pose; no motion is necessary.")
@@ -224,22 +227,22 @@ def main():
             return 0
 
         if input(
-            "\nARCS virtual robot will move to the first TCP waypoint only. "
+            "\nARCS virtual robot will approach the first TCP waypoint using " 
+            "trackCartesian only. "
             "Type MOVE to continue: "
         ).strip() != "MOVE":
             print("Cancelled; no motion command was sent.")
             return 0
 
         motion_command_sent = True
-        rc = motion.moveJoint(
-            target_joints,
-            INITIAL_APPROACH_JOINT_ACCEL_RAD_S2,
-            INITIAL_APPROACH_JOINT_SPEED_RAD_S,
-            0.0,
-            0.0,
+        rc = motion.trackCartesian(
+            target_pose,
+            TRACK_CARTESIAN_INTERVAL_S,
+            TRACK_CARTESIAN_SMOOTH_SCALE,
+            TRACK_CARTESIAN_DELAY_SCALE,
         )
         if rc != 0:
-            raise RuntimeError(f"Initial moveJoint was rejected: {rc}")
+            raise RuntimeError(f"Initial trackCartesian was rejected: {rc}")
 
         deadline = time.monotonic() + INITIAL_APPROACH_TIMEOUT_S
         settled_since = None
