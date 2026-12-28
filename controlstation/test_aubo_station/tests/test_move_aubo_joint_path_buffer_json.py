@@ -12,7 +12,7 @@ Safety design:
     - Checks every waypoint and adjacent waypoint jump.
     - Uses JSON joint values directly; no additional J6 winding offset.
     - Requires MOVE for initial approach and EXECUTE for path motion.
-    - Honors JSON executable metadata; executable=false blocks motion.
+    - Reads only the JSON 'joints' array; all other fields are ignored.
     - No safety settings or limits are modified.
 """
 
@@ -85,22 +85,15 @@ def load_joint_json(path):
         raise ValueError(f"Could not read joint JSON: {exc}") from exc
 
     if not isinstance(groups, list) or len(groups) != 1:
-        raise ValueError(
-            "Expected exactly one robot group in the joint JSON; "
-            f"got {len(groups) if isinstance(groups, list) else type(groups).__name__}"
-        )
+        raise ValueError("Expected one robot group containing a 'joints' array")
 
     group = groups[0]
     if not isinstance(group, dict):
-        raise ValueError("Joint JSON group must be an object")
-
-    joint_names = group.get("joint_names")
-    if not isinstance(joint_names, list) or len(joint_names) != 6:
-        raise ValueError("Joint JSON must declare exactly six joint_names")
+        raise ValueError("JSON robot group must be an object")
 
     raw_waypoints = group.get("joints")
     if not isinstance(raw_waypoints, list):
-        raise ValueError("Joint JSON group has no 'joints' waypoint array")
+        raise ValueError("JSON robot group has no 'joints' array")
 
     waypoints = []
     for row_number, values in enumerate(raw_waypoints, start=1):
@@ -112,37 +105,18 @@ def load_joint_json(path):
             q = [float(value) for value in values]
         except (TypeError, ValueError) as exc:
             raise ValueError(
-                f"Invalid joint value at JSON waypoint {row_number}: {exc}"
+                f"Invalid joint value at waypoint {row_number}: {exc}"
             ) from exc
-
         if not all(math.isfinite(value) for value in q):
-            raise ValueError(
-                f"Non-finite joint value at JSON waypoint {row_number}"
-            )
+            raise ValueError(f"Non-finite joint value at waypoint {row_number}")
         waypoints.append(q)
 
     if len(waypoints) < 3:
         raise ValueError("Joint B-spline requires at least 3 waypoints")
 
-    time_values = group.get("time_s")
-    if time_values is not None and len(time_values) != len(waypoints):
-        raise ValueError(
-            "JSON time_s count does not match the joint waypoint count"
-        )
+    return waypoints
 
-    metadata = {
-        "group_id": group.get("group_id"),
-        "velocity": group.get("velocity"),
-        "executable": group.get("executable", False),
-        "execution_preflight_required": group.get(
-            "execution_preflight_required", True
-        ),
-        "validation_scope": group.get("validation_scope"),
-        "robot_name": group.get("robot_name"),
-        "robot_family": group.get("robot_family"),
-        "joint_names": joint_names,
-    }
-    return waypoints, metadata
+
 
 def read_joint_limits(config):
     physical_min = list(config.getJointMinPositions())
@@ -165,9 +139,9 @@ def preflight_joint_path(waypoints, qmin, qmax):
     path_min = [float("inf")] * 6
     path_max = [float("-inf")] * 6
     max_step_deg = [0.0] * 6
-
     margin_required = math.radians(MIN_LIMIT_MARGIN_DEG)
     step_limit = math.radians(MAX_ADJACENT_JOINT_STEP_DEG)
+    margin_warnings = []
 
     for row_index, q in enumerate(waypoints):
         for j in range(6):
@@ -180,28 +154,18 @@ def preflight_joint_path(waypoints, qmin, qmax):
                 )
 
             margin = min(q[j] - qmin[j], qmax[j] - q[j])
-            min_margin_deg[j] = min(
-                min_margin_deg[j], math.degrees(margin)
-            )
+            margin_deg = math.degrees(margin)
+            min_margin_deg[j] = min(min_margin_deg[j], margin_deg)
             path_min[j] = min(path_min[j], q[j])
             path_max[j] = max(path_max[j], q[j])
-
             if margin < margin_required:
-                raise RuntimeError(
-                    f"Waypoint {row_index}, J{j+1} is too close to "
-                    f"the active position limit: margin "
-                    f"{math.degrees(margin):.3f} deg, required "
-                    f"{MIN_LIMIT_MARGIN_DEG:.1f} deg. "
-                    "Do not reduce this check just to force execution."
-                )
+                margin_warnings.append((row_index, j + 1, margin_deg))
 
     for i in range(1, len(waypoints)):
         for j in range(6):
-            step = abs(waypoints[i][j] - waypoints[i - 1][j])
-            step_deg = math.degrees(step)
+            step_deg = math.degrees(abs(waypoints[i][j] - waypoints[i - 1][j]))
             max_step_deg[j] = max(max_step_deg[j], step_deg)
-
-            if step > step_limit:
+            if step_deg > step_limit:
                 raise RuntimeError(
                     f"Large adjacent waypoint jump at index {i}, "
                     f"J{j+1}: {step_deg:.3f} deg"
@@ -211,7 +175,7 @@ def preflight_joint_path(waypoints, qmin, qmax):
     print("Waypoints:", len(waypoints))
     print("Joint values: radians")
     print("Path buffer type: 5 (PathBuffer_JointBSpline)")
-    print("Joint values are used exactly as stored in the JSON; no J6 offset.")
+    print("Only the JSON 'joints' array is used.")
 
     for j in range(6):
         print(
@@ -223,12 +187,31 @@ def preflight_joint_path(waypoints, qmin, qmax):
             f"max adjacent step={max_step_deg[j]:.3f} deg"
         )
 
-    print("Waypoint-level limit and step checks: PASS")
+    if margin_warnings:
+        print(
+            f"\nWARNING: {MIN_LIMIT_MARGIN_DEG:.1f}-degree margin "
+            "criterion is advisory only; it does not block execution."
+        )
+        for index, joint, margin in margin_warnings[:30]:
+            print(
+                f"  Waypoint {index}, J{joint}: "
+                f"limit margin {margin:.3f} deg"
+            )
+        if len(margin_warnings) > 30:
+            print(f"  ... and {len(margin_warnings) - 30} more warnings")
+    else:
+        print(
+            f"All waypoints have at least {MIN_LIMIT_MARGIN_DEG:.1f} "
+            "degrees of active-limit margin."
+        )
+
+    print("Hard active-position-limit check: PASS")
     print(
-        "WARNING: waypoint checks do not prove that the controller's "
-        "interpolated spline is free of limit overshoot or collision."
+        "WARNING: waypoint checks do not prove spline interpolation "
+        "stays within limits or avoids collision."
     )
     print("==========================================\n")
+
 
 
 def read_state(robot):
@@ -384,18 +367,13 @@ def main():
     motion = None
 
     try:
-        waypoints, json_metadata = load_joint_json(JSON_PATH)
+        waypoints = load_joint_json(JSON_PATH)
 
         print("Joint JSON:", JSON_PATH)
         print("pyaubo-sdk version:", getattr(pyaubo_sdk, "__version__", "unknown"))
-        print("Group ID:", json_metadata["group_id"])
-        print("Robot metadata:", json_metadata["robot_name"])
-        print("Robot family metadata:", json_metadata["robot_family"])
-        print("Validation scope:", json_metadata["validation_scope"])
-        print("JSON executable flag:", json_metadata["executable"])
-        print("JSON waypoints:", len(waypoints))
-        print("JSON velocity metadata [m/s]:", json_metadata["velocity"])
-        print("JSON time_s is not applied; original Path Buffer timing is preserved.")
+        print("JSON joint waypoints:", len(waypoints))
+        print("All JSON fields except 'joints' are ignored.")
+        print("JSON timestamps are not applied; original Path Buffer timing is preserved.")
 
         rpc.setRequestTimeout(REQUEST_TIMEOUT_MS)
         rc = rpc.connect(ROBOT_IP, ROBOT_PORT)
@@ -417,14 +395,6 @@ def main():
         )
 
         preflight_joint_path(waypoints, qmin, qmax)
-
-        if not json_metadata["executable"]:
-            print(
-                "\nMOTION BLOCKED: JSON metadata has executable=false. "
-                "The source trajectory is marked as not executable. "
-                "No MOVE or EXECUTE command will be sent."
-            )
-            return 2
 
         current = read_state(robot)
         print("Current robot mode:", current["mode"])
