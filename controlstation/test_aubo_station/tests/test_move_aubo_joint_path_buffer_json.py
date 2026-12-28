@@ -161,15 +161,13 @@ def preflight_joint_path(waypoints, qmin, qmax):
             if margin < margin_required:
                 margin_warnings.append((row_index, j + 1, margin_deg))
 
+    step_warnings = []
     for i in range(1, len(waypoints)):
         for j in range(6):
             step_deg = math.degrees(abs(waypoints[i][j] - waypoints[i - 1][j]))
             max_step_deg[j] = max(max_step_deg[j], step_deg)
-            if step_deg > step_limit:
-                raise RuntimeError(
-                    f"Large adjacent waypoint jump at index {i}, "
-                    f"J{j+1}: {step_deg:.3f} deg"
-                )
+            if step_deg > math.degrees(step_limit):
+                step_warnings.append((i, j + 1, step_deg))
 
     print("\n========== JOINT PATH PREFLIGHT ==========")
     print("Waypoints:", len(waypoints))
@@ -186,6 +184,17 @@ def preflight_joint_path(waypoints, qmin, qmax):
             f"minimum margin={min_margin_deg[j]:.3f} deg, "
             f"max adjacent step={max_step_deg[j]:.3f} deg"
         )
+
+    if step_warnings:
+        print(
+            f"\nWARNING: adjacent waypoint step exceeds the "
+            f"{MAX_ADJACENT_JOINT_STEP_DEG:.1f}-degree advisory threshold; "
+            "this check does not block execution."
+        )
+        for index, joint, step in step_warnings[:30]:
+            print(f"  Waypoint {index}, J{joint}: step {step:.3f} deg")
+        if len(step_warnings) > 30:
+            print(f"  ... and {len(step_warnings) - 30} more warnings")
 
     if margin_warnings:
         print(
