@@ -12,6 +12,7 @@ Safety design:
     - Reads physical and active joint limits from ARCS.
     - Checks every waypoint and adjacent waypoint jump.
     - Uses JSON joint values directly; no additional J6 winding offset.
+    - Streams timed joint samples through ARCS trackJoint.
     - Requires MOVE for initial approach and EXECUTE for path motion.
     - Reads the group's 'velocity' and 'joints' fields; other fields are ignored.
     - No safety settings or limits are modified.
@@ -439,7 +440,6 @@ def execute_timed_joint_tracking(motion, samples, intervals):
 def main():
     rpc = pyaubo_sdk.RpcClient()
     connected = False
-    buffer_allocated = False
     motion_command_in_progress = False
     path_completed = False
     motion = None
@@ -500,7 +500,7 @@ def main():
 
         require_ready_for_motion(robot)
 
-        print("\nThe path is joint-space data; no Cartesian IK is performed.")
+        print("\nThe path remains joint-space data; FK is used only to calculate TCP timing.")
         print(
             "Before proceeding, verify the virtual robot, tool, workcell, "
             "and joint winding shown above."
@@ -549,7 +549,7 @@ def main():
             "\nARCS will execute the complete JSON joint-space path. "
             "Type EXECUTE to continue: "
         ).strip() != "EXECUTE":
-            print("Cancelled; path buffer was built but not executed.")
+            print("Cancelled; timed joint tracking was not executed.")
             return 0
 
         motion_command_in_progress = True
