@@ -45,16 +45,11 @@ TRACK_SAMPLE_PERIOD_S = 0.01
 TRACK_SMOOTH_SCALE = 0.5
 TRACK_DELAY_SCALE = 1.0
 
-# Conservative planning limits; units are rad/s^2 and rad/s.
-JOINT_ACCEL_LIMITS_RAD_S2 = [0.2] * 6
-JOINT_VELOCITY_LIMITS_RAD_S = [0.2] * 6
-
 # Additional preflight checks. These are user-defined screening thresholds,
 # NOT AUBO safety thresholds and NOT a guarantee against protective stops.
 MIN_LIMIT_MARGIN_DEG = 30.0
 MAX_ADJACENT_JOINT_STEP_DEG = 5.0
 
-APPEND_BATCH_SIZE = 200
 START_TOLERANCE_DEG = 1.0
 END_TOLERANCE_DEG = 0.5
 SETTLE_TIME_S = 0.5
