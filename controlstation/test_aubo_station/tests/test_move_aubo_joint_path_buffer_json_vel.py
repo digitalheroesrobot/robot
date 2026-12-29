@@ -553,7 +553,7 @@ def main():
             )
             speed_limits = list(config.getLimitJointMaxSpeeds())
             acceleration_limits = list(config.getLimitJointMaxAccelerations())
-            print("\\n========== INITIAL APPROACH LIMITS ==========")
+            print("\n========== INITIAL APPROACH LIMITS ==========")
             print(f"Active joint speed limits [rad/s]: {speed_limits}")
             print(f"Active joint acceleration limits [rad/s^2]: {acceleration_limits}")
             print(
@@ -566,7 +566,7 @@ def main():
                 f"acceleration={initial_acc:.6f} rad/s^2 "
                 f"(active min {active_max_acc:.6f})"
             )
-            print("============================================\\n")
+            print("============================================\n")
 
             motion_command_in_progress = True
             rc = motion.moveJoint(
