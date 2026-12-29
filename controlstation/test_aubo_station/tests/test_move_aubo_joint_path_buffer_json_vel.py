@@ -57,9 +57,10 @@ POLL_PERIOD_S = 0.05
 START_MOVE_TIMEOUT_S = 300.0
 PATH_EXECUTION_TIMEOUT_S = 1800.0
 
-# Slow initial move to the first joint waypoint.
-INITIAL_MOVE_ACCEL_RAD_S2 = 0.1
-INITIAL_MOVE_VELOCITY_RAD_S = 0.1
+# Initial approach uses a fraction of the robot's currently active
+# joint speed and acceleration limits. Keep both values in the 0.0-1.0 range.
+INITIAL_MOVE_ACCEL_RATIO = 0.5
+INITIAL_MOVE_VELOCITY_RATIO = 0.5
 
 
 def check_rc(ret, operation):
@@ -132,6 +133,36 @@ def read_joint_limits(config):
     qmax = [min(physical_max[i], active_max[i]) for i in range(6)]
 
     return qmin, qmax, physical_min, physical_max, active_min, active_max
+
+
+def get_initial_move_limits(config):
+    """Return scalar moveJoint limits from the active per-joint limits."""
+    speed_limits = list(config.getLimitJointMaxSpeeds())
+    acceleration_limits = list(config.getLimitJointMaxAccelerations())
+
+    if len(speed_limits) != 6 or len(acceleration_limits) != 6:
+        raise RuntimeError("Expected six active joint speed and acceleration limits")
+    if not all(math.isfinite(x) and x > 0.0
+               for x in speed_limits + acceleration_limits):
+        raise RuntimeError("ARCS returned invalid active joint speed/acceleration limits")
+
+    if not (0.0 <= INITIAL_MOVE_VELOCITY_RATIO <= 1.0):
+        raise ValueError("INITIAL_MOVE_VELOCITY_RATIO must be between 0.0 and 1.0")
+    if not (0.0 <= INITIAL_MOVE_ACCEL_RATIO <= 1.0):
+        raise ValueError("INITIAL_MOVE_ACCEL_RATIO must be between 0.0 and 1.0")
+    if INITIAL_MOVE_VELOCITY_RATIO == 0.0 or INITIAL_MOVE_ACCEL_RATIO == 0.0:
+        raise ValueError("Initial move speed and acceleration ratios must be greater than 0.0")
+
+    # moveJoint accepts one scalar speed and acceleration, so use the
+    # most restrictive active joint limit across all six axes.
+    max_speed = min(speed_limits)
+    max_acceleration = min(acceleration_limits)
+    return (
+        max_acceleration * INITIAL_MOVE_ACCEL_RATIO,
+        max_speed * INITIAL_MOVE_VELOCITY_RATIO,
+        max_acceleration,
+        max_speed,
+    )
 
 
 def preflight_joint_path(waypoints, qmin, qmax):
@@ -517,11 +548,31 @@ def main():
                 return 0
 
             require_ready_for_motion(robot)
+            initial_acc, initial_speed, active_max_acc, active_max_speed = (
+                get_initial_move_limits(config)
+            )
+            speed_limits = list(config.getLimitJointMaxSpeeds())
+            acceleration_limits = list(config.getLimitJointMaxAccelerations())
+            print("\\n========== INITIAL APPROACH LIMITS ==========")
+            print(f"Active joint speed limits [rad/s]: {speed_limits}")
+            print(f"Active joint acceleration limits [rad/s^2]: {acceleration_limits}")
+            print(
+                f"Initial approach ratios: speed={INITIAL_MOVE_VELOCITY_RATIO:.2f}, "
+                f"acceleration={INITIAL_MOVE_ACCEL_RATIO:.2f}"
+            )
+            print(
+                f"moveJoint scalar limits: speed={initial_speed:.6f} rad/s "
+                f"(active min {active_max_speed:.6f}), "
+                f"acceleration={initial_acc:.6f} rad/s^2 "
+                f"(active min {active_max_acc:.6f})"
+            )
+            print("============================================\\n")
+
             motion_command_in_progress = True
             rc = motion.moveJoint(
                 start_q,
-                INITIAL_MOVE_ACCEL_RAD_S2,
-                INITIAL_MOVE_VELOCITY_RAD_S,
+                initial_acc,
+                initial_speed,
                 0.0,
                 0.0,
             )
